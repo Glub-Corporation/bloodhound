@@ -76,8 +76,8 @@ fn check() needs { std.sys.Host } fails { Failed, std.sys.IoError, std.sys.Nonze
     }
 }
 
-/// The longest first, so that the others fill the time beside them. Three more are for looking at, not for checking:
-/// `pictures` and `memory`, which need the internet, and `readme`.
+/// The longest first, so that the others fill the time beside them. Four more are for looking at, not for checking:
+/// `pictures`, `memory` and `dialogs`, which need the internet, and `readme`.
 const PARTS: str = "docs keyboard themes sleep pages status reader data update tour input downloads permissions blocking links bookmarks motion placing shell"
 fn selftest(asked: Vec<str>) needs { std.sys.Host } fails { Failed, std.sys.IoError, std.sys.Nonzero, std.Malformed } {
     build(true)?
