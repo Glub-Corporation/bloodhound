@@ -105,7 +105,6 @@ pub fn on_page_loaded(a: hound.App, id: u32, url: str) needs { std.Unsafe, win.W
 pub fn toggle(a: hound.App, v: view.View) needs { std.Unsafe, win.Win } {
     if stage_of(a, v.id) != .Off {
         close(a, v.id)
-        hound.tell(a, .Reader(.Closed))
         return
     }
     let url = page.url(v)
@@ -175,6 +174,7 @@ pub fn close(a: hound.App, id: u32) needs { std.Unsafe, win.Win } {
         s.page.reader.turn += 1
         s.page.reader.article = ""
     }
+    hound.tell(a, .Reader(.Closed))
     hound.apply_layout(a)
     let its = id | READER
     if is_being_made(a, its) { return } // it closes itself once it exists

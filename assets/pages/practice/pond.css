@@ -1,36 +1,5 @@
-/* A page is a pond: the top is daylight and scrolling goes down into dark water. */
-:root {
-  color-scheme: light;
-  --ink: #14323a;
-  --soft: #3d5f66;
-  --reed: #4b7a52;
-  --sky: #eef5ee;
-  --shallow: #b9dcd5;
-  --mid: #4f929a;
-  --deep: #17434f;
-  --floor: #0b2029;
-}
-[data-page="heron"] {
-  --sky: #eceff5;
-  --shallow: #c3d0e0;
-  --mid: #6483a3;
-  --deep: #263f5c;
-  --floor: #101c2c;
-}
-[data-page="frog"] {
-  --sky: #f4f6e3;
-  --shallow: #cfe0a8;
-  --mid: #6d9a5b;
-  --deep: #28513f;
-  --floor: #0f251f;
-}
-[data-page="koi"] {
-  --sky: #fbf0e6;
-  --shallow: #f0cfae;
-  --mid: #6f9a9d;
-  --deep: #1f4652;
-  --floor: #0c1f28;
-}
+/* A page is a pond: the top is daylight and scrolling goes down into deep water.
+   Its colors come from the theme: `src/interface/pond.blood` puts them into the empty <style> of each page. */
 
 * {
   box-sizing: border-box;
@@ -95,7 +64,7 @@ nav {
 nav a {
   padding: 0.5rem 1.4rem;
   border: 1.5px solid var(--ink);
-  border-radius: 0.4rem;
+  border-radius: var(--round);
   color: inherit;
   font-weight: 600;
   text-decoration: none;
@@ -118,18 +87,18 @@ textarea {
   padding: 0.6rem 0.8rem;
   resize: none;
   border: 1.5px solid var(--soft);
-  border-radius: 0.4rem;
-  background: rgb(255 255 255 / 0.72);
+  border-radius: var(--round);
+  background: var(--field);
   color: var(--ink);
+  caret-color: var(--accent);
   font: inherit;
 }
 textarea::placeholder {
   color: var(--soft);
 }
 textarea:focus {
-  outline: 3px solid var(--reed);
+  outline: 3px solid var(--accent);
   outline-offset: 1px;
-  background: #fff;
 }
 
 section {
@@ -138,16 +107,13 @@ section {
 section + section {
   padding-top: 24rem;
 }
-.under {
-  color: #f0f7f4;
-}
 .bottom {
   padding-bottom: 7rem;
 }
 kbd {
   padding: 0.05rem 0.45rem;
   border: 1px solid currentcolor;
-  border-radius: 0.3rem;
+  border-radius: var(--round);
   font:
     600 0.9em ui-monospace,
     Consolas,

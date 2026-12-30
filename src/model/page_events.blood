@@ -61,8 +61,11 @@ pub enum Outcome {
     GoBackTo { parent: str, forget: str, had_keyboard: bool }
 }
 
-/// Which navigation is still expected, after a link opened a new window.
+/// Which navigations are still expected.
 pub struct Watch {
+    /// Pages that began to load while they were in use. A slow one is a visit too when another page is in use by then.
+    coming: Vec<str> = []
+    /// After a link opened a new window.
     /// The address of that window.
     opened: str = ""
     /// The address of the active page when that was noted.
@@ -75,20 +78,36 @@ fn Watch.follow(mut w: Watch, url: str) {
     w.opened = ""
 }
 
+/// The user sent this page somewhere.
+pub fn Watch.expect(mut w: Watch, page: str) { if !w.coming.contains(page) { w.coming.push(page.clone()) } }
+
 /// An event of `page`. `url` is where its view is now.
 pub fn Watch.on(mut w: Watch, s: trail.State, page: str, url: str, e: Event) -> Vec<Outcome> {
     let active = active_address(s)
     if active is .Some(at) { w.follow(at) } else { w.follow("") }
     let is_active = active.is_some() && s.active == page
     match e {
-        .Navigated(to) => if is_active && to != "" { w.on_navigated(s, to) } else { [] }
+        .LoadStarted => {
+            if is_active { w.expect(page) }
+            []
+        }
+        // Such as a link to a file, which leaves the page where it was.
+        .LoadStopped => {
+            w.coming.retain { p => p != page }
+            []
+        }
+        .Navigated(to) => {
+            let was_coming = w.coming.contains(page)
+            w.coming.retain { p => p != page }
+            if to == "" { [] } else if is_active { w.on_navigated(s, to) } else if was_coming { went_to(page, to) } else { [] }
+        }
         .Title(title) => {
             let t = address.trim(title)
             if t == "" { return [] }
-            // Every tile has a title, but only of the active page is it known which visit it belongs to.
+            // Every tile has a title, but without an address only that of the active page is known to belong to a visit.
             let out = [Outcome.SetTitle { page: page.clone(), title: title.clone() }].to_vec()
             let visited = if url == "" { active ?? "" } else { url.clone() }
-            if is_active { out.push(.NameVisit { page: page.clone(), title: t, url: visited }) }
+            if is_active || url != "" { out.push(.NameVisit { page: page.clone(), title: t, url: visited }) }
             out
         }
         .Icon(icon) => if icon == "" { [] } else { [Outcome.SetIcon { page: page.clone(), icon: icon.clone() }] }
@@ -117,7 +136,10 @@ fn Watch.on_navigated(mut w: Watch, s: trail.State, to: str) -> Vec<Outcome> {
         let from = if s.node(page) is .Some(n) { n.parent.clone() } else { "" }
         return [Outcome.AddVisit { page, from, url: to.clone(), how: .Branch }]
     }
-    [Outcome.SetAddress { page: page.clone(), url: to.clone() }, Outcome.AddVisit { page, from: "", url: to.clone(), how: .InPlace }]
+    went_to(page, to)
+}
+fn went_to(page: str, to: str) -> Vec<Outcome> {
+    [Outcome.SetAddress { page: page.clone(), url: to.clone() }, Outcome.AddVisit { page: page.clone(), from: "", url: to.clone(), how: .InPlace }]
 }
 
 /// A page asked for a new window: a link, which `guest.js` points there, one pressed with Ctrl or Shift, or a script.

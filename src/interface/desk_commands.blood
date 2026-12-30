@@ -383,6 +383,7 @@ fn choose_side(mut s: face.State, way: trail.Way) {
         slide_in(mut s, way)
         let page = std.mem.take(mut s.waiting)
         s.trail.place_page(page, way)
+        settle_link(mut s, page)
         s.focus_page = page
     } else if s.is_choosing_side {
         slide_in(mut s, way)
@@ -398,6 +399,7 @@ fn open_here(mut s: face.State) {
     if s.waiting != "" {
         let page = std.mem.take(mut s.waiting)
         show_here(mut s, page)
+        settle_link(mut s, page)
     } else if s.is_choosing_side {
         s.is_choosing_side = false
         search_here(mut s)

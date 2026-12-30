@@ -37,7 +37,14 @@ fn on_event(mut s: face.State, page: str, e: page_events.Event, can_back: bool, 
         }
         _ => {}
     }
+    if page == s.waiting && e is .Navigated(_) | .Title(_) { s.desk.early.push(e.clone()) }
+    if page == s.waiting && e is .Navigated(_) { return }
     for o in s.desk.watch.on(s.trail, page, url, e) { obey(mut s, o) }
+}
+/// The page of a picked link has its place now. Often it was there before the side was chosen.
+fn settle_link(mut s: face.State, page: str) {
+    let url = if s.pages.get_view_str(page) is .Some(p) { p.look.url.clone() } else { "" }
+    for e in std.mem.take(mut s.desk.early) { for o in s.desk.watch.on(s.trail, page, url, e) { obey(mut s, o) } }
 }
 /// Without the scaling of the monitor, which the host puts in with every event that has a place.
 fn tile_size(s: face.State, page: str) -> page_status.Tile {
@@ -57,7 +64,7 @@ fn obey(mut s: face.State, o: page_events.Outcome) {
         .AddVisit { page, from, url, how } => add_visit(mut s, page, from, url, how)
         .SetTitle { page, title } => if s.trail.set_info(page, title, "") { s.save() }
         // The history is one file, and the next visit writes it anyway.
-        .NameVisit { page, title, url } => if !s.is_away() { saved.name_visit(mut s.visits, page, url, title) }
+        .NameVisit { page, title, url } => if !s.is_private() { saved.name_visit(mut s.visits, page, url, title) }
         .SetIcon { page, icon } => if s.trail.set_info(page, "", icon) { s.save() }
         .SetTyping(on) => {
             if on && s.context == .Normal { s.context = .Insert } else if !on && s.context == .Insert { s.context = .Normal }
@@ -110,13 +117,13 @@ fn follow_link(mut s: face.State, page: str) {
     s.context = .Normal
     s.focus_page = page.clone()
 }
-/// Private mode and the tour leave no traces.
+/// Private mode leaves no traces. Neither does the tour, but its own history has something to show while it runs.
 fn add_visit(mut s: face.State, page: str, from: str, url: str, how: visits.How) {
-    if s.is_away() { return }
+    if s.is_private() { return }
     let .Some(n) = s.trail.page(page) else { return }
     let v = visits.Visit { id: "", page: page.clone(), area: s.trail.area_of(page), from: from.clone(), url: url.clone(), canonical: ""
         title: n.title.clone(), favicon: n.favicon.clone(), at: s.now, how }
-    if saved.record(mut s.visits, move v) { s.todo.push(.SaveHistory) }
+    if saved.record(mut s.visits, move v) && s.tour.is_none() { s.todo.push(.SaveHistory) }
 }
 
 // ---------- which pages live ----------
@@ -170,6 +177,7 @@ fn keep_views(mut s: face.State) {
     s.pages.retain { id, _ => all.contains(id) }
     s.sounds.retain { id, _ => all.contains(id) }
     s.desk.sent.retain { id, _ => all.contains(id) }
+    s.desk.watch.coming.retain { id => all.contains(id) }
     s.desk.policies.retain { id, _ => all.contains(id) }
     s.desk.players.retain { id, _ => all.contains(id) }
     for id in all {
@@ -190,6 +198,7 @@ fn keep_views(mut s: face.State) {
                 if must_go { p.look.url = url.clone() }
             }
             if must_go { s.order(id, .Go(url)) }
+            if (is_new || must_go) && (id == s.page() || id == s.waiting) { s.desk.watch.expect(id) }
         }
         tell_view(mut s, id)
     }

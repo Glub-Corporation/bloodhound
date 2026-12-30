@@ -87,7 +87,8 @@ In `src/interface`:
 - **Pages get no channel to Bloodhound.** They cannot post messages to it. Bloodhound asks them.
 - **The reader view gets its article as plain data**, on a surface with scripts off.
 - **A site never learns the theme.** What Bloodhound draws inside a page keeps its own colors: a homemade theme would
-  recognize its owner on every site.
+  recognize its owner on every site. Only the practice pages of the tour wear it, because they are our own and run no
+  scripts. `pond` writes the colors into the page itself, where no other site can read them.
 - **Hide a page and wait before closing it.** The engine crashes when the page is asking to save a password, or was
   only just made.
 - **Ask before a page sleeps.** The engine would silence music and freeze a call. `sleep` knows what keeps a page awake.

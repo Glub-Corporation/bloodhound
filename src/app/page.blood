@@ -1,9 +1,10 @@
 /// A web page in a view: its events, the script Bloodhound runs beside it, and what the interface asks of it.
 namespace page
 
-/// Pages of the welcome tour. They live in the exe, so the tour works offline and contacts nobody.
+/// Pages of the welcome tour. They live in the exe, so the tour works offline and contacts nobody. Their colors are in the
+/// page itself and not in a file of their own, which another site in the same view could load to learn the theme.
 pub const PRACTICE_ORIGIN: str = "https://practice.hound.invalid/"
-pub const PRACTICE_HEADERS: str = "\nContent-Security-Policy: default-src 'none'; style-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+pub const PRACTICE_HEADERS: str = "\nContent-Security-Policy: default-src 'none'; style-src 'self' 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'\nCache-Control: no-store"
 const WORLD: str = "hound"
 
 /// One frame's isolated JavaScript world: its DevTools session, empty for the page's own process, and context.
@@ -122,6 +123,8 @@ pub fn on_navigated(a: hound.App, id: u32, args: u64) needs { std.Unsafe, win.Wi
     sleep.on_loaded(a, id, n)
     let is_last = view.peek(a, id, false) { s => s.page.navigation == n }
     if !is_last { return }
+    // The theme can have changed while it loaded, or since the engine put it aside.
+    if view.find(a, id) is .Some(v) { dress_practice(a, v) }
     emit(a, id, if com.flag(args, slot.DONEARGS_IS_SUCCESS) { .LoadFinished } else { .LoadFailed })
     emit(a, id, .LoadStopped)
 }
@@ -211,6 +214,13 @@ pub fn hand_popup(a: hound.App, v: view.View, from: u32, opener: str, to: str, d
 pub fn first_page(a: hound.App, v: view.View, to: str) needs { std.Unsafe, win.Win } {
     if to.starts_with(PRACTICE_ORIGIN) { let _ = view.serve_from(a, v, PRACTICE_ORIGIN, .PracticeAsset) }
     navigate(a, v, to)
+}
+
+/// Gives a practice page that is open the colors of the theme in use, also of one that is only tried.
+pub fn dress_practice(a: hound.App, v: view.View) needs { std.Unsafe, win.Win } {
+    if a.layer == 0 || !url(v).starts_with(PRACTICE_ORIGIN) { return }
+    let code = layer.peek(a) { l => pond.script(l.state.look) }
+    exec_isolated(a, v, code, 0, .Nobody)
 }
 
 /// Reload a crashed page once; a page that crashes again right away is left alone.

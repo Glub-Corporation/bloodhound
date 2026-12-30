@@ -79,6 +79,100 @@ test "the tour runs in Workspaces of its own, which are never saved" {
     assert(p.history == "" && p.s.visits.events.is_empty())
 }
 fn current(p: Play) -> Option<tour.Step> { if p.s.tour is .Some(t) { t.progress.current() } else { .None } }
+/// The tour at this task, with everything before it skipped.
+fn tour_at(step: tour.Step) -> Play {
+    let p = with_page("https://mine.test/")
+    emit(mut p, "trail-1", .Navigated("https://mine.test/"))
+    wait(mut p, 1000)
+    start_tour(mut p.s)
+    turn(mut p)
+    while current(p) != .Some(step) {
+        skip_step(mut p.s)
+        turn(mut p)
+    }
+    p
+}
+test "the Stash, a new Workspace and the history follow from each other" {
+    let p = tour_at(.Stash)
+    assert(open_pages(p).len() == 2 && p.page == p.s.page())
+    presses(mut p, ["W", "s"])
+    assert(current(p) == .Some(.Workspace) && p.s.trail.stashed.len() == 1 && p.s.overview == .Tiles)
+    presses(mut p, ["W", "n"])
+    enter_text(mut p, "Trip")
+    // The new one is empty and its field has the keyboard, so the key for the history has to work from there.
+    assert(current(p) == .Some(.History) && p.s.is_typing && open_pages(p).is_empty())
+    presses(mut p, ["Ctrl+h"])
+    assert(p.s.panel == .History && p.s.visits.events.len() == 2)
+    assert(history_panel.key(mut p.s, key_of("l")) && history_panel.key(mut p.s, key_of("Enter")))
+    turn(mut p)
+    assert(current(p) == .Some(.Reader) && here(p) == tour.PRACTICE && p.page == p.s.page())
+    presses(mut p, ["R"])
+    assert(was_told(p, "reader"))
+    hear(mut p, .Reader(.Opened))
+    assert(current(p) == .Some(.Reader))
+    hear(mut p, .Reader(.Closed))
+    assert(current(p) == .Some(.Theme))
+}
+test "a reader that closes with the tour leaves what the tour said" {
+    let p = tour_at(.Reader)
+    hear(mut p, .Reader(.NoArticle))
+    assert(p.s.notice != "" && current(p) == .Some(.Reader))
+    hear(mut p, .Reader(.Opened))
+    assert(p.s.notice == "")
+    end_tour_early(mut p.s)
+    turn(mut p)
+    hear(mut p, .Reader(.Closed))
+    assert(p.s.notice == tour.END_NOTICE)
+}
+test "a theme chosen in the tour stays, and closing the themes ends it" {
+    let p = tour_at(.Theme)
+    let before = p.s.settings.theme.chosen.clone()
+    presses(mut p, ["Ctrl+,"])
+    open(mut p.s, .Themes)
+    turn(mut p)
+    assert(themes_panel.takes(mut p.s, key_of("l")) && themes_panel.takes(mut p.s, key_of("Enter")))
+    turn(mut p)
+    assert(p.s.panel == .TourEnd && p.s.settings.theme.chosen != before)
+    tell(mut p, .Close)
+    assert(p.s.tour.is_none() && p.s.settings.theme.chosen != before && here(p) == "https://mine.test/")
+}
+test "skipping a task in an overview goes back to the pages, unless the next one is about it" {
+    let p = tour_at(.Overview)
+    presses(mut p, ["W"])
+    skip_step(mut p.s)
+    turn(mut p)
+    assert(current(p) == .Some(.Stash) && p.s.overview == .Tiles && p.page == "")
+    skip_step(mut p.s)
+    skip_step(mut p.s)
+    turn(mut p)
+    assert(current(p) == .Some(.History) && p.s.overview == .Closed && p.page == p.s.page())
+}
+test "the tour has a history of its own, and the real one comes back" {
+    let p = tour_at(.Reader)
+    p.history = ""
+    assert(p.s.visits.events.len() == 2 && p.s.visits.events[1].from == "trail-1")
+    emit(mut p, p.s.page(), .Navigated("https://found.test/"))
+    wait(mut p, 1000)
+    assert(p.history == "")
+    // What still waited to be written when it began is the real one.
+    assert((history_to_save(p.s) ?? "").contains("mine.test") && !(history_to_save(p.s) ?? "").contains("practice.hound"))
+    // An answer that was on its way is about the real one too.
+    let read = saved.read_history(js.parse(history_to_save(p.s) ?? ""))
+    hear(mut p, .History(read))
+    assert(!p.s.visits.events.any({ v => v.url.contains("mine.test") }))
+    end_tour_early(mut p.s)
+    turn(mut p)
+    assert(p.s.visits.events.len() == 1 && p.s.visits.events[0].url == "https://mine.test/")
+}
+test "a history cleared during the tour does not come back after it" {
+    let p = tour_at(.Theme)
+    clear_history(mut p.s)
+    turn(mut p)
+    hear(mut p, .HistoryForgotten(true))
+    end_tour_early(mut p.s)
+    turn(mut p)
+    assert(p.s.visits.events.is_empty())
+}
 test "Tab goes from the page to the strip of the tour" {
     let p = first_start()
     start_tour(mut p.s)
@@ -110,7 +204,7 @@ test "the pages of the tour are not those with the same number outside" {
 test "the tour ends with a card" {
     let p = first_start()
     start_tour(mut p.s)
-    for _ in 0..4u64 { skip_step(mut p.s) }
+    for _ in tour.STEPS { skip_step(mut p.s) }
     turn(mut p)
     assert(p.s.panel == .TourEnd && p.s.tour.is_some())
     tell(mut p, .Close)

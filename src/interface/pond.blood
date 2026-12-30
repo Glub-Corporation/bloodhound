@@ -1,0 +1,45 @@
+/// The practice pages of the tour in the colors of the theme. They are Bloodhound's own and run no scripts, so nothing on
+/// them can learn the theme or pass it on. Sites never get any of this.
+namespace pond
+
+/// Where the colors go in each page.
+const EMPTY: str = "<style id=\"theme\"></style>"
+const READABLE: f64 = 4.5
+const BLACK: u32 = 0
+
+/// The water from the light down to the bottom.
+@derive(Copy, Eq)
+struct Water { shallow: u32, mid: u32, deep: u32, floor: u32 }
+
+/// The canvas with a share of this color, or as much of it as the text can bear.
+fn tinted(l: theme.Look, tint: u32, share: f64) -> u32 { theme.move_until(theme.mix(l.canvas, tint, share), l.canvas, l.text, l.text, READABLE) ?? l.canvas }
+/// A light theme stays light down to the bottom, so that somebody who has scrolled there also sees which theme it is.
+fn water(l: theme.Look, tint: u32) -> Water {
+    if l.is_light { return Water { shallow: tinted(l, tint, 0.18), mid: tinted(l, tint, 0.32), deep: tinted(l, tint, 0.46), floor: tinted(l, tint, 0.58) } }
+    let mid = tinted(l, tint, 0.4)
+    Water { shallow: tinted(l, tint, 0.26), mid, deep: theme.mix(mid, l.deep, 0.65), floor: theme.mix(l.deep, BLACK, 0.3) }
+}
+/// Every page has water of its own, so that two beside each other can be told apart.
+fn tints(l: theme.Look) -> [(str, u32); 4] { [("pond", l.link), ("heron", l.muted), ("frog", l.good), ("koi", l.mark)] }
+
+/// What `pond.css` paints with.
+pub fn css(l: theme.Look) -> str {
+    let tail = theme.mix(l.mark, if l.is_light { l.text } else { l.canvas }, 0.4)
+    let out = ":root{color-scheme:${if l.is_light { "light" } else { "dark" }}"
+    for x in [("ink", l.text), ("soft", l.muted), ("reed", l.good), ("tail", tail), ("sky", l.canvas), ("field", l.panel), ("accent", l.accent)] {
+        out.push(";--${x.0}:${theme.write(x.1)}")
+    }
+    out.push(";--round:${if l.is_ink { "3px" } else { "0.4rem" }}}")
+    for x in tints(l) {
+        let w = water(l, x.1)
+        out.push("[data-page=\"${x.0}\"]{--shallow:${theme.write(w.shallow)};--mid:${theme.write(w.mid)};--deep:${theme.write(w.deep)};--floor:${theme.write(w.floor)}}")
+    }
+    out
+}
+/// A page as it is sent.
+pub fn dress(html: str, l: theme.Look) -> str { html.replace(EMPTY, "<style id=\"theme\">${css(l)}</style>") }
+/// The same for one that is open. It looks for itself where it is: another site may have loaded in the meantime.
+pub fn script(l: theme.Look) -> str {
+    let origin = tour.PRACTICE[0..tour.PRACTICE.len() - 1]
+    "(()=>{const style=location.origin===${js.quote(origin)}&&document.getElementById('theme');if(style)style.textContent=${js.quote(css(l))}})()"
+}

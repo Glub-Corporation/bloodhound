@@ -120,7 +120,7 @@ pub fn draw_strip(mut v: ui.View<face.Msg>, s: face.State) {
             pad: ui.Insets { left: 17.6, top: 11.2 + 1.0, right: 17.6, bottom: 13.6 } }) { mut v =>
             let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, 0.0, s.wide, 1.0), fill: line_of(l) })
             v.col("left", ui.Box { h: .Fill }) { mut v =>
-                draw_steps(mut v, running.progress, t.step, l)
+                draw_steps(mut v, running.progress, t.step, narrow, l)
                 v.row("task", ui.Box { h: .Fill, gap: if narrow { 16.0 } else { 32.0 }, align: .Center }) { mut v =>
                     draw_words(mut v, t, l)
                     if t.is_stranded { button(mut v, "back", tour.BRING_BACK, "", "", true, l, .Tour(.BringBack)) } else { draw_keys(mut v, t, narrow, l) }
@@ -143,8 +143,8 @@ fn actions_wide(mut v: ui.View<face.Msg>, l: theme.Look) -> f32 {
     let words = v.measure_text(tour.REACH[1], kit.font(l, kit.NORMAL, ui.FACE_REGULAR))
     cap_wide(mut v, l, tour.REACH[0], 11.2, 5.6, 28.0) + 3.6 + words
 }
-fn draw_steps(mut v: ui.View<face.Msg>, p: tour.Progress, now: tour.Step, l: theme.Look) {
-    v.row("steps", ui.Box { w: .Hug, h: .Fixed { pt: 19.5 }, gap: 20.0, align: .Center }) { mut v =>
+fn draw_steps(mut v: ui.View<face.Msg>, p: tour.Progress, now: tour.Step, narrow: bool, l: theme.Look) {
+    v.row("steps", ui.Box { w: .Hug, h: .Fixed { pt: 19.5 }, gap: if narrow { 12.0 } else { 20.0 }, align: .Center }) { mut v =>
         for i in 0..tour.STEPS.len() {
             let step = tour.STEPS[i]
             let done = p.steps[i]

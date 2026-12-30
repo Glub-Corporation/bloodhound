@@ -107,6 +107,7 @@ fn pick(mut s: face.State, page: str, href: str, is_editable: bool, tag: str) {
             // It loads while its place is chosen.
             s.kept.push(child.clone())
             s.waiting = child
+            s.desk.early = []
             s.context = .TileDirection
         } else {
             s.captured = if s.trail.page(child) is .Some(n) { n.title.clone() } else { "" }

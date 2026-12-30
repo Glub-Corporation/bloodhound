@@ -147,6 +147,33 @@ test "the strip lies along the lower edge, as high as it says" {
         }
     }
 }
+test "at every task the strip has room for all of it" {
+    for wide in [1280.0f32, 920.0] {
+        for colors in [theme.built_in()[0].colors, theme.built_in()[1].colors] {
+            let s = touring(2)
+            s.wide = wide
+            s.look = theme.look(colors)
+            for step in tour.STEPS {
+                let assert .Some(t) = s.tour
+                let running = t.clone()
+                let w = scene(s)
+                screen_tests.frames(mut w, mut s)
+                let left = strip().child("left")
+                let actions = screen_tests.place(w, strip().child("actions"))
+                let (names, keys) = (screen_tests.place(w, left.child("steps")), screen_tests.place(w, left.child("task").child("keys")))
+                assert running.progress.current() == .Some(step)
+                assert names.w > 0.0 && names.x + names.w <= actions.x
+                assert keys.w > 0.0 && keys.x + keys.w <= actions.x && keys.y + keys.h <= s.high
+                let words = screen_tests.place(w, left.child("task").child("room").child("words"))
+                assert words.x + words.w <= keys.x && words.y >= names.y + names.h - 0.5 && words.y + words.h <= s.high
+                running.progress.skip()
+                // From here on there is praise, which takes a line of its own.
+                running.progress.steps[0] = .Done
+                s.tour = .Some(running)
+            }
+        }
+    }
+}
 test "without the pages a task needs there is a button that brings them back" {
     let s = touring(1)
     if s.tour is .Some(t) {

@@ -215,7 +215,10 @@ pub struct Tour {
     progress: tour.Progress = tour.Progress {}
     /// The real Workspaces, put away while the tour runs.
     home: trail.State
+    /// And the real history. The tour has one of its own, which is never saved.
+    visits: visits.State = visits.State {}
     scrolls: u64 = 0
+    is_reading: bool = false
 }
 @derive(Copy)
 pub struct Stopping { count: u64, is_closing: bool }

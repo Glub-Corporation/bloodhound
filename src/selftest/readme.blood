@@ -65,6 +65,8 @@ pub fn Test.readme(mut t: Test) needs { std.Unsafe, win.Win, Os } {
     t.settle(commands.HUD_TIME.to_u64() + 900)
     t.shot("readme-history")
     t.check("the history map shows a picture of all four pages", is_seen, "${all.len()}")
+    let is_known = t.state { s => !all.any({ id => !s.visits.summaries.contains_str(id) }) }
+    t.check("and says when each was visited", is_known && !t.words().contains("No recorded visit"), t.panel_words())
     t.key(0x1B)
     t.settle(900)
     t.hold([VK_ALT], 0x57)
@@ -77,7 +79,7 @@ fn Test.shot_later(t: Test, mods: Vec<u64>, vk: u32, name: str) needs { std.Unsa
     t.settle(commands.HUD_TIME.to_u64() + 900)
     t.shot(name)
 }
-/// The same window in each theme, in the order of the library. Pages keep their own colors, so one tile has none.
+/// The same window in each theme, in the order of the library. The practice pages follow it, and an empty tile shows the rest.
 fn Test.every_theme(mut t: Test, heron: view.View) needs { std.Unsafe, win.Win, Os } {
     t.click_page(heron, 6.0, 200.0)
     t.key(0x54)

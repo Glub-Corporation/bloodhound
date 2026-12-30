@@ -95,7 +95,7 @@ your data.
 
 <kbd>Ctrl</kbd>+<kbd>/</kbd> shows the keys for where you are. Nobody has to know them all.
 
-### Learn it in two minutes
+### Learn it by doing
 
 <img src="docs/images/dialog-welcome.webp" width="100%" alt="The welcome: Pages sit side by side here. Show me around, skip, or just the key list">
 
@@ -159,8 +159,9 @@ While you type in a page, letters are letters. <kbd>Esc</kbd> makes them command
 
 <img src="docs/images/dialog-themes.webp" width="100%" alt="Themes: a small picture of each one, and below them Make your own, Copy to share and a field for a shared theme">
 
-Nineteen are built in. You can also make your own, and share it as one line of text. Pages keep their own colors, so no
-site learns which theme you use. They are in Settings, under Open themes. Pick one here to see it:
+Nineteen are built in. You can also make your own, and share it as one line of text. Sites keep their own colors, so none
+learns which theme you use. The pages in these pictures are those of the tour, which do follow it. Themes are in Settings,
+under Open themes. Pick one here to see it:
 
 **Dark**
 

@@ -44,7 +44,10 @@ pub fn to_save(s: face.State) -> str {
     saved.write(s.trail)
 }
 /// The history to save, or nothing in private mode, which has one of its own that is never kept.
-pub fn history_to_save(s: face.State) -> Option<str> { if s.is_private() { .None } else { .Some(saved.write_history(s.visits)) } }
+pub fn history_to_save(s: face.State) -> Option<str> {
+    if s.is_private() { return .None }
+    .Some(saved.write_history(if s.tour is .Some(t) { t.visits } else { s.visits }))
+}
 fn save_now(mut s: face.State) {
     if !s.is_ready { return }
     s.save_at = .None
@@ -58,6 +61,7 @@ pub fn clear_history(mut s: face.State) { s.ask(.ForgetHistory) }
 fn on_cleared(mut s: face.State, is_done: bool) {
     if !is_done { return }
     s.visits = visits.State {}
+    change_tour(mut s) { mut t => t.visits = visits.State {} }
     s.trail.clear_history()
     change_home(mut s) { mut t => t.clear_history() }
     save_now(mut s)
@@ -188,7 +192,7 @@ pub fn start_tour(mut s: face.State) {
     if s.is_private() { return }
     if s.tour.is_none() {
         flush(mut s)
-        s.tour = .Some(face.Tour { home: s.trail.clone() })
+        s.tour = .Some(face.Tour { home: s.trail.clone(), visits: std.mem.replace(mut s.visits, visits.State {}) })
     }
     change_tour(mut s) { mut t =>
         t.progress = tour.Progress {}
@@ -203,7 +207,17 @@ fn show_scene(mut s: face.State, pages: u64) {
     s.trail.search = search
     s.desk.scenes += 1
     let scene = s.desk.scenes
-    change_tour(mut s) { mut t => t.scene = scene }
+    change_tour(mut s) { mut t =>
+        t.scene = scene
+        t.is_reading = false
+    }
+    // The pages lie there as if somebody had opened them, one from the other.
+    s.visits = visits.State {}
+    for id in ["trail-1", "trail-2"] {
+        let .Some(n) = s.trail.page(id) else { continue }
+        let (from, url) = (n.parent.clone(), n.url.clone())
+        add_visit(mut s, id, from, url, if from == "" { .Typed } else { .Branch })
+    }
     start_afresh(mut s)
 }
 /// Other Workspaces are there. What was about pages of the ones before means nothing now.
@@ -239,6 +253,7 @@ pub fn leave_tour(mut s: face.State) {
     let search = s.trail.search.clone()
     s.trail = t.home
     s.trail.search = search
+    s.visits = t.visits
     for url in keep { let _ = open_beside(mut s.trail, url) }
     start_afresh(mut s)
     finish_welcome(mut s)
@@ -251,7 +266,7 @@ pub fn end_tour_early(mut s: face.State) {
     s.say(tour.END_NOTICE, tour.END_TIME)
 }
 /// Goes on to the next task of the tour, lays the practice pages out afresh when that one needs more of them, and gives
-/// the page the keyboard.
+/// the keyboard back. An overview only stays when the next task is about it.
 pub fn skip_step(mut s: face.State) {
     let next: Option<tour.Step> = .None
     change_tour(mut s) { mut t =>
@@ -259,7 +274,11 @@ pub fn skip_step(mut s: face.State) {
         next = t.progress.current()
     }
     let .Some(step) = next else { return }
-    if tour.pages_for(step) > tour.page_panes(s.trail).len() { show_scene(mut s, 2) } else { to_page(mut s) }
+    if tour.pages_for(step) > tour.page_panes(s.trail).len() {
+        show_scene(mut s, 2)
+        return
+    }
+    if s.overview != .Closed && !(step is .Stash | .Workspace) { back_to_tiles(mut s) } else { give_back(mut s) }
 }
 /// Lays the practice pages out afresh: one for the first task, two beside each other for the others.
 pub fn reset_scene(mut s: face.State) {
@@ -270,7 +289,7 @@ fn count_scroll(mut s: face.State) { change_tour(mut s) { mut t => t.scrolls += 
 /// Sees what was learned, and ends with the last card.
 fn follow_tour(mut s: face.State) {
     let .Some(t) = s.tour else { return }
-    let now = tour.snapshot(s.trail, s.context, s.hints.target, s.overview != .Closed, t.scene, t.scrolls)
+    let now = tour.snapshot(s, t)
     let is_over = false
     change_tour(mut s) { mut t =>
         t.progress.observe(now.clone())
