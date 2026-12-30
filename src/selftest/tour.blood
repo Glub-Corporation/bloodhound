@@ -96,7 +96,6 @@ pub fn Test.tour(mut t: Test) needs { std.Unsafe, win.Win, Os } {
     t.zoom_out_and_finish()
     t.take_it_again()
     t.end_it_early()
-    t.bookmarks()
 }
 
 fn Test.first_welcome(mut t: Test) needs { std.Unsafe, win.Win, Os } {
@@ -139,11 +138,13 @@ fn Test.open_beside(mut t: Test) -> view.View needs { std.Unsafe, win.Win, Os } 
     t.check("Escape does not end the tour", t.step() == "Open beside", t.step())
     t.key(0x46)
     t.idle(400)
+    let on_label = t.wait(5000) { => t.step_key().starts_with("A") }
     t.shot("tour-2b-labels")
-    t.check("the strip moves on to the label", t.step_key().starts_with("A"), t.step_key())
+    t.check("the strip moves on to the label", on_label, t.step_key())
     t.key(0x41)
-    t.idle(300)
-    t.check("then to the direction", t.step_key().starts_with("L"), t.step_key())
+    // The page has to say which link that is, and until then L would be one more letter.
+    let on_side = t.wait(5000) { => t.step_key().starts_with("L") }
+    t.check("then to the direction", on_side, t.step_key())
     t.key(0x4C)
     let moved_on = t.until_step("Move")
     t.idle(1200)

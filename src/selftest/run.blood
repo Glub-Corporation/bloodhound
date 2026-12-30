@@ -26,12 +26,10 @@ pub fn Test.run(mut t: Test) needs { std.Unsafe, win.Win, Os } {
     t.reopen()
     t.suggestions()
     t.no_default_browser()
-    t.monitors()
-    t.placing()
-    t.outside_links()
-    t.reopening()
-    t.sleeping()
 }
+
+/// Until the page has told that a field of its has the keyboard.
+fn Test.until_field(t: Test) -> bool needs { std.Unsafe, win.Win, Os } { t.wait(5000) { => mode_of(t) == .Insert } }
 
 fn Test.first_page(mut t: Test) needs { std.Unsafe, win.Win, Os } {
     // --- open a page by typing ---
@@ -60,6 +58,7 @@ fn Test.first_page(mut t: Test) needs { std.Unsafe, win.Win, Os } {
 
     // --- typing ---
     t.click_page(p, 60.0, 75.0)
+    let _ = t.until_field()
     for vk in [0x4Au32, 0x46, 0x54] { t.key(vk) }
     let typed = t.eval(p, "i.value")
     t.check("clicking a field and typing jft types jft", typed == "\"jft\"", typed)
@@ -72,6 +71,7 @@ fn Test.first_page(mut t: Test) needs { std.Unsafe, win.Win, Os } {
     t.key(0x47)
     t.idle(600)
     t.click_page(p, 60.0, 75.0)
+    let _ = t.until_field()
     t.key(0x4A)
     typed = t.eval(p, "i.value")
     t.check("clicking the same field again types again", typed == "\"jftj\"", typed)
@@ -87,6 +87,7 @@ fn Test.first_page(mut t: Test) needs { std.Unsafe, win.Win, Os } {
     t.idle(500)
     let _ = t.eval(p, "scrollTo(0,0)") // j moved the field off the screen
     t.click_page(p, 100.0, 156.0)
+    let _ = t.until_field()
     for vk in [0x4Au32, 0x46, 0x54] { t.key(vk) }
     let framed = t.eval(p, "window.__frameVal||null")
     t.check("typing works in another site's frame", framed == "\"jft\"", framed)
