@@ -245,7 +245,7 @@ fn Test.link_address(mut t: Test) needs { std.Unsafe, win.Win, Os } {
     t.check("and leaving the link hides it", t.link().is_empty(), t.link())
 
     t.rest(p, win.Point { x: 40, y: 68 })
-    let on = !t.link().is_empty()
+    let on = t.wait(3000) { => !t.link().is_empty() }
     let _ = t.open("/status/after")
     t.check("a new page starts without one", on && t.link().is_empty(), "$on ${t.link()}")
 }

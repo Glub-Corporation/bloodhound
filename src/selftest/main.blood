@@ -76,7 +76,7 @@ fn limit(what: str) -> u32 { if what.contains("pictures") || what.contains("memo
 
 @c_fn("hound_selftest_hide")
 pub fn hide(args: u64) -> u8 {
-    provide { std.Unsafe } { provide { win.Win, Os, ui.WindowHost } { on_hidden_desktop(win.text_at(args)) } }
+    provide { std.Unsafe, win.Win, Os, ui.WindowHost } { on_hidden_desktop(win.text_at(args)) }
 }
 fn on_hidden_desktop(rest: str) -> u8 needs { std.Unsafe, win.Win, Os, ui.WindowHost } {
     // What the test itself starts, as setup, as the installed Bloodhound or with a link, is Bloodhound.
@@ -103,7 +103,7 @@ fn on_hidden_desktop(rest: str) -> u8 needs { std.Unsafe, win.Win, Os, ui.Window
 
 @c_fn("hound_selftest_run")
 pub fn run(args: u64) -> u8 {
-    provide { std.Unsafe } { provide { win.Win, Os } { on_this_desktop(win.text_at(args).split(" ")) } }
+    provide { std.Unsafe, win.Win, Os } { on_this_desktop(win.text_at(args).split(" ")) }
 }
 fn on_this_desktop(args: Vec<str>) -> u8 needs { std.Unsafe, win.Win, Os } {
     let temp: Vec<u16> = Vec.filled(1024, 0)
@@ -135,6 +135,7 @@ fn on_this_desktop(args: Vec<str>) -> u8 needs { std.Unsafe, win.Win, Os } {
         "blocking" => { t.blocking() }
         "pictures" => { t.pictures() }
         "memory" => { t.memory() }
+        "readme" => { t.readme() }
         "links" => { t.links_alone() }
         "update" => { t.update() }
         "permissions" => { t.permissions() }

@@ -1,4 +1,4 @@
-/// Closing pages and bringing them back, also after a restart. Part of the plain run, after its own restart.
+/// Closing pages and bringing them back, also after a restart. Part of `sleep`.
 namespace hound.selftest
 
 /// The addresses of the open tiles from left to right, as they were last saved.

@@ -3,9 +3,7 @@
 namespace hound
 
 pub fn main() -> u8 {
-    provide { std.Unsafe } {
-        provide { win.Win } { provide { ui.WindowHost } { run(open.read(win.command_line()), .None) } }
-    }
+    provide { std.Unsafe, win.Win, ui.WindowHost } { run(open.read(win.command_line()), .None) }
 }
 
 /// `root` is where the self-test keeps an installed Bloodhound and its data.

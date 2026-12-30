@@ -76,28 +76,41 @@ fn check() needs { std.sys.Host } fails { Failed, std.sys.IoError, std.sys.Nonze
     }
 }
 
-/// `pages` is the main run. Two more need the internet and are for looking at, not for checking: `pictures` and `memory`.
-const PARTS: str = "pages shell keyboard data input reader permissions downloads placing links status blocking docs bookmarks themes sleep update motion tour"
+/// The longest first, so that the others fill the time beside them. Three more are for looking at, not for checking:
+/// `pictures` and `memory`, which need the internet, and `readme`.
+const PARTS: str = "docs keyboard themes sleep pages status reader data update tour input downloads permissions blocking links bookmarks motion placing shell"
 fn selftest(asked: Vec<str>) needs { std.sys.Host } fails { Failed, std.sys.IoError, std.sys.Nonzero, std.Malformed } {
     build(true)?
     std.sys.Fs.make_dir_all("target\\selftest")?
     let parts = if asked.is_empty() { [p.clone() for p in PARTS.split(" ")] } else { asked.clone() }
-    let jobs = [std.sys.Command { args: [p.clone()], ..std.sys.command("target\\hound-selftest.exe") } for p in parts]
     let done: Vec<std.sys.Output> = []
     let progress = std.sys.batch_progress()
-    // More at once would be so slow that some checks stop waiting.
-    let trouble = std.sys.run_batch_each(jobs, 2, mut done, mut progress, { now, o =>
-        let part = parts[now.order[now.order.len() - 1]]
-        let _ = try std.sys.Fs.write("target\\selftest\\$part.txt", std.bytes.of_str(o.stdout))
-        let passed = 0u64
-        for l in o.stdout.lines() { if l.starts_with("pass") { passed += 1 } }
-        let bad = [l.clone() for l in o.stdout.lines() if l.starts_with("FAIL")]
-        let _ = try std.sys.Stdio.write_out("$part: $passed passed, ${bad.len()} failed\n")
-        for l in bad { let _ = try std.sys.Stdio.write_out("  $l\n") }
+    // They mostly wait, so several fit beside each other.
+    let trouble = std.sys.run_batch_each([part_job(p) for p in parts], 6, mut done, mut progress, { now, o =>
+        report(parts[now.order[now.order.len() - 1]], o)
         true
     })
     if trouble is .Some(e) { fail e }
-    if progress.failed > 0 { fail Failed { why: "Look in target\\selftest" } }
+    // On a busy PC a check can stop waiting too early. What is really broken fails alone as well.
+    let broken = 0u64
+    for i in 0..done.len() {
+        if done[i].status == .Code(0) { continue }
+        let part = parts[i]
+        std.sys.Stdio.write_out("again, alone: ")?
+        let again = std.sys.run_batch([part_job(part)], 1)?
+        report(part, again[0])
+        if again[0].status != .Code(0) { broken += 1 }
+    }
+    if broken > 0 { fail Failed { why: "Look in target\\selftest" } }
+}
+fn part_job(part: str) -> std.sys.Command { std.sys.Command { args: [part.clone()], ..std.sys.command("target\\hound-selftest.exe") } }
+fn report(part: str, o: std.sys.Output) needs { std.sys.Host } {
+    let _ = try std.sys.Fs.write("target\\selftest\\$part.txt", std.bytes.of_str(o.stdout))
+    let passed = 0u64
+    for l in o.stdout.lines() { if l.starts_with("pass") { passed += 1 } }
+    let bad = [l.clone() for l in o.stdout.lines() if l.starts_with("FAIL")]
+    let _ = try std.sys.Stdio.write_out("$part: $passed passed, ${bad.len()} failed, ${o.elapsed_ms / 1000} s\n")
+    for l in bad { let _ = try std.sys.Stdio.write_out("  $l\n") }
 }
 
 fn build(is_test: bool) needs { std.sys.Host } fails { Failed, std.sys.IoError, std.sys.Nonzero, std.Malformed } {

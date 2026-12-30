@@ -226,6 +226,26 @@ test "keys are for the page while the caret is in a field of it" {
     presses(mut p, ["F"])
     assert(was_told(p, "prepare"))
 }
+/// They change the tiles, but not where the caret is. The last one finds no tile on that side.
+const KEYS_FOR_TILES: [str; 5] = ["Alt+Shift+H", "Alt+=", "Ctrl+Alt+H", "Alt+Enter", "Alt+J"]
+test "somebody who types in a page goes on typing when the tiles change" {
+    for key in KEYS_FOR_TILES {
+        let p = play(pair())
+        let page = p.s.page()
+        emit(mut p, page, .Editable(true))
+        presses(mut p, [key.clone(), "F"])
+        assert(mode(p.s) == .Insert && was_told(p, "$page gets F") && !was_told(p, "prepare"))
+    }
+}
+test "and Escape still leaves the field of an empty tile" {
+    for key in KEYS_FOR_TILES {
+        let p = with_page("github.com")
+        presses(mut p, ["t", "l", key.clone()])
+        assert(p.s.is_typing && p.s.context == .Insert)
+        presses(mut p, ["Escape"])
+        assert(!p.s.is_typing && mode(p.s) == .Normal)
+    }
+}
 test "a page cannot say that somebody types while a panel is open" {
     let p = with_page("github.com")
     presses(mut p, ["Ctrl+/"])

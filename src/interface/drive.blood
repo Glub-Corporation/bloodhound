@@ -469,8 +469,12 @@ const RBUTTONDOWN: u32 = 0x204
 const MBUTTONDOWN: u32 = 0x207
 const WHEEL: u32 = 0x20A
 const HWHEEL: u32 = 0x20E
-/// How far one notch of the wheel scrolls, as in the pages.
-const NOTCH: f32 = 100.0
+/// How far the wheel scrolls, in points, by the measures of the engine, so that it is as far as in the pages. `page` is
+/// how much the window shows.
+pub fn wheel_way(turned: i32, lines: u32, page: f32) -> f32 {
+    let notch = if lines == win.WHOLE_PAGE { page * 0.875 } else { std.num.min(lines, 100).to_f32() * 100.0 / 3.0 }
+    turned.to_f32() / 120.0 * notch
+}
 
 pub fn on_mouse(a: hound.App, message: u32, w: u64, p: win.Point) needs { std.Unsafe, win.Win } {
     let (x, y) = layer.point(a, p)
@@ -483,10 +487,14 @@ pub fn on_mouse(a: hound.App, message: u32, w: u64, p: win.Point) needs { std.Un
         LBUTTONUP => layer.put(a, .Input(.Up { x, y }))
         MOUSEMOVE => layer.put(a, .Input(.Move { x, y }))
         WHEEL | HWHEEL => {
-            let by = win.low(w >> 16).to_f32() / 120.0 * NOTCH
+            let turned = win.low(w >> 16)
+            let lines = win.wheel_lines(message == HWHEEL)
+            let by = wheel_way(turned, lines, layer.peek(a) { l => if message == HWHEEL { l.state.wide } else { l.state.high } })
+            // Whole notches glide, as in the pages. A wheel or touchpad that sends less than one is smooth already.
+            let notch = turned % 120 == 0
             // Shift turns it, and the other wheel goes the other way round.
             let is_across = message == HWHEEL || w & 4 != 0
-            layer.put(a, .Input(.Wheel { x, y, dy: if is_across { 0.0 } else { -by }, dx: if !is_across { 0.0 } else if message == HWHEEL { by } else { -by } }))
+            layer.put(a, .Input(.Wheel { x, y, dy: if is_across { 0.0 } else { -by }, dx: if !is_across { 0.0 } else if message == HWHEEL { by } else { -by }, notch, precise: !notch, page: lines == win.WHOLE_PAGE }))
         }
         _ => {}
     }

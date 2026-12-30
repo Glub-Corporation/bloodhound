@@ -204,9 +204,9 @@ pub fn on_options_query(this: u64, id: u64, to: u64) -> i32 {
 @c_fn("hound_forever")
 pub fn on_forever(_this: u64) -> u32 { 1 }
 @c_fn("hound_option_text")
-pub fn on_option_text(_this: u64, to: u64) -> i32 { provide { std.Unsafe } { provide { win.Win } { give_text(to, "") } } }
+pub fn on_option_text(_this: u64, to: u64) -> i32 { provide { std.Unsafe, win.Win } { give_text(to, "") } }
 @c_fn("hound_option_version")
-pub fn on_option_version(_this: u64, to: u64) -> i32 { provide { std.Unsafe } { provide { win.Win } { give_text(to, TARGET) } } }
+pub fn on_option_version(_this: u64, to: u64) -> i32 { provide { std.Unsafe, win.Win } { give_text(to, TARGET) } }
 fn give_text(to: u64, s: str) -> i32 needs { std.Unsafe, win.Win } {
     win.store(to, 0, lend(s))
     0

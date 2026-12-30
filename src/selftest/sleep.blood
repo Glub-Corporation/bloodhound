@@ -1,5 +1,4 @@
 /// Pages out of sight fall asleep and wake up as they were; pages that are needed stay awake.
-/// `sleeping` is part of the plain run.
 namespace hound.selftest
 
 const AFTER: u64 = 1500
@@ -23,7 +22,7 @@ fn Test.close_tile(t: Test) needs { std.Unsafe, win.Win, Os } {
 }
 const ARGUMENTS: str = "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"
 
-/// `sleep`: only this.
+/// `sleep`: closing and reopening pages, and then this.
 pub fn Test.sleep_alone(mut t: Test) needs { std.Unsafe, win.Win, Os } {
     let _ = t.start_page("/target?x=1")
     t.reopening()

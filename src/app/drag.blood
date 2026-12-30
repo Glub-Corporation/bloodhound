@@ -145,39 +145,33 @@ fn say(effect: u64, n: u32) needs { std.Unsafe } { std.ffi.MutPtr.from_raw<u32>(
 
 @c_fn("hound_drag_enter")
 pub fn on_enter(this: u64, data: u64, keys: u32, at: u64, effect: u64) -> i32 {
-    provide { std.Unsafe } {
-        provide { win.Win } {
-            let a = app_of(this)
-            hold(a, data)
-            say(effect, moved(a, keys, at, allowed_by(effect)))
-        }
+    provide { std.Unsafe, win.Win } {
+        let a = app_of(this)
+        hold(a, data)
+        say(effect, moved(a, keys, at, allowed_by(effect)))
     }
     0
 }
 @c_fn("hound_drag_over")
 pub fn on_over(this: u64, keys: u32, at: u64, effect: u64) -> i32 {
-    provide { std.Unsafe } { provide { win.Win } { say(effect, moved(app_of(this), keys, at, allowed_by(effect))) } }
+    provide { std.Unsafe, win.Win } { say(effect, moved(app_of(this), keys, at, allowed_by(effect))) }
     0
 }
 @c_fn("hound_drag_leave")
 pub fn on_leave(this: u64) -> i32 {
-    provide { std.Unsafe } {
-        provide { win.Win } {
-            let a = app_of(this)
-            leave(a)
-            hold(a, 0)
-        }
+    provide { std.Unsafe, win.Win } {
+        let a = app_of(this)
+        leave(a)
+        hold(a, 0)
     }
     0
 }
 @c_fn("hound_drop")
 pub fn on_drop(this: u64, data: u64, keys: u32, at: u64, effect: u64) -> i32 {
-    provide { std.Unsafe } {
-        provide { win.Win } {
-            let allowed = allowed_by(effect)
-            say(effect, 0)
-            say(effect, drop_here(app_of(this), data, keys, at, allowed))
-        }
+    provide { std.Unsafe, win.Win } {
+        let allowed = allowed_by(effect)
+        say(effect, 0)
+        say(effect, drop_here(app_of(this), data, keys, at, allowed))
     }
     0
 }

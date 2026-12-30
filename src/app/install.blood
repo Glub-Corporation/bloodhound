@@ -199,7 +199,8 @@ pub fn replace(exe: str, program: [u8]) needs { win.Win } fails { win.Failed } {
     if files.exists(exe) { retry({ => code_of(try files.rename(exe, old)) })? }
     let placed = try retry({ => code_of(try files.rename(draft, exe)) })
     if placed is .Err(e) {
-        let _ = try files.rename(old, exe)
+        // As patiently as the rest: without this there is no Bloodhound left.
+        if files.exists(old) { let _ = try retry({ => code_of(try files.rename(old, exe)) }) }
         fail e
     }
 }

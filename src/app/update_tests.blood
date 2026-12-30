@@ -25,13 +25,11 @@ test "picks the newest usable release" {
 }
 
 test "refuses a file that is not the published one" {
-    provide { std.Unsafe } {
-        provide { win.Win } {
-            let abc = std.bytes.of_str("abc")
-            let sum = net.sha256(abc)
-            assert(is_published(abc, 3, sum))
-            assert(!is_published(std.bytes.of_str("abd"), 3, sum))
-            assert(!is_published(std.bytes.of_str("ab"), 3, sum))
-        }
+    provide { std.Unsafe, win.Win } {
+        let abc = std.bytes.of_str("abc")
+        let sum = net.sha256(abc)
+        assert(is_published(abc, 3, sum))
+        assert(!is_published(std.bytes.of_str("abd"), 3, sum))
+        assert(!is_published(std.bytes.of_str("ab"), 3, sum))
     }
 }

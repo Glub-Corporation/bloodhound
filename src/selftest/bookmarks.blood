@@ -107,7 +107,7 @@ pub fn Test.bookmarks(mut t: Test) needs { std.Unsafe, win.Win, Os } {
 /// Sees the Windows dialog and cancels it. The dialog runs inside the thread of the test, so this is another one.
 @c_fn("hound_selftest_cancel")
 pub fn cancel_dialog(_with: u64) -> u32 {
-    provide { std.Unsafe } { provide { win.Win } { cancel_when_shown() } }
+    provide { std.Unsafe, win.Win } { cancel_when_shown() }
 }
 fn cancel_when_shown() -> u32 needs { win.Win } {
     for _ in 0..40u64 {

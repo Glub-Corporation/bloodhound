@@ -83,19 +83,17 @@ fn begin(a: hound.App, url: str, limit: u64, is_test: bool, target: Option<Targe
 }
 @c_fn("hound_update_work")
 pub fn work(job: u64) -> u32 {
-    provide { std.Unsafe } {
-        provide { win.Win } {
-            let j = take(job)
-            let copy = j.clone()
-            give_back(job, move j)
-            let outcome = if copy.target is .Some(t) { fetch(job, copy, t) } else { look(copy) }
-            let k = take(job)
-            k.outcome = .Some(outcome)
-            give_back(job, move k)
-            // From here on the box belongs to the window.
-            let _ = win.Win.post(copy.window, NEWS, 0, 0)
-            0
-        }
+    provide { std.Unsafe, win.Win } {
+        let j = take(job)
+        let copy = j.clone()
+        give_back(job, move j)
+        let outcome = if copy.target is .Some(t) { fetch(job, copy, t) } else { look(copy) }
+        let k = take(job)
+        k.outcome = .Some(outcome)
+        give_back(job, move k)
+        // From here on the box belongs to the window.
+        let _ = win.Win.post(copy.window, NEWS, 0, 0)
+        0
     }
 }
 /// Being offline is normal, so a failed check stays quiet.

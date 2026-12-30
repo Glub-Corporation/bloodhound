@@ -55,7 +55,7 @@ test "settings and private mode are caught on pages" {
 }
 
 test "the keys of Windows get their names" {
-    provide { std.Unsafe } { provide { win.Win } {
+    provide { std.Unsafe, win.Win } {
         let s: Vec<u8> = Vec.filled(256, 0)
         assert from_vk(0x4A, 0x24, s) == key("j")
         s[SHIFT] = 0x80
@@ -66,5 +66,5 @@ test "the keys of Windows get their names" {
         s[MENU] = 0x80
         assert from_vk(0x25, 0x4B, s) == key("C-A-ArrowLeft")
         assert from_vk(0x4A, 0x24, s) == key("C-A-j")
-    } }
+    }
 }

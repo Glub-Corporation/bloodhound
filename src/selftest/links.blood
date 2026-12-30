@@ -49,7 +49,6 @@ pub fn Test.wait_until_closed(t: Test, data: str, ms: u64) -> bool needs { std.U
     closed
 }
 
-/// `links`: only this.
 pub fn Test.links_alone(mut t: Test) needs { std.Unsafe, win.Win, Os } {
     let _ = t.start_page("/target?x=1")
     t.outside_links()

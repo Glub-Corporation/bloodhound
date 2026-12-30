@@ -95,7 +95,7 @@ fn run(mut s: State, letters: str) -> bool needs { std.Unsafe, win.Win, ui.Windo
         }
         let into: [ui.engine.HostEvent] = std.buf.slice_mut(mut ev, 0, 32)
         let is_open = shell.poll_inputs_with(if scene.wants_frame() { 12 } else { 100 }, mut into, mut scene, mut s, text, setup_view.draw, { mut s, move m, move c =>
-            provide { std.Unsafe } { provide { win.Win } { on(mut s, move m, move c) } }
+            provide { std.Unsafe, win.Win } { on(mut s, move m, move c) }
         })
         if !is_open || scene.quit { return true }
     }

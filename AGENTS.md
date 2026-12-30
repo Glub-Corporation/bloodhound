@@ -2,16 +2,18 @@
 
 A keyboard-first tiling browser for Windows, written in Blood, on the WebView2 engine that Windows updates.
 
-Read `README.md` first: it has the commands, the file map and the rules worth keeping. `docs/RELEASING.md` covers
-releases. The guide to the language is `%LOCALAPPDATA%\Programs\Blood\share\blood\skill\SKILL.md`.
+Read `CONTRIBUTING.md` first: it has the commands, the file map and the rules worth keeping. `README.md` is for people
+who want to use Bloodhound, and `docs/RELEASING.md` covers releases. The guide to the language is
+`%LOCALAPPDATA%\Programs\Blood\share\blood\skill\SKILL.md`.
 
 ## Commands
 
 `tools\hound.cmd run | new-user | check | selftest [parts] | package`, from the root of the repository.
 
-- `selftest` takes about 10 minutes, so run it in the background. CI does not run it.
+- `selftest` takes about 4 minutes, so run it in the background. CI does not run it. After a small change its parts are
+  enough: `CONTRIBUTING.md` says which.
 - A running copy from `target` locks the exe: close it before building again.
-- After changing keys, focus, tiles, navigation or the tour, run `selftest` and look at the pictures. A check has passed
+- After changing keys, focus, tiles, navigation or the tour, run those parts and look at the pictures. A check has passed
   before while the picture showed an error page.
 - After using a new method of WebView2, run `tools\hound.cmd slots`.
 

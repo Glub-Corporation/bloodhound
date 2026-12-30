@@ -1,7 +1,7 @@
 namespace open
 
 test "only web addresses are accepted" {
-    provide { std.Unsafe } { provide { win.Win } {
+    provide { std.Unsafe, win.Win } {
         for ok in ["http://a.b", "https://a.b/c?d=e#f", "HTTPS://A.B/", "http://user@a.b:8080/x", "http://localhost:1/", "https://[::1]/", "https://münchen.example/ü"] { assert address(ok) == .Some(ok.clone()) }
         assert address("https://a.b/two words") == .Some("https://a.b/two%20words")
         for bad in ["", " ", "a.b", "http:", "http://", "http:///x", "https://?x", "https://:80/", "https://user@/", "https:/a.b", "ftp://a.b", "javascript:alert(1)", "data:text/html,x", "about:blank"] { assert address(bad).is_none() }
@@ -11,11 +11,11 @@ test "only web addresses are accepted" {
         assert address(long).is_some()
         long.push("x")
         assert address(long).is_none()
-    } }
+    }
 }
 
 test "only documents on this pc are accepted" {
-    provide { std.Unsafe } { provide { win.Win } {
+    provide { std.Unsafe, win.Win } {
         let dir = files.absolute("..\\target\\blood\\tests-open ü#%") ?? ""
         files.make_dirs(dir)
         for f in ["a.html", "B.HTM", "c.pdf", "d.txt", "e.exe", "html"] { assert files.replace(files.join(dir, f), std.bytes.of_str("x")) }
@@ -39,7 +39,7 @@ test "only documents on this pc are accepted" {
         for bad in [r"\\server\share\a.html", r"\\?\C:\a.html", r"\\.\C:\a.html", r"C:a.html", r"\a.html", "a.html", r"C:\\server\a.html", "1:\\a.html"] { assert document(bad).is_none() }
         for bad in ["file://server/share/a.html", "file:////server/share/a.html", "file:///%5C%5Cserver/a.html", "file:///C:/a.html%00.txt", "file:///C:/a%2", "file:///C:/a%zz.html", "file:///C:/", "file:///C:/a.exe", "file:///C:/a.exe?x.html", "file:///C:/a.exe%3Ax.html", "file:C:/a.html"] { assert local_document(bad).is_none() }
         files.remove_tree(dir)
-    } }
+    }
 }
 
 fn started(words: Vec<str>) -> str needs { win.Win } {
@@ -50,7 +50,7 @@ fn started(words: Vec<str>) -> str needs { win.Win } {
 }
 
 test "nothing in an address becomes an option" {
-    provide { std.Unsafe } { provide { win.Win } {
+    provide { std.Unsafe, win.Win } {
         assert started([]) == "|none"
         assert started(["https://a.b/"]) == "|https://a.b/"
         assert started(["--data-dir=x", "https://a.b/"]) == "--data-dir=x|https://a.b/"
@@ -71,7 +71,7 @@ test "nothing in an address becomes an option" {
         let broken = read([.Some("--open"), .None])
         assert broken.address == .Some(REFUSED)
         assert broken.options.is_empty()
-    } }
+    }
 }
 
 fn arrive(kind: u64, units: Vec<u16>, size: u64) -> Option<str> needs { std.Unsafe, win.Win } {
@@ -93,7 +93,7 @@ fn send(text: str) -> Option<str> needs { std.Unsafe, win.Win } {
 }
 
 test "what arrives is checked again" {
-    provide { std.Unsafe } { provide { win.Win } {
+    provide { std.Unsafe, win.Win } {
         assert send("https://a.b/") == .Some("https://a.b/")
         for bad in ["", "--uninstall", "javascript:alert(1)", "a.html", r"\\server\a.html", "file://server/a.html"] { assert send(bad) == .Some(REFUSED) }
         let good = std.utf16.utf8_to_utf16("https://a.b/")
@@ -101,7 +101,7 @@ test "what arrives is checked again" {
         assert arrive(KIND, [0x68, 0xD800], 4) == .Some(REFUSED)
         assert arrive(KIND, Vec.filled(MAX_BYTES + 1, 0x61), MAX_BYTES * 2 + 2) == .Some(REFUSED)
         assert arrive(1, good, 24).is_none()
-    } }
+    }
 }
 
 test "data folders have different marks" {

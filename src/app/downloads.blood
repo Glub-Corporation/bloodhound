@@ -606,34 +606,30 @@ fn launch(a: hound.App, path: str, in_folder: bool) -> bool needs { std.Unsafe, 
 // These two run on a thread of their own, so they touch nothing but Windows and the path they are given.
 @c_fn("hound_open_file")
 pub fn open_file(path: u64) -> u32 {
-    provide { std.Unsafe } {
-        provide { win.Win } {
-            let _ = win.Win.com_init(0, 6)
-            // SHELLEXECUTEINFOW, 112 bytes: size and mask first, the file at 24, how to show it at 48.
-            let info = win.Win.alloc(112)
-            for i in 0..14u64 { win.store(info, i, 0) }
-            win.store(info, 0, 112 | (0x100 << 32))
-            win.store(info, 3, path)
-            win.store(info, 6, 1)
-            let _ = win.Win.shell_execute(info)
-            win.Win.free(info)
-            win.Win.free(path)
-        }
+    provide { std.Unsafe, win.Win } {
+        let _ = win.Win.com_init(0, 6)
+        // SHELLEXECUTEINFOW, 112 bytes: size and mask first, the file at 24, how to show it at 48.
+        let info = win.Win.alloc(112)
+        for i in 0..14u64 { win.store(info, i, 0) }
+        win.store(info, 0, 112 | (0x100 << 32))
+        win.store(info, 3, path)
+        win.store(info, 6, 1)
+        let _ = win.Win.shell_execute(info)
+        win.Win.free(info)
+        win.Win.free(path)
     }
     0
 }
 @c_fn("hound_show_file")
 pub fn show_file(path: u64) -> u32 {
-    provide { std.Unsafe } {
-        provide { win.Win } {
-            let _ = win.Win.com_init(0, 6)
-            let item = win.Win.shell_item(path)
-            if item != 0 {
-                let _ = win.Win.show_in_folder(item, 0, 0, 0)
-                win.Win.free_item(item)
-            }
-            win.Win.free(path)
+    provide { std.Unsafe, win.Win } {
+        let _ = win.Win.com_init(0, 6)
+        let item = win.Win.shell_item(path)
+        if item != 0 {
+            let _ = win.Win.show_in_folder(item, 0, 0, 0)
+            win.Win.free_item(item)
         }
+        win.Win.free(path)
     }
     0
 }
