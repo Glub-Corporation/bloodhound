@@ -1,0 +1,136 @@
+/// `dialogs`: the pictures of the dialogs in README.md. Like those of `readme` they are the real app on the pages of the
+/// tour, and the files and bookmarks in them are made up here. Only the block lists come from the internet, because
+/// Settings says how old they are.
+namespace hound.selftest
+
+pub fn Test.dialogs(mut t: Test) needs { std.Unsafe, win.Win, Os } {
+    // A picture left from an earlier run would look like one from this run.
+    for f in files.list("target\\selftest") { if f.name.starts_with("dialog-") { let _ = try files.remove("target\\selftest\\${f.name}") } }
+    let _ = t.until_shell()
+    let _ = win.Win.set_window_pos(t.a.hwnd, 0, 0, 0, WIDTH * 2, HEIGHT * 2, 0x14)
+    t.sharpen()
+    t.dialog_shot(.Welcome, "welcome")
+    let _ = t.skip_welcome()
+    t.type_text(page.PRACTICE_ORIGIN)
+    t.key(0x0D)
+    let pond = t.pond_page(PRACTICE)
+    t.pond_link(pond, "heron.html", 0x4C)
+    let heron = t.expect_page("heron.html")
+    t.key(0x52) // the small pictures are taken when a page loads
+    t.settle(3500)
+
+    t.hold([VK_CONTROL], 0xBF)
+    t.dialog_shot(.Help, "help")
+    t.dialog_done()
+    t.hold([VK_CONTROL], 0xBC)
+    let is_blocking = t.wait(60_000) { => t.state { s => if s.options.blocking is .Some(b) { b.status == .Ready } else { false } } }
+    t.check("the block lists are there", is_blocking, t.dialog_words())
+    t.dialog_shot(.Settings, "settings")
+    t.dialog_done()
+    t.bookmark_dialogs()
+    let is_on_themes = t.themes_from_settings()
+    t.check("the themes open", is_on_themes, t.scene_line())
+    t.dialog_shot(.Themes, "themes")
+    t.dialog_done()
+
+    t.click_page(heron, 6.0, 200.0)
+    t.pond_link(heron, "koi.html", 0x4A)
+    t.key(0x52)
+    t.settle(3500)
+    t.overviews()
+    t.hold([VK_SHIFT], 0x54)
+    let _ = t.until_panel(.Control)
+    t.key(0x4B)
+    t.dialog_shot(.Control, "control")
+    t.dialog_done()
+    t.download_dialog()
+}
+
+/// Once the dialog is there, and what a key says in the corner is gone.
+fn Test.dialog_shot(mut t: Test, what: face.Panel, name: str) needs { std.Unsafe, win.Win, Os } {
+    let is_open = t.until_panel(what)
+    t.settle(commands.HUD_TIME.to_u64() + 900)
+    t.shot("dialog-$name")
+    t.check("$name is in its picture", is_open && t.panel() == what, t.scene_line())
+}
+fn Test.dialog_done(t: Test) needs { std.Unsafe, win.Win, Os } {
+    for _ in 0..3u64 {
+        if t.panel() == .None { return }
+        t.key(0x1B)
+        t.settle(700)
+    }
+}
+
+fn made_up(name: str) -> str { js.object().str("type", "url").str("name", name).str("url", "https://example.com/${std.text.lower(name).replace(" ", "-")}").end() }
+fn Test.bookmark_dialogs(mut t: Test) needs { std.Unsafe, win.Win, Os } {
+    let bar: Vec<str> = [made_up("Weather"), made_up("Library"),
+        mark_folder("Recipes", [made_up("Onion soup"), made_up("Rye bread"), made_up("Plum cake")]),
+        mark_folder("Trip to the lake", [made_up("Map"), made_up("Cabin"), made_up("Train times"), made_up("Boat rental")]),
+        mark_folder("Birds", [made_up("Grey heron"), made_up("Kingfisher")])]
+    let roots = js.object().raw("bookmark_bar", mark_folder("Bookmarks bar", bar)).raw("other", mark_folder("Other bookmarks", [made_up("Read later")])).raw("synced", mark_folder("Mobile bookmarks", [])).end()
+    let all = js.object().num("version", 1).raw("roots", roots).end()
+    let _ = t.write_marks("Google\\Chrome\\User Data\\Default\\Bookmarks", all, 60)
+    let _ = t.write_marks("Vivaldi\\User Data\\Default\\Bookmarks", all, 90_000)
+    t.hold([VK_CONTROL], 0xBC)
+    let _ = t.until_panel(.Settings)
+    let _ = t.go_on("Bring bookmarks over")
+    t.key(0x0D)
+    let _ = t.is_picking()
+    t.key(0x0D)
+    let is_there = t.is_choosing()
+    t.press([0x28, 0x28, 0x57]) // one folder as a Workspace
+    t.check("the made-up bookmarks are listed", is_there && t.dialog_has("Trip to the lake"), t.dialog_words())
+    t.dialog_shot(.Import, "bookmarks")
+    t.dialog_done()
+}
+
+/// Window Overview and what opens from it, and then all Workspaces.
+fn Test.overviews(mut t: Test) needs { std.Unsafe, win.Win, Os } {
+    t.hold([VK_SHIFT], 0x57)
+    t.dialog_shot(.None, "overview")
+    t.key(0x49)
+    t.dialog_shot(.Site, "site")
+    t.key(0x1B)
+    t.settle(700)
+    t.key(0xBF)
+    let _ = t.until_panel(.Finder)
+    t.type_text("he")
+    t.dialog_shot(.Finder, "finder")
+    t.key(0x1B)
+    t.settle(700)
+    t.key(0x53) // the koi goes into the Stash
+    t.settle(1200)
+    t.hold([VK_SHIFT], 0x57)
+    t.settle(1200)
+    t.call_it(0x52, "Pond life")
+    t.call_it(0x4E, "Reading")
+    let _ = t.until_start_field()
+    t.type_text("${page.PRACTICE_ORIGIN}frog.html")
+    t.key(0x0D)
+    let frog = t.pond_page("frog.html")
+    t.click_page(frog, 6.0, 200.0)
+    t.key(0x52)
+    t.settle(3500)
+    t.zoom_out()
+    t.dialog_shot(.None, "workspaces")
+    t.check("both Workspaces have their names", t.state { s => s.overview == .Workspaces } && t.words().contains("Pond life") && t.words().contains("Reading"), t.words())
+    t.hold([VK_SHIFT], 0x57)
+    t.settle(1500)
+}
+
+/// One file that is there and one on its way.
+fn Test.download_dialog(mut t: Test) needs { std.Unsafe, win.Win, Os } {
+    t.offer("/notes", Vec.filled(SIZE, 7), "filename=\"Notes from the pond.pdf\"")
+    t.offer("/song-slow", Vec.filled(SIZE * 8, 7), "filename=\"Frogs at night.mp3\"")
+    let v = t.expect_page("frog.html")
+    for (path, name) in [("/notes", "Notes from the pond.pdf"), ("/song-slow", "Frogs at night.mp3")] {
+        t.click_page(v, 6.0, 200.0)
+        let _ = t.eval(v, "location.href='${t.url(path)}'")
+        let _ = t.wait(8000) { => t.download(name).status != .Refused }
+    }
+    let _ = t.until_download("Notes from the pond.pdf", .Completed, 8000)
+    t.settle(3000)
+    t.hold([VK_SHIFT], 0x44)
+    t.dialog_shot(.Downloads, "downloads")
+    t.check("one file is there and one on its way", t.download("Notes from the pond.pdf").status == .Completed && t.download("Frogs at night.mp3").status == .Running, "${t.saw("pond.pdf")} ${t.saw("night.mp3")}")
+}
