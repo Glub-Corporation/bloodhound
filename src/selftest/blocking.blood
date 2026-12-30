@@ -1,7 +1,7 @@
 /// Ad blocking with local pages and a short list of our own. The real lists are never fetched.
-namespace glub.selftest
+namespace hound.selftest
 
-const LIST: str = "[Adblock Plus 2.0]\n! Title: Glub self-test\n||ads.localhost^\n##.ad-box\n###sponsor\nlocalhost##.own-ad\n"
+const LIST: str = "[Adblock Plus 2.0]\n! Title: Bloodhound self-test\n||ads.localhost^\n##.ad-box\n###sponsor\nlocalhost##.own-ad\n"
 /// What the page got: [listed script, other script, generic box, box by id, box of this site, late box, ordinary box].
 const GOT: str = "[!!window.__ad,!!window.__good,...['.ad-box','#sponsor','.own-ad','.late','.plain'].map(s=>{const e=document.querySelector(s);return !!e&&getComputedStyle(e).display!=='none'})].join()"
 const BLOCKED: str = "false,true,false,false,false,false,true"
@@ -52,7 +52,7 @@ fn Test.dialog_says(t: Test, text: str) -> bool needs { std.Unsafe, win.Win, Os 
 /// The line at the bottom says this, and it is on screen.
 fn Test.notice_says(t: Test, text: str) -> bool needs { std.Unsafe, win.Win, Os } { t.wait(8000) { => t.notice().contains(text) && t.shows(t.notice()) } }
 fn Test.toggle_private(t: Test, wait: u64) needs { std.Unsafe, win.Win, Os } {
-    glub.focus(t.a, glub.SHELL)
+    hound.focus(t.a, hound.SHELL)
     t.idle(300)
     t.hold([VK_CONTROL, VK_SHIFT], 0x4E)
     t.idle(wait)
@@ -163,7 +163,7 @@ fn Test.blocking_in_private_mode(mut t: Test) needs { std.Unsafe, win.Win, Os } 
 /// The site panel in the overview, and Settings.
 fn Test.site_panel_and_settings(mut t: Test) needs { std.Unsafe, win.Win, Os } {
     let _ = t.expect_page("other.localhost")
-    glub.focus(t.a, glub.SHELL)
+    hound.focus(t.a, hound.SHELL)
     t.idle(300)
     t.hold([VK_SHIFT], 0x57)
     t.idle(1200)

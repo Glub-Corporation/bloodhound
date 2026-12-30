@@ -16,7 +16,7 @@ fn question(s: face.State) -> kit.Question {
         let name = if s.trail.areas.get_view_str(s.board.deleting) is .Some(a) { a.title.clone() } else { "" }
         if s.trail.area_ids.len() < 2 {
             return kit.Question { name: "Delete $name?", title: "$name is your only Workspace", safe: "Close"
-                text: [kit.Part { text: "Glub needs at least one Workspace. Create another one before you delete this one." }] }
+                text: [kit.Part { text: "Bloodhound needs at least one Workspace. Create another one before you delete this one." }] }
         }
         return kit.Question { title: "Delete $name?", safe: "Keep it", yes: "Delete Workspace"
             text: [kit.Part { text: "This closes the Workspace and every page inside it. Ctrl+Shift+T brings it back." }] }

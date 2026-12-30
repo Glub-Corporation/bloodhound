@@ -1,9 +1,9 @@
 /// Closing pages and bringing them back, also after a restart. Part of the plain run, after its own restart.
-namespace glub.selftest
+namespace hound.selftest
 
 /// The addresses of the open tiles from left to right, as they were last saved.
 fn Test.saved_tiles(t: Test) -> str needs { std.Unsafe, win.Win } {
-    let whole = js.parse(glub.files_of(t.a).load_workspace() ?? "")
+    let whole = js.parse(hound.files_of(t.a).load_workspace() ?? "")
     let tiles = js.get(whole, "tileLayout")
     let nodes = js.get(whole, "nodes")
     let out: Vec<str> = []

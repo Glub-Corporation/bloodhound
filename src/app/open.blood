@@ -1,5 +1,5 @@
-/// Addresses from other programs: what Glub accepts, and handing one to a Glub that is already running.
-/// Whoever starts Glub chooses the text, so all of it is treated as hostile, and it is checked again when it
+/// Addresses from other programs: what Bloodhound accepts, and handing one to a Bloodhound that is already running.
+/// Whoever starts Bloodhound chooses the text, so all of it is treated as hostile, and it is checked again when it
 /// arrives in the running copy: any program can send a window message.
 namespace open
 
@@ -10,7 +10,7 @@ const MAX_BYTES: u64 = 8192
 pub const MAX_WAITING: u64 = 20
 pub const LINKS: u32 = 0x8021
 
-/// Something was asked for that Glub does not open. The interface says so, without repeating it.
+/// Something was asked for that Bloodhound does not open. The interface says so, without repeating it.
 pub const REFUSED: str = ""
 
 pub struct Start {
@@ -89,7 +89,7 @@ pub fn has_prefix(text: str, prefix: str) -> bool {
     true
 }
 
-/// The file behind a `file:` address, if it is a kind Glub shows. Network folders are refused, because just
+/// The file behind a `file:` address, if it is a kind Bloodhound shows. Network folders are refused, because just
 /// asking for one sends the user's Windows sign-in to that server.
 pub fn local_document(url: str) -> Option<str> needs { win.Win } {
     if !has_prefix(url, "file:///") { return .None }
@@ -162,16 +162,16 @@ fn file_url(path: str) -> str {
 
 // ---------- to the running copy ----------
 
-const MARK: str = "GlubData"
-/// "GLUB", so that a message meant for something else is not mistaken for an address.
-const KIND: u64 = 0x474C_5542
+const MARK: str = "BloodhoundData"
+/// "HOUN", so that a message meant for something else is not mistaken for an address.
+const KIND: u64 = 0x484F_554E
 
 /// Two copies with the same data folder have the same name.
 pub fn instance_name(data: str) -> str {
     let name = std.text.lower(data).replace("\\", "_").replace("/", "_").replace(":", "_")
-    "GlubBrowser-$name"
+    "${brand.ID}-$name"
 }
-/// Which data folder a window belongs to. An update can leave an older Glub running, so newer versions must
+/// Which data folder a window belongs to. An update can leave an older Bloodhound running, so newer versions must
 /// keep calculating this the same way (FNV-1a).
 @overflow(wrap)
 fn mark_of(data: str) -> u64 {
@@ -182,11 +182,9 @@ fn mark_of(data: str) -> u64 {
 }
 pub fn mark(window: u64, data: str) needs { win.Win } { let _ = win.Win.set_prop(window, win.wide(MARK), mark_of(data)) }
 
-/// The window of the Glub that uses this data folder, or 0.
-pub fn window_of(data: str) -> u64 needs { win.Win } { search(mark_of(data)) }
-/// A Glub from before windows were marked.
-pub fn unmarked_window() -> u64 needs { win.Win } { search(0) }
-fn search(mark: u64) -> u64 needs { win.Win } {
+/// The window of the Bloodhound that uses this data folder, or 0.
+pub fn window_of(data: str) -> u64 needs { win.Win } {
+    let mark = mark_of(data)
     let h: u64 = 0
     loop {
         h = win.Win.find_window(0, h, win.wide(window.CLASS), 0)
@@ -194,7 +192,7 @@ fn search(mark: u64) -> u64 needs { win.Win } {
     }
 }
 
-/// False when that Glub is closing and will not open it any more.
+/// False when that Bloodhound is closing and will not open it any more.
 pub fn hand_over(window: u64, address: str) -> bool needs { std.Unsafe, win.Win } {
     let text = com.lend(address)
     // COPYDATASTRUCT: what it is, how long, where.

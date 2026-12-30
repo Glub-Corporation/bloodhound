@@ -1,11 +1,11 @@
-/// The main run: pages, keys, tiles, links and a restart, as in a first hour with Glub.
-namespace glub.selftest
+/// The main run: pages, keys, tiles, links and a restart, as in a first hour with Bloodhound.
+namespace hound.selftest
 
 /// How many pages the interface has a view for.
 fn views_in_ui(t: Test) -> u64 { layer.peek(t.a) { l => l.link.seats.len() } }
 fn target_middle(t: Test, v: view.View) -> u32 {
     let c = t.rect(v)
-    glub.target_at(t.a, win.Point { x: (c.left + c.right) / 2, y: (c.top + c.bottom) / 2 })
+    hound.target_at(t.a, win.Point { x: (c.left + c.right) / 2, y: (c.top + c.bottom) / 2 })
 }
 fn mode_of(t: Test) -> keys.Mode { t.state { s => desk.mode(s) } }
 
@@ -53,7 +53,7 @@ fn Test.first_page(mut t: Test) needs { std.Unsafe, win.Win, Os } {
     t.check("the page never sees j", seen == "\"\"", seen)
     t.key(0x5A)
     let seen_z = t.eval(p, "__keys.join()")
-    t.check("keys Glub does not use reach the page", seen_z.contains("keydown:z"), seen_z)
+    t.check("keys Bloodhound does not use reach the page", seen_z.contains("keydown:z"), seen_z)
     t.key(0x47) // g g
     t.key(0x47)
     t.idle(600)
@@ -112,7 +112,7 @@ fn Test.over_a_page(mut t: Test) needs { std.Unsafe, win.Win, Os } {
     t.check("Ctrl+K opens search over the page and takes the keyboard", open && typed == "\"zz\"" && leaked == "\"\"", "$typed $leaked")
     t.shot("3-overlay")
     let over = target_middle(t, p)
-    t.check("the mouse goes to the UI where it covers a page", over == glub.SHELL, "$over")
+    t.check("the mouse goes to the UI where it covers a page", over == hound.SHELL, "$over")
     t.key(0x1B)
     t.key(0x1B)
     t.idle(500)
@@ -140,8 +140,8 @@ fn Test.branching(mut t: Test) needs { std.Unsafe, win.Win, Os } {
 
     let search = t.open("/search")
     t.click_page(search, 60.0, 40.0)
-    let result = t.expect_page("/target?q=glub")
-    t.check("a search form branches with one request", t.pages_hit("/target?q=glub").len() == 1 && result.id != search.id, "${result.id}")
+    let result = t.expect_page("/target?q=hound")
+    t.check("a search form branches with one request", t.pages_hit("/target?q=hound").len() == 1 && result.id != search.id, "${result.id}")
 
     // --- popups that talk to their opener, as sign-in windows do ---
     let opener = t.open("/links?popup")
@@ -239,7 +239,7 @@ fn Test.hints(mut t: Test, other: view.View) needs { std.Unsafe, win.Win, Os } {
     t.key(0x46) // f, label a, direction l
     t.idle(300)
     t.shot("4g-hints")
-    let shown = t.eval(hints, "document.querySelectorAll('[data-glub-hint]').length")
+    let shown = t.eval(hints, "document.querySelectorAll('[data-hound-hint]').length")
     t.check("f labels the links on the page", shown == "1", shown)
     t.key(0x41)
     t.key(0x4C)
@@ -249,8 +249,8 @@ fn Test.hints(mut t: Test, other: view.View) needs { std.Unsafe, win.Win, Os } {
     t.shot("4h-hinted")
 
     // --- what a page can see of us ---
-    let leak = t.eval(other, "[typeof glubHost,typeof __glubPolicy,typeof GlubHints,String(navigator.webdriver)].join()")
-    t.check("a page sees none of Glub's own code", leak == "\"undefined,undefined,undefined,false\"", leak)
+    let leak = t.eval(other, "[typeof houndHost,typeof __houndPolicy,typeof BloodhoundHints,String(navigator.webdriver)].join()")
+    t.check("a page sees none of Bloodhound's own code", leak == "\"undefined,undefined,undefined,false\"", leak)
 }
 
 fn Test.ctrl_drag(mut t: Test) needs { std.Unsafe, win.Win, Os } {
@@ -261,7 +261,7 @@ fn Test.ctrl_drag(mut t: Test) needs { std.Unsafe, win.Win, Os } {
     let y = r.top + 40
     t.mouse(0x201, 9, x, y)
     t.mouse(0x200, 9, x + 2, y)
-    let waits = glub.peek(t.a) { c => c.ctrl_press.is_some() }
+    let waits = hound.peek(t.a) { c => c.ctrl_press.is_some() }
     t.check("a Ctrl+press waits for a drag or a release", waits, "")
     t.mouse(0x202, 8, x, y)
     t.idle(1500)

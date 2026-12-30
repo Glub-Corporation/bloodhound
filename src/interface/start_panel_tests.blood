@@ -207,7 +207,7 @@ test "bookmarks are offered to somebody new, and not in private mode or during t
 // ---------- with the mouse and the keyboard ----------
 
 fn paint(s: face.State, mut v: ui.View<face.Msg>) {
-    v.stack("glub", ui.Box { w: .Fill, h: .Fill }) { mut v => if is_box(s) { draw_address(mut v, s) } else { draw_tile(mut v, s, false) } }
+    v.stack("hound", ui.Box { w: .Fill, h: .Fill }) { mut v => if is_box(s) { draw_address(mut v, s) } else { draw_tile(mut v, s, false) } }
 }
 fn step(mut w: ui.Scene<face.Msg>, mut s: face.State) {
     let shell = ui.FakeShell {}
@@ -249,7 +249,7 @@ test "a row opens with the mouse without taking the keyboard from the field" {
         let w = scene(mut s)
         enter(mut w, mut s, "po")
         let field = w.focused()
-        let top = ui.Id.root().child("glub")
+        let top = ui.Id.root().child("hound")
         let list = if is_box(s) { top.child("address").child("middle").child("place") } else { top.child("start").child("pane").child("suggestions") }
         let r = w.rect_of(list.child("list").child("rows").child("area").child("row2")) ?? ui.Rect.zero()
         assert r.h > 40.0

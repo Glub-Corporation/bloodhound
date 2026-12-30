@@ -1,6 +1,7 @@
 namespace theme.tests
 
-fn glub() -> theme.Theme { theme.built_in()[0].clone() }
+fn hound() -> theme.Theme { theme.built_in()[0].clone() }
+fn glub() -> theme.Colors { theme.built_in()[1].colors }
 /// The first color that is too hard to see, or "".
 fn unusable(colors: theme.Colors) -> str {
     let shown = theme.settle(colors)
@@ -17,7 +18,7 @@ fn unusable(colors: theme.Colors) -> str {
 
 test "the library has complete themes with their own ids and names" {
     let all = theme.built_in()
-    assert all.len() == 18
+    assert all.len() == 19
     let ids: std.Set<str> = std.Set.new()
     let names: std.Set<str> = std.Set.new()
     for t in all {
@@ -32,7 +33,7 @@ test "the library has complete themes with their own ids and names" {
 test "every combination of colors stays readable" {
     let seed: u64 = 7
     for _ in 0..3000u64 {
-        let colors = glub().colors
+        let colors = hound().colors
         for i in 0..8u64 {
             seed = seed * 48271 % 2147483647
             colors = colors.with(i, (seed % 0x1000000).to_u32())
@@ -41,25 +42,25 @@ test "every combination of colors stays readable" {
     }
     for canvas in [0x000000u32, 0x767676, 0x777777, 0xffffff] {
         for panel in [0x000000u32, 0x777777, 0xffffff] {
-            for text in [canvas, panel] { assert unusable(theme.Colors { canvas, panel, text, ..glub().colors }) == "" }
+            for text in [canvas, panel] { assert unusable(theme.Colors { canvas, panel, text, ..hound().colors }) == "" }
         }
     }
 }
 test "a theme survives being shared, also with words around it" {
     let name = "Größe & 池/ (2)"
-    let code = theme.write_code(name, glub().colors)
+    let code = theme.write_code(name, hound().colors)
     assert !code.contains(" ") && !code.contains("\n")
     for text in [code.clone(), "Try my theme: $code. Enjoy!"] {
-        let t = theme.read_code(text) ?? glub()
-        assert t.name == name && t.colors == glub().colors
+        let t = theme.read_code(text) ?? hound()
+        assert t.name == name && t.colors == hound().colors
     }
-    let loud = theme.read_code(code.upper().replace("GLUB-THEME", "glub-theme"))
-    assert loud is .Some(t) && t.colors == glub().colors
+    let loud = theme.read_code(code.upper().replace("BLOODHOUND-THEME", "bloodhound-theme"))
+    assert loud is .Some(t) && t.colors == hound().colors
 }
 test "codes that are cut off or damaged are refused" {
-    let code = theme.write_code("Glub", glub().colors)
+    let code = theme.write_code("Glub", glub())
     let values = code.split("/")[2].clone()
-    for bad in ["", "glub-theme/", code[0..code.len() - 1].clone(), "${code}f", "glub-theme/%E0%A4%A/$values",
+    for bad in ["", "bloodhound-theme/", code[0..code.len() - 1].clone(), "${code}f", "bloodhound-theme/%E0%A4%A/$values",
         code.replace("2e3440", "red;--")] { assert theme.read_code(bad).is_none() }
 }
 test "a name takes nothing invisible" {
@@ -69,7 +70,7 @@ test "a name takes nothing invisible" {
     let n: u64 = 0
     for c in theme.clean_name(frogs).chars() { n += 1 }
     assert n == 40
-    assert theme.read_code(theme.write_code("\u{200b}", glub().colors)) is .Some(t) && t.name == "Shared theme"
+    assert theme.read_code(theme.write_code("\u{200b}", hound().colors)) is .Some(t) && t.name == "Shared theme"
 }
 test "colors are read the way people write them" {
     assert theme.parse(" #ABC ") == .Some(0xaabbcc)
@@ -78,8 +79,8 @@ test "colors are read the way people write them" {
     for bad in ["", "#12", "#12345g", "red", "#1234567"] { assert theme.parse(bad).is_none() }
 }
 test "the choice is saved, and what cannot be read is dropped" {
-    assert theme.read_setting("") == theme.Setting { chosen: "glub", own: [] }
-    let mine = theme.Theme { id: "own-1", name: "Mine", colors: glub().colors }
+    assert theme.read_setting("") == theme.Setting { chosen: theme.DEFAULT, own: [] }
+    let mine = theme.Theme { id: "own-1", name: "Mine", colors: glub() }
     let setting = theme.Setting { chosen: "own-1", own: [mine.clone()] }
     let saved = theme.write_setting(setting)
     assert theme.read_setting(saved) == setting
@@ -87,6 +88,6 @@ test "the choice is saved, and what cannot be read is dropped" {
     let whole = js.raw(js.get(js.parse(saved), "own").at(0) ?? .Null, "colors")
     let broken = whole.replace("#eceff4", "url(x)")
     let text = "{\"chosenId\":\"own-2\",\"own\":[{\"id\":\"own-2\",\"name\":\"Mine\",\"colors\":$broken},null,4,{\"id\":\"own-1\",\"name\":\"Mine\",\"colors\":$whole}]}"
-    assert theme.read_setting(text) == theme.Setting { chosen: "glub", own: [mine] }
-    assert theme.read_setting("{ half") == theme.Setting { chosen: "glub", own: [] }
+    assert theme.read_setting(text) == theme.Setting { chosen: theme.DEFAULT, own: [mine] }
+    assert theme.read_setting("{ half") == theme.Setting { chosen: theme.DEFAULT, own: [] }
 }

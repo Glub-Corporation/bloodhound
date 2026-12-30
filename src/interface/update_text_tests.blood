@@ -15,6 +15,6 @@ test "notes are read without their marks" {
     assert(u.note_lines() == [
         Note.Line("##### Not a heading"), .Bullet("Bold and code and more"), .Line("-no bullet"), .Line("Said é"), .Line("**open `x"), .Line("#")
     ].to_vec())
-    assert(NONE.note_lines() == [Note.Line("A new Glub Browser preview is ready.")].to_vec())
+    assert(NONE.note_lines() == [Note.Line("A new version of Bloodhound is ready.")].to_vec())
     assert(NONE.notes_title() == "What changed")
 }

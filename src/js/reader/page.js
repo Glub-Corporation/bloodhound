@@ -5,7 +5,7 @@
   const WIDTHS = [24, 29, 34, 41, 50]; // em, so a line keeps its number of words when the text grows
   /** Ids from the article get a prefix, so none can pass for something of ours. */
   const ID = 'article-';
-  const send = (message) => glubHost(JSON.stringify(message));
+  const send = (message) => houndHost(JSON.stringify(message));
   let look = { size: 2, width: 2 };
 
   function build(parts, parent) {
@@ -98,7 +98,7 @@
     if (look.size !== before.size || look.width !== before.width) send({ k: 'look', ...look });
   }
 
-  globalThis.__glubRead = (text, savedLook, place) => {
+  globalThis.__houndRead = (text, savedLook, place) => {
     const { body, byline, dir, lang, site, title } = JSON.parse(text);
     const article = document.querySelector('article');
     if (dir) article.dir = dir;

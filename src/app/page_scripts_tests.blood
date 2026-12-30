@@ -55,8 +55,8 @@ test "the frames of a page get different letters" {
     let out = play(.ShowHints(.Buttons), said, PAGE)
     assert(out.0 == .Hints { count: 5, bar_on_top: true })
     assert(out.1.len() == 2)
-    assert(out.1[0].code == "(() => {\nDEEP\nHINTS\nhints();\nreturn window.GlubHints.prepare('action');\n})();")
-    assert(out.1[1].code.contains("GlubHints.draw({\"top\":0,\"inner\":3,\"ad\":5}, 5)"))
+    assert(out.1[0].code == "(() => {\nDEEP\nHINTS\nhints();\nreturn window.BloodhoundHints.prepare('action');\n})();")
+    assert(out.1[1].code.contains("BloodhoundHints.draw({\"top\":0,\"inner\":3,\"ad\":5}, 5)"))
     assert(out.1[1].in_frames && !out.1[1].under_reader)
 }
 test "a page without anything to click draws no letters" {
@@ -70,7 +70,7 @@ test "a picked link is answered, and the letters of the other frames go first" {
     let one = play(ask, ["[$hit]"], PAGE)
     assert(one.0 == .Hit { href: "https://example.com", is_editable: false, tag: "A" })
     assert(one.1.len() == 1)
-    assert(one.1[0].code.contains("GlubHints.pick(\"AA\", 'tile-spawn') || window.GlubHints.missed(\"AA\")"))
+    assert(one.1[0].code.contains("BloodhoundHints.pick(\"AA\", 'tile-spawn') || window.BloodhoundHints.missed(\"AA\")"))
     let two = play(ask, ["[{\"isMiss\":true,\"isOver\":false},$hit]", "[null,null]"], PAGE)
     assert(two.0 == one.0)
     assert(two.1.len() == 2)

@@ -14,7 +14,7 @@ fn scene(s: face.State) -> ui.Scene<face.Msg> {
     w.prefer(.Instant)
     w
 }
-fn panel() -> ui.Id { ui.Id.root().child("glub").child("help").child("middle").child("panel") }
+fn panel() -> ui.Id { ui.Id.root().child("hound").child("help").child("middle").child("panel") }
 fn area() -> ui.Id { panel().child("body").child("list").child("area") }
 
 test "it is about the place it was opened from" {

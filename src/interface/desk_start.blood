@@ -32,6 +32,7 @@ fn on_workspaces(mut s: face.State, text: str, is_lost: bool) {
     if is_new { flush(mut s) }
     s.focus_page = s.page()
     s.ask(.Links)
+    s.ask(.AskedBookmarks)
 }
 
 // ---------- saving ----------
@@ -142,9 +143,18 @@ fn welcome(mut s: face.State) {
         if s.panel == .None { open(mut s, .Welcome) }
         return
     }
-    // Whoever has pages already knows Glub.
+    // Whoever has pages already knows Bloodhound.
     s.settings.is_known = true
     s.todo.push(.SaveSettings)
+}
+/// What setup was asked to bring over from another browser. It is in the Stash before anything is opened.
+fn on_asked_bookmarks(mut s: face.State, from: str, found: import_model.Found) {
+    s.desk.brought = import_panel.bring_all(mut s, from, found)
+    if s.panel != .Welcome { say_brought(mut s) }
+}
+fn say_brought(mut s: face.State) {
+    let text = std.mem.take(mut s.desk.brought)
+    if text != "" { s.say(text) }
 }
 /// The welcome does not come again. The first Workspace is called "Home" from now on.
 pub fn finish_welcome(mut s: face.State) {
@@ -157,6 +167,7 @@ pub fn finish_welcome(mut s: face.State) {
     if s.panel != .Welcome && s.panel != .TourEnd { return }
     s.panel = .None
     give_back(mut s)
+    say_brought(mut s)
 }
 
 fn change_tour(mut s: face.State, change: |mut face.Tour| -> ()) {
@@ -292,7 +303,7 @@ fn toggle_private(mut s: face.State) {
         if s.tour.is_some() { leave_tour(mut s) }
         s.home = .Some(s.trail.clone())
         s.desk.privates += 1
-        s.private = "glub-browser-private-${s.now}-${s.desk.privates}"
+        s.private = "private-${s.now}-${s.desk.privates}"
         s.save_at = .None
         s.trail = trail.new_state()
         s.trail.search = s.settings.search.clone()

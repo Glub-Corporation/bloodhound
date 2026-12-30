@@ -96,7 +96,7 @@ fn pick(mut s: face.State, i: u64) {
     s.importing.asked = all[i].id.clone()
     s.ask(.Bookmarks(all[i].id.clone()))
 }
-fn Source.name(x: Source) -> str { if x.profile == "Default" { x.browser.clone() } else { "${x.browser} · ${x.profile}" } }
+pub fn Source.name(x: Source) -> str { if x.profile == "Default" { x.browser.clone() } else { "${x.browser} · ${x.profile}" } }
 
 /// The answer to something it asked.
 pub fn heard(mut s: face.State, move h: ask.Heard) {
@@ -251,6 +251,23 @@ fn bring_in(mut s: face.State) {
     s.focus(SHOW)
 }
 
+/// All of them, into the Stash, without asking: that was done in setup. Returns what came of it.
+pub fn bring_all(mut s: face.State, from: str, found: import_model.Found) -> str {
+    if found.problem != "" { return "The bookmarks from $from did not come over. ${found.problem}" }
+    let tree = import_model.build(found.folders)
+    let keys: std.Set<u64> = std.Set.new()
+    for f in tree.folders { for k in import_model.keys_of(f) { let _ = keys.insert(k) } }
+    let p = import_model.prepare(s.trail, tree, keys, std.Set.new(), from, s.now)
+    if p.count == 0 { return "There are no new bookmarks in $from." }
+    let next = s.trail.clone()
+    let _ = next.import_bookmarks(p.plan)
+    let problem = import_model.problem(next, saved.write(next).len())
+    if problem != "" { return "The bookmarks from $from did not come over. $problem" }
+    let count = p.count
+    desk.import(mut s, move p.plan)
+    "${kit.count_of(count, "bookmark")} from $from ${if count == 1 { "is" } else { "are" }} in the Stash, beside your Workspaces."
+}
+
 // ---------- keys ----------
 
 /// While the tree has the keyboard, ask this before the keys that every dialog has: J, K, H, L and the arrows go through
@@ -332,8 +349,8 @@ pub fn draw(mut v: ui.View<face.Msg>, s: face.State) {
     let high = std.num.min(736.0, s.high - top - 32.0)
     let inside = wide - 2.0
     // What the header and the keys leave.
-    let most = high - 2.0 - 47.0 - kit.keys_high(kit.key_lines(mut v, hints_of(st.step), inside - 35.2).len())
-    let title = kit.cut(mut v, st.title(), kit.strong(l.text, kit.LARGE).font, wide - 74.0)
+    let most = high - 2.0 - 47.0 - kit.keys_high(kit.key_lines(mut v, l, hints_of(st.step), inside - 35.2).len())
+    let title = kit.cut(mut v, st.title(), kit.strong(l, l.text, kit.LARGE).font, wide - 74.0)
     // What was chosen so far would be lost.
     let beside: face.Msg = if st.step == .Choose { .Nothing } else { .Close }
     kit.backdrop_from(mut v, "import", l, beside, top, 0.88) { mut v =>
@@ -363,8 +380,8 @@ fn hints_of(step: Step) -> Vec<[str; 2]> {
         .Done => [["Enter", SHOW], ["U", "Undo"], ["Esc", "Close"]]
     }
 }
-fn lead(l: theme.Look) -> ui.Style { kit.words(l.second, LEAD_SIZE, 21.0) }
-fn small(rgb: u32) -> ui.Style { kit.words(rgb, kit.NORMAL, 19.5) }
+fn lead(l: theme.Look) -> ui.Style { kit.words(l, l.second, LEAD_SIZE, 21.0) }
+fn small(l: theme.Look, rgb: u32) -> ui.Style { kit.words(l, rgb, kit.NORMAL, 19.5) }
 
 /// The buttons lie on the body, which is darker than the rest of the panel.
 fn on_body(l: theme.Look) -> theme.Look { theme.Look { canvas: kit.floor(l), ..l } }
@@ -381,7 +398,7 @@ fn draw_sources(mut v: ui.View<face.Msg>, s: face.State, room: f32) {
         }
         draw_source(mut v, "file", "icon:file-text", "A bookmarks file", ".html, from any browser", room, l, .PickFile)
     }
-    kit.block(mut v, "firefox", "For Firefox: open its bookmarks manager with Ctrl+Shift+O, then choose Import and Backup, Export Bookmarks to HTML.", small(l.muted), room)
+    kit.block(mut v, "firefox", "For Firefox: open its bookmarks manager with Ctrl+Shift+O, then choose Import and Backup, Export Bookmarks to HTML.", small(l, l.muted), room)
     draw_status(mut v, s, room)
 }
 fn draw_source(mut v: ui.View<face.Msg>, id: str, icon: str, name: str, about: str, room: f32, l: theme.Look, move msg: Msg) {
@@ -391,10 +408,10 @@ fn draw_source(mut v: ui.View<face.Msg>, id: str, icon: str, name: str, about: s
     let edge = if is_on { kit.color(l.accent) } else { kit.over(ground, l.second, 0.14) }
     let lit = if is_on { edge } else { kit.over(ground, l.second, 0.28) }
     let box = v.style(ui.Style { bg: .Some(bg), pressed_bg: .Some(bg), hover_bg: .Some(bg), border: .Some(edge), hover_border: .Some(lit),
-        pressed_border: .Some(lit), border_w: 1.0, radius: kit.RADIUS_MD })
-    let bold = kit.words(l.text, 14.4, 21.6, ui.FACE_SEMIBOLD)
-    let quiet = v.style(small(l.muted))
-    let side = v.measure_text(about, small(l.muted).font)
+        pressed_border: .Some(lit), border_w: 1.0, radius: l.round(kit.RADIUS_MD) })
+    let bold = kit.words(l, l.text, 14.4, 21.6, ui.FACE_SEMIBOLD)
+    let quiet = v.style(small(l, l.muted))
+    let side = v.measure_text(about, small(l, l.muted).font)
     let text = kit.cut(mut v, name, bold.font, room - 30.8 - 17.6 - 25.6 - side)
     let strong = v.style(bold)
     v.row(id, ui.Box { min_h: 48.0, gap: 12.8, align: .Center, pad: ui.Insets.xy(15.4, 7.4), style: box }) { mut v =>
@@ -408,7 +425,7 @@ fn draw_source(mut v: ui.View<face.Msg>, id: str, icon: str, name: str, about: s
     v.describe_label(if about == "" { name } else { "$name $about" })
 }
 fn draw_status(mut v: ui.View<face.Msg>, s: face.State, room: f32) {
-    v.col("status", ui.Box { min_h: 20.0 }) { mut v => kit.block(mut v, "text", s.importing.status(), small(s.look.text), room) }
+    v.col("status", ui.Box { min_h: 20.0 }) { mut v => kit.block(mut v, "text", s.importing.status(), small(s.look, s.look.text), room) }
     v.describe_live_polite()
 }
 
@@ -418,7 +435,7 @@ fn draw_folders(mut v: ui.View<face.Msg>, s: face.State, room: f32, most: f32) {
     let .Some(p) = st.prepared else { return }
     let about = "Each folder becomes a group in the Stash. A folder of up to ${import_model.MAX_AREA_PAGES} pages can become a Workspace instead. No page loads until you open it."
     kit.block(mut v, "lead", about, lead(l), room)
-    let ink = kit.words(l.text, kit.NORMAL, 19.5)
+    let ink = kit.words(l, l.text, kit.NORMAL, 19.5)
     for i in 0..st.notes.len() { draw_note(mut v, "note$i", st.notes[i], ink, room, l) }
     let rows = st.rows()
     let at = st.at(rows)
@@ -449,7 +466,7 @@ fn draw_tree(mut v: ui.View<face.Msg>, s: face.State, rows: Vec<import_model.Row
     let l = s.look
     let is_on = l.seen.focus == v.scope_id().child("tree")
     let edge = kit.over(kit.floor(l), l.second, 0.14)
-    let box = v.style(ui.Style { border: .Some(edge), pressed_border: .Some(edge), hover_border: .Some(edge), border_w: 1.0, radius: kit.RADIUS_MD })
+    let box = v.style(ui.Style { border: .Some(edge), pressed_border: .Some(edge), hover_border: .Some(edge), border_w: 1.0, radius: l.round(kit.RADIUS_MD) })
     v.col("tree", ui.Box { h: .Fixed { pt: tall }, style: box, pad: ui.Insets.all(1.0) }) { mut v =>
         kit.scroll(mut v, "rows", l, ui.Insets.all(5.6), 0.0, .Fixed { pt: tall - 2.0 }) { mut v =>
             let wide = room - 13.2 - if (tall - 13.2) + 0.5 < (end - first).to_f32() * ROW { kit.BAR_ROOM } else { 0.0 }
@@ -462,7 +479,7 @@ fn draw_tree(mut v: ui.View<face.Msg>, s: face.State, rows: Vec<import_model.Row
     v.describe_label(TREE)
 }
 fn draw_more(mut v: ui.View<face.Msg>, id: str, text: str, l: theme.Look) {
-    let ink = v.style(small(l.muted))
+    let ink = v.style(small(l, l.muted))
     v.row(id, ui.Box { pad: ui.Insets.xy(12.0, 4.0) }) { mut v => v.text("text", text, ink) }
 }
 fn draw_row(mut v: ui.View<face.Msg>, s: face.State, r: import_model.Row, has_keyboard: bool, wide: f32) {
@@ -473,10 +490,10 @@ fn draw_row(mut v: ui.View<face.Msg>, s: face.State, r: import_model.Row, has_ke
     let choice = import_model.choice(f, s.importing.chosen)
     let wash = if is_selected && has_keyboard { kit.over(kit.floor(l), l.accent, 0.12) } else { ui.Color.clear() }
     let edge = if is_selected { kit.color(l.accent) } else { ui.Color.clear() }
-    let row = v.style(ui.Style { bg: .Some(wash), hover_bg: .Some(wash), pressed_bg: .Some(wash), radius: kit.RADIUS_SM
+    let row = v.style(ui.Style { bg: .Some(wash), hover_bg: .Some(wash), pressed_bg: .Some(wash), radius: l.round(kit.RADIUS_SM)
         border: .Some(edge), hover_border: .Some(edge), pressed_border: .Some(edge), border_w: if is_selected { 2.0 } else { 0.0 } })
-    let name = kit.words(l.text, LEAD_SIZE, 21.0)
-    let quiet = kit.words(l.muted, kit.NORMAL, 19.5, kit.FACE_CODE)
+    let name = kit.words(l, l.text, LEAD_SIZE, 21.0)
+    let quiet = kit.words(l, l.muted, kit.NORMAL, 19.5, kit.FACE_CODE)
     let left = 9.6 + std.num.min(r.depth, 8).to_f32() * 20.0
     let count = "${f.count}"
     let taken = left + 12.0 + (16.8 + 8.8) * 2.0 + 8.8 + v.measure_text(count, quiet.font) + if is_area { AREA_ROOM } else { 0.0 }
@@ -503,7 +520,7 @@ fn draw_row(mut v: ui.View<face.Msg>, s: face.State, r: import_model.Row, has_ke
 }
 fn draw_check(mut v: ui.View<face.Msg>, choice: import_model.Choice, l: theme.Look) {
     let fill = Option<ui.Color>.Some(kit.color(l.accent))
-    let box = v.style(if choice == .None { ui.Style { border: .Some(kit.color(l.muted)), border_w: 1.0, radius: 4.8 } } else { ui.Style { bg: fill, radius: 4.8 } })
+    let box = v.style(if choice == .None { ui.Style { border: .Some(kit.color(l.muted)), border_w: 1.0, radius: l.round(4.8) } } else { ui.Style { bg: fill, radius: l.round(4.8) } })
     v.row("check", ui.Box { w: .Fixed { pt: 16.8 }, h: .Fixed { pt: 16.8 }, align: .Center, justify: .Center, style: box }) { mut v =>
         if choice != .None { kit.symbol(mut v, "in", if choice == .All { "icon:check" } else { "icon:minus" }, 13.6, l.canvas) }
     }
@@ -511,8 +528,8 @@ fn draw_check(mut v: ui.View<face.Msg>, choice: import_model.Choice, l: theme.Lo
 }
 const AREA_ROOM: f32 = 84.0
 fn draw_badge(mut v: ui.View<face.Msg>, l: theme.Look) {
-    let box = v.style(ui.Style { border: .Some(kit.color(l.accent)), border_w: 1.0, radius: 10.8 })
-    let ink = v.style(kit.words(l.accent, kit.SMALL, 18.0))
+    let box = v.style(ui.Style { border: .Some(kit.color(l.accent)), border_w: 1.0, radius: l.round(10.8) })
+    let ink = v.style(kit.words(l, l.accent, kit.SMALL, 18.0))
     v.row("area", ui.Box { w: .Hug, style: box, pad: ui.Insets.xy(8.2, 1.8) }) { mut v => v.text("text", "Workspace", ink) }
 }
 fn draw_summary(mut v: ui.View<face.Msg>, s: face.State, p: import_model.Prepared, room: f32) {
@@ -520,13 +537,13 @@ fn draw_summary(mut v: ui.View<face.Msg>, s: face.State, p: import_model.Prepare
     let what = if p.count > 0 { describe(p.plan) } else { "Nothing new to bring in" }
     let rest = describe_rest(p.repeated, s.importing.tree.skipped)
     let label = "Bring in ${kit.grouped(p.count)}"
-    let bold = kit.words(l.text, LEAD_SIZE, 21.0, ui.FACE_BOLD)
+    let bold = kit.words(l, l.text, LEAD_SIZE, 21.0, ui.FACE_BOLD)
     let low = on_body(l)
     let left = room - 9.6 * 2.0 - v.measure_text("Back", bold.font) - v.measure_text(label, bold.font) - 68.0
     v.row("summary", ui.Box { min_h: SUMMARY, gap: 9.6, align: .Center }) { mut v =>
         v.col("words", ui.Box { gap: 2.4 }) { mut v =>
             kit.block(mut v, "what", what, bold, left)
-            if rest != "" { kit.block(mut v, "rest", rest, small(l.muted), left) }
+            if rest != "" { kit.block(mut v, "rest", rest, small(l, l.muted), left) }
         }
         v.describe_live_polite()
         kit.button(mut v, "back", "Back", .Answer, low, .Import(.Back))
@@ -540,7 +557,7 @@ fn draw_done(mut v: ui.View<face.Msg>, s: face.State, room: f32) {
     v.row("result", ui.Box { gap: 9.6, align: .Center }) { mut v =>
         kit.symbol(mut v, "icon", "icon:check", 17.6, l.good)
         v.decorative()
-        kit.block(mut v, "text", describe(p.plan), kit.words(l.text, kit.LARGE, 24.0, ui.FACE_SEMIBOLD), room - 27.2)
+        kit.block(mut v, "text", describe(p.plan), kit.words(l, l.text, kit.LARGE, 24.0, ui.FACE_SEMIBOLD), room - 27.2)
     }
     v.describe_live_polite()
     kit.block(mut v, "lead", "The Stash is beside your Workspaces. Ctrl+K finds a bookmark by its name. To take these back later, open Settings with Ctrl and the comma key.", lead(l), room)

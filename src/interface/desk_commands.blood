@@ -272,7 +272,7 @@ fn can_replace(s: face.State, page: str) -> bool {
 
 // ---------- going somewhere ----------
 
-/// Shows a page Glub already has, wherever it is, and gives it the keyboard. Closes whatever covers the tiles.
+/// Shows a page Bloodhound already has, wherever it is, and gives it the keyboard. Closes whatever covers the tiles.
 pub fn go_to(mut s: face.State, page: str) {
     if s.trail.page(page).is_none() { return }
     show_here(mut s, page)
@@ -403,7 +403,7 @@ fn close_tile(mut s: face.State) {
     close_pane(mut s, s.trail.tiles.active.clone())
     s.context = .Normal
     s.focus_page = s.page()
-    // Its page is off the screen now, and must not get the letters that Glub has no use for.
+    // Its page is off the screen now, and must not get the letters that Bloodhound has no use for.
     if s.focus_page == "" { let_go(mut s) }
 }
 /// Closes a tile, and says how to get it back.

@@ -1,6 +1,6 @@
 /// The pages of the keyboard part. A login like that of big sites: each field in a web component of its
 /// own, the links in another.
-namespace glub.selftest
+namespace hound.selftest
 
 const PAGE_LOGIN: str = r##"<!doctype html><title>Login</title><body style='margin:0;font:16px sans-serif;height:3000px'>
             <button style='position:absolute;left:20px;top:20px;width:200px;height:40px'>Continue</button><login-form></login-form>

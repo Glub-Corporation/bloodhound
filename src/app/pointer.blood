@@ -49,9 +49,9 @@ pub struct State {
 }
 pub fn new_state() -> State { State { held: Map.new(), pretended: Map.new() } }
 
-fn read(a: glub.App, id: u32) -> Option<Contact> needs { win.Win } {
+fn read(a: hound.App, id: u32) -> Option<Contact> needs { win.Win } {
     if a.log != 0 {
-        let pretended = glub.peek(a) { c => c.pointers.pretended.lookup(id) }
+        let pretended = hound.peek(a) { c => c.pointers.pretended.lookup(id) }
         if pretended.is_some() { return pretended }
     }
     let kind: u32 = 1
@@ -70,11 +70,11 @@ fn read(a: glub.App, id: u32) -> Option<Contact> needs { win.Win } {
     .Some(Contact { words, device, display })
 }
 
-fn held(a: glub.App, id: u32) -> Option<Held> { glub.peek(a) { c => c.pointers.held.lookup(id) } }
-fn forget(a: glub.App, id: u32) { glub.edit(a) { mut c => { let _ = c.pointers.held.remove(id) } } }
+fn held(a: hound.App, id: u32) -> Option<Held> { hound.peek(a) { c => c.pointers.held.lookup(id) } }
+fn forget(a: hound.App, id: u32) { hound.edit(a) { mut c => { let _ = c.pointers.held.remove(id) } } }
 
 /// Returns false when the message is not about touch or a pen, so Windows should handle it.
-pub fn on_message(a: glub.App, message: u32, w: u64) -> bool needs { std.Unsafe, win.Win } {
+pub fn on_message(a: hound.App, message: u32, w: u64) -> bool needs { std.Unsafe, win.Win } {
     let id = (w & 0xffff).to_u32()
     let before = held(a, id)
     if message == CAPTURECHANGED {
@@ -93,7 +93,7 @@ pub fn on_message(a: glub.App, message: u32, w: u64) -> bool needs { std.Unsafe,
         return true
     }
     let is_down = if before is .Some(h) { h.down } else { false }
-    let to = glub.view_at(a, in_window(a, point_at(c, PIXEL)))
+    let to = hound.view_at(a, in_window(a, point_at(c, PIXEL)))
     if before is .Some(h) { if h.down { to = h.view } }
     let is_new = true
     if before is .Some(h) {
@@ -106,8 +106,8 @@ pub fn on_message(a: glub.App, message: u32, w: u64) -> bool needs { std.Unsafe,
         UP => false
         _ => is_down
     }
-    glub.edit(a) { mut s => s.pointers.held.insert(id, Held { view: to, down, last: c.clone() }) }
-    if message == DOWN && to != glub.SHELL { page.emit(a, to, .Pressed) }
+    hound.edit(a) { mut s => s.pointers.held.insert(id, Held { view: to, down, last: c.clone() }) }
+    if message == DOWN && to != hound.SHELL { page.emit(a, to, .Pressed) }
     send(a, to, message, c)
     true
 }
@@ -119,14 +119,14 @@ fn ended(c: Contact) -> Contact {
     Contact { words, device: c.device, display: c.display }
 }
 fn point_at(c: Contact, at: u64) -> win.Point { win.Point { x: c.words[at].to_i32(), y: c.words[at + 1].to_i32() } }
-fn in_window(a: glub.App, p: win.Point) -> win.Point needs { win.Win } {
+fn in_window(a: hound.App, p: win.Point) -> win.Point needs { win.Win } {
     let q = p
     let _ = win.Win.to_client(a.hwnd, mut q)
     q
 }
 
-fn send(a: glub.App, to: u32, message: u32, c: Contact) needs { std.Unsafe, win.Win } {
-    if to == glub.SHELL && a.layer != 0 {
+fn send(a: hound.App, to: u32, message: u32, c: Contact) needs { std.Unsafe, win.Win } {
+    if to == hound.SHELL && a.layer != 0 {
         match message {
             DOWN | UPDATE if c.words[FLAGS] & 4 != 0 => drive.on_touch(a, true, in_window(a, point_at(c, PIXEL)))
             // Not when it was taken away.
@@ -141,8 +141,8 @@ fn send(a: glub.App, to: u32, message: u32, c: Contact) needs { std.Unsafe, win.
     let _ = com.call2(v.comp, slot.COMP_SEND_POINTER_INPUT, message.to_u64(), info)
     com.release(info)
 }
-fn describe(a: glub.App, to: u32, c: Contact) -> u64 needs { std.Unsafe, win.Win } {
-    let env = com.query(glub.env(a), slot.ENV3_ID)
+fn describe(a: hound.App, to: u32, c: Contact) -> u64 needs { std.Unsafe, win.Win } {
+    let env = com.query(hound.env(a), slot.ENV3_ID)
     let p = com.object(env, slot.ENV3_CREATE_CORE_WEB_VIEW2_POINTER_INFO)
     com.release(env)
     let w = c.words
@@ -181,9 +181,9 @@ fn describe(a: glub.App, to: u32, c: Contact) -> u64 needs { std.Unsafe, win.Win
     p
 }
 fn put(p: u64, property: u64, value: u32) needs { std.Unsafe, win.Win } { let _ = com.call1(p, property, value.to_u64()) }
-fn moved(a: glub.App, to: u32, p: win.Point) -> win.Point needs { win.Win } { view.point(a, to, in_window(a, p)) }
-fn spot(a: glub.App, to: u32, p: win.Point) -> u64 needs { win.Win } { win.packed(moved(a, to, p)) }
-fn area(a: glub.App, to: u32, c: Contact, at: u64) -> win.Rect needs { win.Win } {
+fn moved(a: hound.App, to: u32, p: win.Point) -> win.Point needs { win.Win } { view.point(a, to, in_window(a, p)) }
+fn spot(a: hound.App, to: u32, p: win.Point) -> u64 needs { win.Win } { win.packed(moved(a, to, p)) }
+fn area(a: hound.App, to: u32, c: Contact, at: u64) -> win.Rect needs { win.Win } {
     let from = moved(a, to, point_at(c, at))
     let end = moved(a, to, point_at(c, at + 2))
     win.Rect { left: from.x, top: from.y, right: end.x, bottom: end.y }

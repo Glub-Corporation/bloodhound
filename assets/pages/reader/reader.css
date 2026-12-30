@@ -1,4 +1,4 @@
-/* Glub leaves light or dark to Windows for every page, and the reader follows the same setting. */
+/* Bloodhound leaves light or dark to Windows for every page, and the reader follows the same setting. */
 :root {
   --size: 20px;
   --width: 34em;

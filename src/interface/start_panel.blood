@@ -214,7 +214,7 @@ pub fn draw_tile(mut v: ui.View<face.Msg>, s: face.State, is_over_page: bool, pa
     let t = tile_of(s, pane)
     let edge: f32 = if t.pane == "" { 0.0 } else if is_over_page { EDGE } else { EDGE + GAP }
     let l = s.look
-    let ground = v.style(ui.Style { bg: .Some(kit.color(l.canvas)), radius: if is_over_page && t.pane != "" { 9.0 } else { 0.0 },
+    let ground = v.style(ui.Style { bg: .Some(kit.color(l.canvas)), radius: if is_over_page && t.pane != "" { l.round(9.0) } else { 0.0 },
         overlay: true, blocks_input: true })
     v.row("start", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.all(edge) }) { mut v =>
         v.stack("pane", ui.Box { w: .Fill, h: .Fill, style: ground }) { mut v =>
@@ -241,15 +241,15 @@ fn draw_field(mut v: ui.View<face.Msg>, s: face.State, page: str, is_over_page: 
     v.row("content", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left, top: std.num.max(top, 0.0), right: 0.0,
         bottom: 0.0 } }) { mut v =>
         v.col("in", ui.Box { w: .Fixed { pt: wide }, align: .Center }) { mut v =>
-            kit.spaced(mut v, "kicker", if is_over_page { "THIS TILE" } else { "NEW WINDOW" }, kit.words(l.accent, 11.2, 16.8, ui.FACE_BOLD), 2.0)
+            kit.spaced(mut v, "kicker", if is_over_page { "THIS TILE" } else { "NEW WINDOW" }, kit.words(l, l.accent, 11.2, 16.8, ui.FACE_BOLD), 2.0)
             v.describe_label(if is_over_page { "This tile" } else { "New window" })
             v.rect("gap-a", ui.Box { h: .Fixed { pt: 7.2 } })
-            kit.spaced(mut v, "title", "Where to?", kit.words(l.text, title, title * 1.5, ui.FACE_BOLD), title * -0.025)
+            kit.spaced(mut v, "title", "Where to?", kit.words(l, l.text, title, title * 1.5, ui.FACE_BOLD), title * -0.025)
             v.describe_heading()
             v.rect("gap-b", ui.Box { h: .Fixed { pt: 20.0 } })
             draw_line(mut v, s, page)
             v.rect("gap-c", ui.Box { h: .Fixed { pt: 12.0 } })
-            let quiet = v.style(kit.words(l.muted, 11.2, 17.3))
+            let quiet = v.style(kit.words(l, l.muted, 11.2, 17.3))
             v.text("hint", if is_over_page { "Type a URL or search phrase, then press Enter. Esc goes back to the page" }
                 else { "Type a URL or search phrase, then press Enter" }, quiet)
             if offers {
@@ -289,7 +289,7 @@ fn draw_line(mut v: ui.View<face.Msg>, s: face.State, page: str) {
 fn draw_go(mut v: ui.View<face.Msg>, l: theme.Look, page: str, is_on: bool) {
     let wash = if is_on { kit.over(l.canvas, l.accent, 0.1) } else { ui.Color.clear() }
     let box = v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(wash), pressed_bg: .Some(wash),
-        radius: kit.RADIUS_XS })
+        radius: l.round(kit.RADIUS_XS) })
     v.row("go", ui.Box { w: .Fixed { pt: 32.0 }, h: .Fixed { pt: 32.0 }, align: .Center, justify: .Center, style: box }) { mut v =>
         kit.ring(mut v, l, kit.RADIUS_XS)
         kit.symbol(mut v, "icon", "icon:arrow-right", 16.8, if is_on { l.accent } else { theme.mix(l.canvas, l.accent, 0.28) })
@@ -301,10 +301,10 @@ fn draw_go(mut v: ui.View<face.Msg>, l: theme.Look, page: str, is_on: bool) {
 }
 fn draw_offer(mut v: ui.View<face.Msg>, l: theme.Look) {
     let label = "Bring bookmarks over from another browser"
-    let words = kit.words(l.muted, 13.0, 19.5)
+    let words = kit.words(l, l.muted, 13.0, 19.5)
     let wide = v.measure_text(label, words.font)
     let ink = v.style(ui.Style { hover_color: .Some(kit.color(l.text)), inherit_hover: true, ..words })
-    let on = v.style(kit.words(l.text, 13.0, 19.5))
+    let on = v.style(kit.words(l, l.text, 13.0, 19.5))
     let under = v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(kit.color(l.text)), inherit_hover: true })
     let under_on = v.style(ui.Style { bg: .Some(kit.color(l.text)) })
     v.stack("offer", ui.Box { w: .Hug, pad: ui.Insets.xy(12.0, 5.6) }) { mut v =>
@@ -344,7 +344,7 @@ pub fn name_of(x: suggest.Suggestion) -> str {
 // text. There are no site icons: loading one would tell that site what is being typed here.
 fn draw_item(mut v: ui.View<face.Msg>, x: suggest.Suggestion, i: u64, is_chosen: bool, is_address: bool, inside: f32, l: theme.Look) {
     let ink = match x.kind { .Open => l.good, .Landmark => l.mark, _ => l.muted }
-    let quiet = kit.words(ink, kit.SMALL, 18.0)
+    let quiet = kit.words(l, ink, kit.SMALL, 18.0)
     let label = kit.cut(mut v, describe(x), quiet.font, inside * 0.45)
     let room = inside - 16.0 - 24.0 - v.measure_text(label, quiet.font)
     let style = v.style(quiet)

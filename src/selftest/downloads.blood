@@ -1,6 +1,6 @@
 /// `downloads`: files from start to finish, stopped, refused, asked about and remembered.
 /// Everything lands in the folder of this run; the real Downloads folder is never touched.
-namespace glub.selftest
+namespace hound.selftest
 
 const SIZE: u64 = 400_000
 /// The path of each file, in the order /files lists them, and the name the server suggests.
@@ -230,19 +230,19 @@ fn Test.closing_with_files(mut t: Test, p: view.View) needs { std.Unsafe, win.Wi
     let _ = t.until_download("slow.bin", .Running, 5000)
     t.idle(700)
     let _ = win.Win.post(t.a.hwnd, 0x10, 0, 0)
-    let asked = t.until_question("Closing Glub stops it")
+    let asked = t.until_question("Closing Bloodhound stops it")
     t.idle(400)
     t.shot("downloads-6-close")
     t.key(0x1B)
     t.idle(700)
-    t.check("closing Glub asks first while a file is coming, and Esc keeps it open", asked && !glub.is_closing(t.a) && t.download("slow.bin").status == .Running && t.question() == "", "$asked ${t.question()}")
+    t.check("closing Bloodhound asks first while a file is coming, and Esc keeps it open", asked && !hound.is_closing(t.a) && t.download("slow.bin").status == .Running && t.question() == "", "$asked ${t.question()}")
     let _ = win.Win.post(t.a.hwnd, 0x10, 0, 0)
     let _ = t.until_question("")
     t.hold([VK_SHIFT], 0x09)
     t.key_down_up(0x0D)
     let start = win.Win.now()
     while t.turn() && win.Win.now() - start < 8000 {}
-    t.check("the other answer closes it", glub.is_closing(t.a) && win.Win.now() - start < 8000, "${win.Win.now() - start} ms")
+    t.check("the other answer closes it", hound.is_closing(t.a) && win.Win.now() - start < 8000, "${win.Win.now() - start} ms")
     window.shut_down(t.a)
     let _ = t.restart()
     let _ = t.expect_page("/files")

@@ -101,10 +101,10 @@ fn browser() -> Vec<Vec<Section>> {
                 ["R", "Reader view: only the article"]
                 [", | . | < | >", "Text size and width in the reader"]
             ])
-            section("Glub", [
+            section("Bloodhound", [
                 ["Ctrl+,", "Open Settings"]
                 ["Ctrl+Shift+N", "Turn private mode on or off"]
-                ["Ctrl+Shift+M", "Move and resize Glub"]
+                ["Ctrl+Shift+M", "Move and resize Bloodhound"]
             ])
         ]
         [

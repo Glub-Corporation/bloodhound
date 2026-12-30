@@ -36,7 +36,7 @@ pub fn split(url: str, is_test: bool) -> Option<Address> {
 /// Fetch a whole file into memory, at most `limit` bytes. `progress` gets the bytes received so far.
 pub fn get(url: str, limit: u64, is_test: bool, progress: u64 -> () from { progress }) -> Vec<u8> needs { win.Win } fails { Failed } {
     let .Some(at) = split(url, is_test) else { fail Failed { why: "The download address is not a secure one." } }
-    let session = win.Win.http_open(win.wide("Glub-Browser/${install.VERSION}"), 4, 0, 0, 0)
+    let session = win.Win.http_open(win.wide("${brand.PROGRAM}/${brand.VERSION}"), 4, 0, 0, 0)
     if session == 0 { fail offline() }
     defer close(session)
     let _ = win.Win.http_timeouts(session, 15_000, 15_000, 30_000, 30_000)

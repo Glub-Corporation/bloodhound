@@ -4,7 +4,7 @@ test "what was typed becomes an address or a search" {
     let s = search.default_setting()
     assert(from_typed(" example.com ", s) == "https://example.com")
     assert(from_typed("pond life", s) == "https://www.google.com/search?q=pond%20life")
-    assert(from_typed("https://Glub.example/a b", s) == "https://Glub.example/a b")
+    assert(from_typed("https://Site.example/a b", s) == "https://Site.example/a b")
     assert(from_typed("javascript://x", s).starts_with("https://www.google.com/search"))
     assert(from_typed("file:///C:/a/b.pdf", s) == "file:///C:/a/b.pdf")
     assert(from_typed("file:///C:/a/b.exe", s).starts_with("https://www.google.com/search"))

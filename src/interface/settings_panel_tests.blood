@@ -11,7 +11,7 @@ fn opened(is_private: bool = false) -> face.State {
 }
 fn say(mut s: face.State, move m: settings_panel.Msg) { settings_panel.on(mut s, m) }
 fn tell(mut s: face.State, move h: ask.Heard) { settings_panel.heard(mut s, h) }
-/// How often this was asked of the rest of Glub.
+/// How often this was asked of the rest of Bloodhound.
 fn times(s: face.State, what: ask.Ask) -> u64 {
     let n: u64 = 0
     for d in s.todo { if d is .Ask(q) && q == what { n += 1 } }
@@ -49,7 +49,7 @@ fn shown(mut w: ui.Scene<face.Msg>, mut s: face.State) {
     }
 }
 fn list() -> ui.Id {
-    ui.Id.root().child("glub").child("settings").child("middle").child("panel").child("body").child("list").child("area")
+    ui.Id.root().child("hound").child("settings").child("middle").child("panel").child("body").child("list").child("area")
 }
 fn is_there(w: ui.Scene<face.Msg>, id: ui.Id) -> bool { w.rect_of(id) is .Some(_) }
 fn click(mut w: ui.Scene<face.Msg>, mut s: face.State, id: ui.Id) {
@@ -90,7 +90,7 @@ test "clearing needs a confirmation, and clears what was chosen" {
     settings_panel.open(mut s)
     assert !s.options.clears_cache && s.options.clears_sites && s.options.clearing == .Idle
 }
-test "Glub does not claim that data was cleared when it was not" {
+test "Bloodhound does not claim that data was cleared when it was not" {
     let s = opened()
     s.options.is_agreed = true
     say(mut s, .Clear)
@@ -171,7 +171,7 @@ test "an engine that is too old for passwords has no switch for them" {
 }
 
 fn blocks(status: site.Status) -> site.Blocking { site.Blocking { is_on: status != .Off, status, message: "", updated_at: .None, sites: ["news.test"] } }
-test "ad blocking is switched, and shows what the rest of Glub says" {
+test "ad blocking is switched, and shows what the rest of Bloodhound says" {
     let s = opened()
     tell(mut s, .Blocking(blocks(.Ready)))
     assert settings_panel.blocking_status(s) == "Blocking works."
@@ -194,7 +194,7 @@ test "it says so when there is nothing to block with" {
     let s = opened()
     assert settings_panel.blocking_status(s) == "Getting the block lists…"
     tell(mut s, .Blocking(site.Blocking { message: "There are no block lists on this PC.", ..blocks(.Failed) }))
-    assert settings_panel.blocking_status(s) == "Nothing is blocked right now. There are no block lists on this PC. Glub keeps trying."
+    assert settings_panel.blocking_status(s) == "Nothing is blocked right now. There are no block lists on this PC. Bloodhound keeps trying."
 }
 test "ads are blocked on a site again, and the keyboard stays in the dialog" {
     let s = opened()
@@ -237,7 +237,7 @@ test "the last engine is used until another address is complete" {
     assert s.settings.search.custom_url == "https://find.test/?q=%s"
 }
 
-test "the default browser is chosen in Windows, and Glub notices" {
+test "the default browser is chosen in Windows, and Bloodhound notices" {
     let s = opened()
     let w = scene()
     let part = list().child("default")
@@ -250,7 +250,7 @@ test "the default browser is chosen in Windows, and Glub notices" {
     tell(mut s, .DefaultApps(false))
     assert s.options.default_text == "Windows Settings did not open. Look for “Default apps” there."
     tell(mut s, .DefaultApps(true))
-    assert s.options.default_text == "Windows Settings is open. Choose Glub Browser there."
+    assert s.options.default_text == "Windows Settings is open. Choose Bloodhound there."
 
     // It looks again by itself, as long as Settings is open.
     assert s.later.len() == 1 && s.later[0].at == 3000
@@ -284,7 +284,7 @@ test "an answer for a site is taken back, and the next one gets the keyboard" {
     tell(mut s, .PermissionSet { origin: "https://moss.test", permission: .Location, ok: false })
     assert s.options.remembered_text == "That answer could not be removed."
     tell(mut s, .PermissionSet { origin: "https://moss.test", permission: .Location, ok: true })
-    assert s.options.remembered_text == "Glub asks again when moss.test wants this."
+    assert s.options.remembered_text == "Bloodhound asks again when moss.test wants this."
     assert wants(s) == "Remove Camera for pond.test"
     say(mut s, .Forget(0))
     tell(mut s, .PermissionSet { origin: "https://pond.test", permission: .Camera, ok: true })
@@ -317,7 +317,7 @@ test "an import is removed on the second press" {
     assert s.options.import_text == "Removed what came from Chrome. Pages you opened are kept."
     assert wants(s) == "Bring bookmarks over"
 }
-test "the key that opened Settings closes it, and Escape is left to the rest of Glub" {
+test "the key that opened Settings closes it, and Escape is left to the rest of Bloodhound" {
     let s = opened()
     assert settings_panel.key(mut s, commands.Key { name: ",", ctrl: true })
     assert !settings_panel.key(mut s, commands.Key { name: "," })

@@ -1,0 +1,183 @@
+/// The window that installs Bloodhound, puts a newer version in its place, or removes it. `install` does the work, and
+/// `setup_view` draws it.
+namespace setup
+
+pub enum Page {
+    /// What will happen, and the choices.
+    Start
+    Working
+    /// It has to be closed first. Setup goes on by itself when it is.
+    Open
+    Done
+    Failed
+}
+@derive(Eq)
+pub enum Msg {
+    /// What Enter does: the red button.
+    Main
+    Close
+    Folder
+    /// Nothing, or the bookmarks of one of the `sources`, counted from 1.
+    From(u64)
+    Desktop
+    WithData
+    Tick
+    Default
+}
+pub struct State {
+    look: theme.Look
+    removing: bool = false
+    page: Page = .Start
+    places: install.Places
+    /// The version that is here already, or "".
+    have: str = ""
+    has_engine: bool = true
+    sources: Vec<import_panel.Source> = []
+    from: u64 = 0
+    desktop: bool = false
+    with_data: bool = false
+    /// What is wrong with the folder.
+    trouble: str = ""
+    /// Why it failed.
+    why: str = ""
+    /// What it is doing.
+    step: str = ""
+    engine_setup: u64 = 0
+    /// Counts while it waits, so that something moves.
+    ticks: u64 = 0
+    dog: ui.ImageId = ui.ImageId.none()
+    grain: ui.ImageId = ui.ImageId.none()
+}
+
+pub const WIDE: f32 = 780.0
+pub const HIGH: f32 = 600.0
+pub const TITLE: str = "Bloodhound Setup"
+
+/// Why there is no window.
+const NO_WINDOW: str = "Windows could not show the window of setup. With --install --silent it works without one."
+
+/// Returns when the window is closed.
+pub fn show(p: install.Places, removing: bool, browsers: Option<str>) needs { std.Unsafe, win.Win, ui.WindowHost } fails { install.Stopped } {
+    let s = State { look: theme.default_look(), removing, places: p.clone(), desktop: files.exists(p.desktop_link()), has_engine: install.has_webview2() }
+    if files.exists(p.exe()) { s.have = p.registered("DisplayVersion") ?? "" }
+    if !removing { s.sources = bookmarks.list(browsers) }
+    // Setup leaves nothing behind but Bloodhound, so its letters are away from the data.
+    let letters = files.join(files.temp_dir(), "hound-setup-${win.Win.process_id()}")
+    assets.unpack_fonts(letters)
+    let shown = run(mut s, letters)
+    files.remove_tree(letters)
+    if !shown {
+        let _ = win.Win.message_box(0, win.wide(NO_WINDOW), win.wide(TITLE), 0x10)
+        fail install.Stopped { why: NO_WINDOW }
+    }
+}
+fn run(mut s: State, letters: str) -> bool needs { std.Unsafe, win.Win, ui.WindowHost } {
+    let shell = ui.Window.open(WIDE, HIGH, TITLE, .Dark, .Standard { unified_toolbar: true, min_w_pt: WIDE, min_h_pt: HIGH })
+    if !shell.is_open() { return false }
+    defer shell.close()
+    kit.use_fonts(mut shell, letters)
+    if assets.find("images/hound.png") is .Some(f) {
+        if (try image.decode(win.bytes_at(f.at, f.size.to_u64()), image.Caps.default())) is .Ok(p) { s.dog = shell.upload_image(p.pixels, p.w.to_u64(), p.h.to_u64()) }
+    }
+    s.grain = shell.upload_image(setup_view.grain(), setup_view.GRAIN, setup_view.GRAIN)
+    let scene = ui.Scene.open<Msg>(512, WIDE, HIGH)
+    let text = ui.OutlineText {}
+    let ev: buf<ui.engine.HostEvent> = std.buf.filled(32, ui.engine.HostEvent { kind: 0, mods: 0, a: 0, b: 0, t_ns: 0 })
+    // `Window.run_with` would do, but the ring around what has the keyboard has to know the last frame.
+    loop {
+        let kind = scene.step_host_with(s, mut shell, setup_view.draw)
+        let _ = shell.present(mut scene, kind, scene.wants_frame_now())
+        let seen = s.look.seen
+        kit.follow(mut scene, mut s.look)
+        if s.look.seen != seen {
+            scene.invalidate()
+            continue
+        }
+        let into: [ui.engine.HostEvent] = std.buf.slice_mut(mut ev, 0, 32)
+        let is_open = shell.poll_inputs_with(if scene.wants_frame() { 12 } else { 100 }, mut into, mut scene, mut s, text, setup_view.draw, { mut s, move m, move c =>
+            provide { std.Unsafe } { provide { win.Win } { on(mut s, move m, move c) } }
+        })
+        if !is_open || scene.quit { return true }
+    }
+}
+
+/// Long enough for the window to show what it does before it does it.
+const SOON: i64 = 40
+fn on(mut s: State, move m: Msg, move c: ui.Cmds<Msg>) -> ui.Cmds<Msg> needs { std.Unsafe, win.Win } {
+    match m {
+        .Main => match s.page {
+            .Start => {
+                if !s.removing { s.trouble = s.places.problem_with(s.places.dir) }
+                if s.trouble == "" {
+                    s.page = .Working
+                    s.step = if s.removing { "removing Bloodhound" } else if s.has_engine { "writing ${s.places.exe()}" } else { "asking Microsoft for WebView2" }
+                    c.after(std.time.millis(SOON), .Tick)
+                }
+            }
+            .Done => {
+                if !s.removing && !win.start_program(s.places.exe(), []) { return failed(mut s, "Bloodhound is installed, but did not start. ${win.explain(win.Win.last_error())}", move c) }
+                c.quit()
+            }
+            .Failed => {
+                s.page = .Start
+                s.why = ""
+            }
+            .Working | .Open => {}
+        }
+        // Halfway through nothing can be taken back, and it takes only a moment.
+        .Close => if !(s.page is .Working) || s.engine_setup != 0 { c.quit() }
+        .Folder => if s.page is .Start {
+            if picker.folder(win.Win.active_window()) is .Some(dir) {
+                s.places.dir = install.folder_in(dir)
+                s.trouble = s.places.problem_with(s.places.dir)
+            }
+        }
+        .From(n) => {
+            s.from = std.num.min(n, s.sources.len())
+            c.focus(setup_view.tab_id(s.from))
+        }
+        .Desktop => s.desktop = !s.desktop
+        .WithData => s.with_data = !s.with_data
+        .Default => default_browser.open_settings(s.places)
+        .Tick => if s.page is .Working | .Open { return go_on(mut s, move c) }
+    }
+    move c
+}
+fn failed(mut s: State, why: str, move c: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    s.page = .Failed
+    s.why = why.clone()
+    move c
+}
+/// The next part of the work.
+fn go_on(mut s: State, move c: ui.Cmds<Msg>) -> ui.Cmds<Msg> needs { std.Unsafe, win.Win } {
+    s.ticks += 1
+    if !s.removing && !s.has_engine {
+        if s.engine_setup == 0 {
+            // Another process waits for the download, so that this window does not have to.
+            let .Some(process) = win.launch(win.exe_path(), [install.GET_ENGINE], .None) else { return failed(mut s, win.explain(win.Win.last_error()), move c) }
+            s.engine_setup = process
+        }
+        if win.Win.wait(s.engine_setup, 0) == 0x102 {
+            c.after(std.time.millis(60), .Tick)
+            return move c
+        }
+        let _ = win.Win.close_handle(s.engine_setup)
+        s.engine_setup = 0
+        s.has_engine = install.has_webview2()
+        if !s.has_engine { return failed(mut s, "Microsoft Edge WebView2 could not be installed, and Bloodhound cannot run without it. Is this PC online?", move c) }
+    }
+    let .Some(lock) = s.places.keep_closed(if s.page is .Open { 0 } else { 1500 }) else {
+        s.page = .Open
+        c.after(std.time.millis(400), .Tick)
+        return move c
+    }
+    let done = if s.removing { try s.places.uninstall(s.with_data) } else { try s.places.install_this(s.desktop) }
+    install.let_go(lock)
+    if done is .Err(e) {
+        let what = if s.removing { "Some files could not be removed." } else { "Bloodhound could not be installed in ${s.places.dir}." }
+        return failed(mut s, "$what ${win.explain(e.code)}", move c)
+    }
+    if !s.removing && s.from > 0 { s.places.leave_bookmarks(s.sources[s.from - 1].id) }
+    s.page = .Done
+    move c
+}

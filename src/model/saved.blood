@@ -1,4 +1,4 @@
-/// The Workspaces as they are saved. Somebody may go back to an older Glub, so it has to be able to read what is
+/// The Workspaces as they are saved. Somebody may go back to an older Bloodhound, so it has to be able to read what is
 /// written here, and what any older one has written is read here.
 namespace saved
 
@@ -255,7 +255,7 @@ fn closed(mut o: Out, c: trail.Closed) {
     }
 }
 
-// Reading. `None` is a part that is not as any version of Glub writes it.
+// Reading. `None` is a part that is not as any version of Bloodhound writes it.
 
 /// Nothing when the text is not a Workspace at all: then the caller starts with an empty one, and should keep the text
 /// before writing over it. `s` is for pages whose address turns out to be words.

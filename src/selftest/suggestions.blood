@@ -1,6 +1,6 @@
 /// Suggestions under the address fields, and the choice of search engine. Part of the main run: it needs
 /// the history that run has made, read back from its file after the restart.
-namespace glub.selftest
+namespace hound.selftest
 
 /// Ctrl+L, then `words` in place of the address that is there.
 fn Test.type_in_address_box(t: Test, words: str) needs { std.Unsafe, win.Win, Os } {

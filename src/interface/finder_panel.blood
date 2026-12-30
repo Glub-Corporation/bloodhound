@@ -155,9 +155,9 @@ fn list(mut v: ui.View<face.Msg>, s: face.State, wide: f32, room: f32) {
 fn found(mut v: ui.View<face.Msg>, s: face.State, f: finder.Found, is_picked: bool, room: f32, is_narrow: bool) {
     let l = s.look
     let ground = kit.floor(l)
-    let bold = kit.words(l.text, kit.NORMAL, 19.5, ui.FACE_BOLD)
-    let quiet = kit.words(l.muted, kit.SMALL, 18.0)
-    let known = facts(mut v, f, s.now, is_narrow)
+    let bold = kit.words(l, l.text, kit.NORMAL, 19.5, ui.FACE_BOLD)
+    let quiet = kit.words(l, l.muted, kit.SMALL, 18.0)
+    let known = facts(mut v, l, f, s.now, is_narrow)
     // The way to the page starts with the first page of its branch.
     let start = v.measure_text(f.group, quiet.font) + 6.4
     let sign = v.measure_text("›", quiet.font) + 6.4
@@ -171,7 +171,7 @@ fn found(mut v: ui.View<face.Msg>, s: face.State, f: finder.Found, is_picked: bo
         hover_bg: .Some(kit.over(ground, if is_picked { l.accent } else { l.panel3 },
             if is_picked { 0.065 } else { 0.24 })), inherit_hover: true })
     let (one, two) = (v.style(bold), v.style(quiet))
-    let faint = v.style(kit.words(theme.mix(ground, l.panel3, 0.58), kit.SMALL, 18.0))
+    let faint = v.style(kit.words(l, theme.mix(ground, l.panel3, 0.58), kit.SMALL, 18.0))
     let clipped = v.style(ui.Style { clip_children: true })
     v.stack(kit.OPTION, ui.Box { w: .Fixed { pt: wide }, h: .Fill }) { mut v =>
         v.row("wash", ui.Box { h: .Fill, pad: ui.Insets { left: 36.8, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
@@ -209,7 +209,7 @@ fn icon(mut v: ui.View<face.Msg>, s: face.State, f: finder.Found, is_picked: boo
             let shape = v.style(ui.Style { radius: 3.2 })
             v.image_styled("site", ui.Size { w: 21.6, h: 21.6 }, picture, shape)
         } else if f.is_landmark { kit.symbol(mut v, "landmark", "icon:diamond", 24.0, l.muted) } else {
-            let ink = v.style(kit.words(l.muted, kit.LARGE, 24.0, ui.FACE_BOLD))
+            let ink = v.style(kit.words(l, l.muted, kit.LARGE, 24.0, ui.FACE_BOLD))
             v.text("letter", first(f.title), ink)
         }
     }
@@ -220,10 +220,10 @@ fn first(title: str) -> str {
     "?"
 }
 /// How wide what is known of a page is.
-fn facts(mut v: ui.View<face.Msg>, f: finder.Found, now: i64, is_narrow: bool) -> f32 {
-    let font = ui.Font.sized(kit.TINY, ui.FACE_REGULAR)
+fn facts(mut v: ui.View<face.Msg>, l: theme.Look, f: finder.Found, now: i64, is_narrow: bool) -> f32 {
+    let font = kit.font(l, kit.TINY, ui.FACE_REGULAR)
     let parts: Vec<f32> = []
-    if f.is_landmark { parts.push(kit.state_width(mut v, "Landmark", .Landmark)) }
+    if f.is_landmark { parts.push(kit.state_width(mut v, l, "Landmark", .Landmark)) }
     if f.last > 0 { parts.push(std.num.max(12.8, v.measure_text(since(f.last, now), font))) }
     if f.count > 0 { parts.push(v.measure_text("${f.count} visits", font)) }
     let out: f32 = 0.0
@@ -231,7 +231,7 @@ fn facts(mut v: ui.View<face.Msg>, f: finder.Found, now: i64, is_narrow: bool) -
     out
 }
 fn draw_facts(mut v: ui.View<face.Msg>, f: finder.Found, s: face.State, ground: u32) {
-    let quiet = v.style(kit.words(s.look.muted, kit.TINY, 16.5))
+    let quiet = v.style(kit.words(s.look, s.look.muted, kit.TINY, 16.5))
     if f.is_landmark { kit.state(mut v, "landmark", "Landmark", .Landmark, s.look, ground) }
     if f.last > 0 {
         v.col("last", ui.Box { w: .Hug }) { mut v =>

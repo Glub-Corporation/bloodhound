@@ -1,6 +1,6 @@
 /// `reader`: the reader view, with real keys, on an article full of clutter, a page without one, a hostile one and
 /// a very long one.
-namespace glub.selftest
+namespace hound.selftest
 
 
 const LIGHT: u64 = 1
@@ -192,7 +192,7 @@ fn Test.reader_keys(mut t: Test, p: view.View, r: view.View) needs { std.Unsafe,
     t.idle(900)
     let all_there = t.wait(6000) { => t.eval(r, "[...document.images].filter(i=>i.naturalWidth==640).length") == "2" }
     t.check("pictures are kept, also one the page loads late", all_there, t.eval(r, "JSON.stringify([...document.images].map(i=>[i.src.slice(0,60),i.naturalWidth]))"))
-    let asked = [h.clone() for h in t.pages_hit("/reader-photo.png") if h.contains("glub")]
+    let asked = [h.clone() for h in t.pages_hit("/reader-photo.png") if h.contains("hound")]
     t.check("nobody is told about the reader", asked.is_empty(), std.text.join(asked, " / "))
     t.shot("reader-3-end")
     t.key(0x47)
@@ -311,7 +311,7 @@ fn Test.reader_links(mut t: Test, p: view.View) needs { std.Unsafe, win.Win, Os 
     t.shot("reader-11-beside")
     let right = if t.page("/target?read=1") is .Some(v) { t.rect(v) } else { win.EMPTY }
     t.check("F and a direction open a link beside the reader", right.left >= t.rect(r).right && view.is_visible(t.a, r.id) && !t.is_shown(p), "${show_rect(right)} ${show_rect(t.rect(r))}")
-    glub.focus(t.a, r.id)
+    hound.focus(t.a, r.id)
     t.hold([VK_ALT], 0x48) // Alt+H, back to the reader's tile
     t.idle(300)
     let at = t.point(r, SPOT)
@@ -352,7 +352,7 @@ fn Test.hostile_article(mut t: Test) needs { std.Unsafe, win.Win, Os } {
     t.check("nothing dangerous reaches the reader", bad == "bad: " && text.contains("Honest text one") && text.contains("Honest text two"), "$bad $text")
 
     // The second lock: even with the cleaning out of the way, data for page.js cannot make anything else.
-    let _ = t.run_in(r, "document.querySelector('article').replaceChildren();__glubRead(JSON.stringify({body:[['script',{},'fetch(1)'],['iframe',{src:'https://x.test'}],['form',{},['input',{}]],['a',{href:'javascript:alert(1)',onclick:'x'},'link'],['img',{src:'javascript:1',onerror:'x'}],['p',{id:'x',style:'x',onclick:'x'},'<img src=x onerror=alert(1)>']],title:'<b>t</b>',site:'s'}),{},0)")
+    let _ = t.run_in(r, "document.querySelector('article').replaceChildren();__houndRead(JSON.stringify({body:[['script',{},'fetch(1)'],['iframe',{src:'https://x.test'}],['form',{},['input',{}]],['a',{href:'javascript:alert(1)',onclick:'x'},'link'],['img',{src:'javascript:1',onerror:'x'}],['p',{id:'x',style:'x',onclick:'x'},'<img src=x onerror=alert(1)>']],title:'<b>t</b>',site:'s'}),{},0)")
     let made = t.text(r, "document.querySelector('article').innerHTML")
     let forbidden: Vec<str> = ["<script", "<iframe", "<form", "javascript:", "onclick", "onerror=\""]
     t.check("the builder makes only what is on its list", !forbidden.any({ w => made.contains(w) }) && made.contains("&lt;img src=x"), made)
@@ -361,13 +361,13 @@ fn Test.hostile_article(mut t: Test) needs { std.Unsafe, win.Win, Os } {
     let to = t.url("/pwned")
     let _ = t.eval(r, "document.body.insertAdjacentHTML('beforeend','<img src=x: onerror=\"fetch(`$to?forced`)\"><iframe src=\"$to?forced-frame\"></iframe><style>body{background:url($to?forced-style)!important;outline:9px solid red}</style><a id=js href=\"javascript:fetch(`$to?forced-link`)\">x</a>');const s=document.createElement('script');s.textContent='fetch(`$to?forced-script`)';document.body.append(s);document.querySelector('#js').click()")
     t.idle(1200)
-    let hits = [h.clone() for h in t.pages_hit("/pwned") if h.contains("forced") || first_line(h).contains("glub")]
+    let hits = [h.clone() for h in t.pages_hit("/pwned") if h.contains("forced") || first_line(h).contains("hound")]
     t.check("and markup forced into it runs nothing and asks for nothing", hits.is_empty(), std.text.join(hits, " / "))
-    let channel = t.text(r, "[typeof glubHost,typeof __glubRead].join()")
+    let channel = t.text(r, "[typeof houndHost,typeof __houndRead].join()")
     let settings = com.object(r.wv, slot.WV_SETTINGS)
     let messages = com.flag(settings, slot.SET_IS_WEB_MESSAGE_ENABLED)
     com.release(settings)
-    t.check("no channel to Glub is in reach of the article", channel == "undefined,undefined" && settings != 0 && !messages, "$channel $messages")
+    t.check("no channel to Bloodhound is in reach of the article", channel == "undefined,undefined" && settings != 0 && !messages, "$channel $messages")
     t.hold([VK_SHIFT], 0x52)
     let _ = t.is_back(p)
 }
@@ -394,7 +394,7 @@ fn Test.long_article(mut t: Test, path: str, is_read: bool) needs { std.Unsafe, 
     say("      $path: ${win.Win.now() - start} ms, the interface answered within $slowest ms")
     t.idle(300)
     t.shot(if is_read { "reader-15-long" } else { "reader-16-too-long" })
-    t.check(if is_read { "a very long article opens, and Glub never freezes" } else { "a page beyond that is refused in one line" }, !t.is_shown(p) == is_read && told != is_read && slowest < 700, "${t.is_shown(p)} $told $slowest")
+    t.check(if is_read { "a very long article opens, and Bloodhound never freezes" } else { "a page beyond that is refused in one line" }, !t.is_shown(p) == is_read && told != is_read && slowest < 700, "${t.is_shown(p)} $told $slowest")
     if is_read {
         t.hold([VK_SHIFT], 0x52)
         let _ = t.is_back(p)
@@ -426,7 +426,7 @@ fn Test.private_reader(mut t: Test) needs { std.Unsafe, win.Win, Os } {
     let second = t.open_reader(p)
     let again = if second is .Some(s) { t.text(s, size) } else { "" }
     t.check("a text size chosen there lasts while it is open", now == "22px" && again == now, "$now $again")
-    glub.focus(t.a, glub.SHELL)
+    hound.focus(t.a, hound.SHELL)
     t.idle(300)
     t.hold([VK_CONTROL, VK_SHIFT], 0x4E)
     t.idle(2500)

@@ -70,12 +70,12 @@ test "the tour runs in Workspaces of its own, which are never saved" {
     assert(current(p) == .Some(.Type))
     flush(mut p.s)
     turn(mut p)
-    assert(!p.saved.contains("practice.glub.invalid"))
+    assert(!p.saved.contains("practice.hound.invalid"))
     end_tour_early(mut p.s)
     turn(mut p)
     assert(p.s.tour.is_none() && p.field == FIRST_FIELD && p.s.notice == tour.END_NOTICE)
     wait(mut p, 1000)
-    assert(p.saved.contains("\"Home\"") && !p.saved.contains("practice.glub.invalid"))
+    assert(p.saved.contains("\"Home\"") && !p.saved.contains("practice.hound.invalid"))
     assert(p.history == "" && p.s.visits.events.is_empty())
 }
 fn current(p: Play) -> Option<tour.Step> { if p.s.tour is .Some(t) { t.progress.current() } else { .None } }
@@ -124,7 +124,7 @@ test "private mode has pages of its own, and the others come back" {
     enter_text(mut p, "normal.test")
     let normal = view_name(p.s, p.s.page())
     presses(mut p, ["Ctrl+Shift+N"])
-    assert(p.s.is_private() && p.s.private.starts_with("glub-browser-private-"))
+    assert(p.s.is_private() && p.s.private.starts_with("private-"))
     assert(here(p) == "https://www.google.com/" && p.page == p.s.page())
     let first = p.s.private.clone()
     presses(mut p, ["Ctrl+Shift+N"])
@@ -146,7 +146,7 @@ test "private mode writes nothing down" {
     enter_text(mut p, "secret.test")
     wait(mut p, 1000)
     assert(p.saves == 0 && p.history == "" && p.s.visits.events.is_empty())
-    // Closing Glub now saves the Workspaces from before.
+    // Closing Bloodhound now saves the Workspaces from before.
     flush(mut p.s)
     turn(mut p)
     assert(!p.saved.contains("private.test") && !p.saved.contains("secret.test"))
@@ -229,7 +229,7 @@ test "a link from another app opens beside the pages" {
     wait(mut p, 9100)
     assert(p.s.notice == "")
 }
-test "a link that Glub was started with waits for the Workspaces" {
+test "a link that Bloodhound was started with waits for the Workspaces" {
     let p = Play { s: face.new_state() }
     p.s.settings.is_known = true
     p.s.scripts = page_scripts.Files { scroll: "", next: "", deep: "", media: "", hints: "" }
@@ -310,7 +310,7 @@ test "a few pages without a tile stay alive, and the oldest go first" {
 }
 test "a page that comes back to life is told again how its links behave" {
     let p = play(pair())
-    assert(was_told(p, "child-a __glubPolicy") && was_told(p, "child-b __glubPolicy"))
+    assert(was_told(p, "child-a __houndPolicy") && was_told(p, "child-b __houndPolicy"))
     p.did = []
     presses(mut p, ["Alt+l", "Alt+h"])
     assert(!was_told(p, "Policy"))

@@ -1,7 +1,7 @@
 // Runs in every page and frame, in a separate JavaScript world that the page cannot see or call.
 (() => {
   const isTop = window === window.top;
-  const send = (message) => glubHost(JSON.stringify(message));
+  const send = (message) => houndHost(JSON.stringify(message));
   let policy = { branch: true, excluded: [] };
 
   // --- Is the caret in something you can type into? ---
@@ -126,7 +126,7 @@
       if (added.length) timer ||= setTimeout(flush, 100);
     }).observe(document, { attributeFilter: ['class', 'id'], childList: true, subtree: true });
   };
-  globalThis.__glubHide = (css, look) => {
+  globalThis.__houndHide = (css, look) => {
     if (css) {
       const sheet = new CSSStyleSheet();
       sheet.replaceSync(css);
@@ -159,12 +159,12 @@
     addEventListener(type, goLast, true);
   }
 
-  globalThis.__glubPolicy = (next) => {
+  globalThis.__houndPolicy = (next) => {
     policy = next;
   };
   // A link chosen in the reader view, which shows this page's article elsewhere. The link is never part
   // of the page, so the page cannot see or change it. Returns whether it opened a new page.
-  globalThis.__glubFollow = (href, anew) => {
+  globalThis.__houndFollow = (href, anew) => {
     const link = document.createElement('a');
     link.href = href;
     const branches = anew || shouldBranch(link.href, defaultTarget());

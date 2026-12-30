@@ -1,4 +1,4 @@
-/// The few registry entries Glub writes: the user's own registry or, in a test, a file of its own, so that a
+/// The few registry entries Bloodhound writes: the user's own registry or, in a test, a file of its own, so that a
 /// test can run all of setup without the real registry ever being opened for writing.
 namespace registry
 

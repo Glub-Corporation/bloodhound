@@ -18,7 +18,7 @@ fn child_tile(mut s: State, parent: str, typed: str, way: Way) -> str {
     s.place_page(id, way)
     id
 }
-/// A folder as the first versions of Glub made them.
+/// A folder as the first versions of Bloodhound made them.
 fn add_folder(mut s: State, parent: str) -> str {
     let active = if s.areas.get_view_str(s.active_area) is .Some(a) { a.active.clone() } else { "" }
     let id = new_page(mut s, parent, "", "Folder")

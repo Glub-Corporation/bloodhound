@@ -187,7 +187,7 @@ fn scene(mut s: face.State) -> ui.Scene<face.Msg> {
     screen_tests.frames(mut w, mut s)
     w
 }
-fn panel() -> ui.Id { ui.Id.root().child("glub").child("history").child("middle").child("panel") }
+fn panel() -> ui.Id { ui.Id.root().child("hound").child("history").child("middle").child("panel") }
 fn station(page: str) -> ui.Id { panel().child("map").child("view").child("station-$page").child("in") }
 fn press_at(mut w: ui.Scene<face.Msg>, mut s: face.State, x: f32, y: f32) {
     w.input_with(mut s, .Move { x, y }, face.draw, face.on)

@@ -1,6 +1,6 @@
 /// Drag and drop, by calling the drop target Windows has for our window, the way Windows does. The real mouse is
 /// never touched, so what a person sees while dragging is not covered.
-namespace glub.selftest
+namespace hound.selftest
 
 const ALL_EFFECTS: u64 = 7
 const DRAG_ENTER: u64 = 3
@@ -143,7 +143,7 @@ pub fn Test.input(mut t: Test) needs { std.Unsafe, win.Win, Os } {
     t.touches()
 }
 
-const FILE_NAME: str = "glub drop é.txt"
+const FILE_NAME: str = "hound drop é.txt"
 
 fn Test.drops(mut t: Test) needs { std.Unsafe, win.Win, Os } {
     let path = files.join(t.dir, FILE_NAME)
@@ -264,7 +264,7 @@ fn Test.drags_inside(mut t: Test, left: view.View) needs { std.Unsafe, win.Win, 
     let began = t.eval(left, "__began")
     t.check("pressing and moving on something draggable starts a drag, once", began == "11", began)
     t.click_page(left, 450.0, 500.0)
-    let captured = glub.peek(t.a) { c => c.captured.is_some() }
+    let captured = hound.peek(t.a) { c => c.captured.is_some() }
     t.check("the mouse works as before afterwards", !captured && focused(t) == left.id, "$captured ${focused(t)}")
 }
 

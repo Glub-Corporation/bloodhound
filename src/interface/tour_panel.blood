@@ -68,13 +68,13 @@ fn task_of(s: face.State) -> Option<tour.Task> {
 fn buttons_of(t: tour.Task) -> Vec<str> {
     if t.is_stranded { [tour.BRING_BACK, tour.SKIP_STEP, tour.END_TOUR] } else { [tour.SKIP_STEP, tour.END_TOUR] }
 }
-fn strip_id() -> ui.Id { ui.Id.root().child("glub").child("tour").child("strip") }
+fn strip_id() -> ui.Id { ui.Id.root().child("hound").child("tour").child("strip") }
 fn button_id(name: str) -> ui.Id {
     if name == tour.BRING_BACK { strip_id().child("left").child("task").child("back") }
     else { strip_id().child("actions").child(if name == tour.END_TOUR { "end" } else { "skip" }) }
 }
 /// Keys while the tour runs and no panel is open, also those that a page had the keyboard for. Tab goes from the page to the
-/// strip, along its buttons and back to the page, and Escape goes back at once. False leaves the key to the rest of Glub.
+/// strip, along its buttons and back to the page, and Escape goes back at once. False leaves the key to the rest of Bloodhound.
 pub fn strip_key(mut s: face.State, k: commands.Key) -> bool {
     if is_paused(s) || k.ctrl || k.alt || k.meta { return false }
     let .Some(t) = task_of(s) else { return false }
@@ -126,12 +126,12 @@ pub fn draw_strip(mut v: ui.View<face.Msg>, s: face.State) {
                     if t.is_stranded { button(mut v, "back", tour.BRING_BACK, "", "", true, l, .Tour(.BringBack)) } else { draw_keys(mut v, t, narrow, l) }
                 }
             }
-            v.col("actions", ui.Box { w: .Fixed { pt: actions_wide(mut v) }, gap: 6.4 }) { mut v =>
+            v.col("actions", ui.Box { w: .Fixed { pt: actions_wide(mut v, l) }, gap: 6.4 }) { mut v =>
                 button(mut v, "skip", tour.SKIP_STEP, "", "", false, l, .Tour(.SkipStep), .Fill, 33.6)
                 button(mut v, "end", tour.END_TOUR, "", "icon:x", false, l, .Tour(.End), .Fill, 33.6)
                 v.row("reach", ui.Box { h: .Fixed { pt: 21.6 }, gap: 3.6, align: .Center, justify: .Center }) { mut v =>
-                    cap(mut v, "tab", tour.REACH[0], Cap { ink: l.text, ground: kit.color(l.panel), edge: cap_edge(l), high: 21.6, size: 11.2, side: 5.6, low: 1.0 })
-                    v.text("to", tour.REACH[1], v.style(kit.words(l.muted, kit.NORMAL, 19.5)))
+                    cap(mut v, l, "tab", tour.REACH[0], Cap { ink: l.text, ground: kit.color(l.panel), edge: cap_edge(l), high: 21.6, size: 11.2, side: 5.6, low: 1.0 })
+                    v.text("to", tour.REACH[1], v.style(kit.words(l, l.muted, kit.NORMAL, 19.5)))
                 }
             }
         }
@@ -139,9 +139,9 @@ pub fn draw_strip(mut v: ui.View<face.Msg>, s: face.State) {
     }
 }
 // The words behind Tab are the longest part of it.
-fn actions_wide(mut v: ui.View<face.Msg>) -> f32 {
-    let words = v.measure_text(tour.REACH[1], ui.Font.sized(kit.NORMAL, ui.FACE_REGULAR))
-    cap_wide(mut v, tour.REACH[0], 11.2, 5.6, 28.0) + 3.6 + words
+fn actions_wide(mut v: ui.View<face.Msg>, l: theme.Look) -> f32 {
+    let words = v.measure_text(tour.REACH[1], kit.font(l, kit.NORMAL, ui.FACE_REGULAR))
+    cap_wide(mut v, l, tour.REACH[0], 11.2, 5.6, 28.0) + 3.6 + words
 }
 fn draw_steps(mut v: ui.View<face.Msg>, p: tour.Progress, now: tour.Step, l: theme.Look) {
     v.row("steps", ui.Box { w: .Hug, h: .Fixed { pt: 19.5 }, gap: 20.0, align: .Center }) { mut v =>
@@ -149,7 +149,7 @@ fn draw_steps(mut v: ui.View<face.Msg>, p: tour.Progress, now: tour.Step, l: the
             let step = tour.STEPS[i]
             let done = p.steps[i]
             let ink = if done == .Done { l.good } else if step == now { l.accent } else { l.muted }
-            let style = kit.words(ink, kit.NORMAL, 19.5, if step == now { ui.FACE_BOLD } else { ui.FACE_REGULAR })
+            let style = kit.words(l, ink, kit.NORMAL, 19.5, if step == now { ui.FACE_BOLD } else { ui.FACE_REGULAR })
             v.row_ix(i, ui.Box { w: .Hug, gap: 4.8, align: .Center }) { mut v =>
                 if done == .Skipped {
                     let wide = v.measure_text(step.name(), style.font)
@@ -182,14 +182,14 @@ fn draw_words(mut v: ui.View<face.Msg>, t: tour.Task, l: theme.Look) {
         v.col("words", ui.Box { w: .Fill, max_w: 448.0 }) { mut v =>
             if t.praise != "" {
                 v.row("praise", ui.Box { h: .Fixed { pt: 24.0 }, align: .Center }) { mut v =>
-                    v.text("text", t.praise, v.style(kit.words(l.good, kit.NORMAL, 19.5, ui.FACE_SEMIBOLD)))
+                    v.text("text", t.praise, v.style(kit.words(l, l.good, kit.NORMAL, 19.5, ui.FACE_SEMIBOLD)))
                 }
             }
             v.stack("title", ui.Box { h: .Fixed { pt: 27.0 }, style: v.style(ui.Style { opacity: 1.0 - away }) }) { mut v => tight(mut v, t.title, 18.0, -0.18, 6.4 * away, l) }
             v.describe_label(t.title)
             v.describe_heading()
             v.col("about", ui.Box { pad: ui.Insets { left: 0.0, top: 3.2, right: 0.0, bottom: 0.0 } }) { mut v =>
-                kit.block(mut v, "text", t.text, kit.words(if t.is_tip { l.mark } else { l.muted }, kit.MEDIUM, 20.3), 448.0)
+                kit.block(mut v, "text", t.text, kit.words(l, if t.is_tip { l.mark } else { l.muted }, kit.MEDIUM, 20.3), 448.0)
             }
         }
         v.describe_live_polite()
@@ -200,13 +200,13 @@ fn draw_keys(mut v: ui.View<face.Msg>, t: tour.Task, narrow: bool, l: theme.Look
     v.row("keys", ui.Box { w: .Hug, gap: if narrow { 11.2 } else { 17.6 } }) { mut v =>
         for i in 0..t.keys.len() {
             let ink = if i == t.at { l.text } else { l.muted }
-            let style = kit.words(ink, kit.NORMAL, 16.9)
+            let style = kit.words(l, ink, kit.NORMAL, 16.9)
             let wide = v.measure_text(t.keys[i].does, style.font)
             v.col_ix(i, ui.Box { w: .Hug, gap: 7.2, align: .Center, max_w: most }) { mut v =>
                 v.row("caps", ui.Box { w: .Hug, align: .Center }) { mut v =>
                     for k in 0..t.keys[i].keys.len() {
                         if k > 0 { plus(mut v, "plus$k", "+", l) }
-                        cap(mut v, "cap$k", t.keys[i].keys[k], step_cap(i, t.at, l))
+                        cap(mut v, l, "cap$k", t.keys[i].keys[k], step_cap(i, t.at, l))
                     }
                 }
                 v.col("does", ui.Box { w: .Fixed { pt: std.num.min(wide, most) }, align: .Center }) { mut v =>
@@ -260,7 +260,7 @@ pub fn draw_card(mut v: ui.View<face.Msg>, s: face.State) {
                     draw_map(mut v, toy, is_welcome, std.num.min(368.0, right), l)
                     if is_welcome {
                         v.col("says", ui.Box { min_h: 44.8, align: .Center }) { mut v =>
-                            let style = kit.words(l.muted, 16.0, 22.4)
+                            let style = kit.words(l, l.muted, 16.0, 22.4)
                             let ink = v.style(style)
                             let lines = kit.lines_of(mut v, toy.says(), style.font, right)
                             for i in 0..lines.len() { v.text("$i", lines[i], ink) }
@@ -277,11 +277,11 @@ pub fn draw_card(mut v: ui.View<face.Msg>, s: face.State) {
 }
 fn words(mut v: ui.View<face.Msg>, id: str, text: str, size: f32, above: f32, room: f32, l: theme.Look) {
     v.col(id, ui.Box { pad: ui.Insets { left: 0.0, top: above, right: 0.0, bottom: 0.0 } }) { mut v =>
-        kit.block(mut v, "text", text, kit.words(l.muted, size, size * 1.55), room)
+        kit.block(mut v, "text", text, kit.words(l, l.muted, size, size * 1.55), room)
     }
 }
 fn draw_title(mut v: ui.View<face.Msg>, text: str, room: f32, size: f32, l: theme.Look) {
-    let lines = balanced(mut v, text, room, size)
+    let lines = balanced(mut v, l, text, room, size)
     v.col("title", ui.Box {}) { mut v =>
         for i in 0..lines.len() {
             v.stack_ix(i, ui.Box { h: .Fixed { pt: size * 1.08 } }) { mut v => tight(mut v, lines[i], size, 0.0 - size * 0.03, 0.0, l) }
@@ -292,15 +292,15 @@ fn draw_title(mut v: ui.View<face.Msg>, text: str, room: f32, size: f32, l: them
     v.describe_heading()
 }
 /// A title that needs two lines gets two of about the same length.
-fn balanced(mut v: ui.View<face.Msg>, text: str, room: f32, size: f32) -> Vec<str> {
-    if tight_wide(mut v, text, size) <= room { return [text.clone()] }
+fn balanced(mut v: ui.View<face.Msg>, l: theme.Look, text: str, room: f32, size: f32) -> Vec<str> {
+    if tight_wide(mut v, l, text, size) <= room { return [text.clone()] }
     let parts = text.split(" ")
     let best = room * 2.0
     let out = [text.clone()]
     for n in 1..parts.len() {
         let first = std.text.join(parts.slice(0, n), " ")
         let second = std.text.join(parts.slice(n, parts.len()), " ")
-        let wide = std.num.max(tight_wide(mut v, first, size), tight_wide(mut v, second, size))
+        let wide = std.num.max(tight_wide(mut v, l, first, size), tight_wide(mut v, l, second, size))
         if wide < best {
             best = wide
             out = [first, second]
@@ -308,12 +308,12 @@ fn balanced(mut v: ui.View<face.Msg>, text: str, room: f32, size: f32) -> Vec<st
     }
     out
 }
-fn tight_wide(mut v: ui.View<face.Msg>, text: str, size: f32) -> f32 { v.measure_text(text, ui.Font.sized(size, ui.FACE_BOLD)) - size * 0.03 * text.len().to_f32() }
+fn tight_wide(mut v: ui.View<face.Msg>, l: theme.Look, text: str, size: f32) -> f32 { v.measure_text(text, kit.font(l, size, ui.FACE_BOLD)) - size * 0.03 * text.len().to_f32() }
 /// Large bold letters that stand a little closer together, `by` less than usual.
 // One by one, because Blood spaces letters only on Android. The place of each comes from all before it, so that pairs such
 // as "To" keep their own distance.
 fn tight(mut v: ui.View<face.Msg>, text: str, size: f32, by: f32, down: f32, l: theme.Look) {
-    let font = ui.Font.sized(size, ui.FACE_BOLD)
+    let font = kit.font(l, size, ui.FACE_BOLD)
     let at: u64 = 0
     while at < text.len() {
         let end = at + 1
@@ -326,7 +326,7 @@ fn tight(mut v: ui.View<face.Msg>, text: str, size: f32, by: f32, down: f32, l: 
 
 fn draw_next(mut v: ui.View<face.Msg>, l: theme.Look) {
     let list = tour.next_keys()
-    let ink = v.style(kit.words(l.text, 16.0, 24.0))
+    let ink = v.style(kit.words(l, l.text, 16.0, 24.0))
     v.col("next", ui.Box { gap: 9.6, pad: ui.Insets { left: 0.0, top: 24.0, right: 0.0, bottom: 0.0 } }) { mut v =>
         for i in 0..list.len() {
             v.row_ix(i, ui.Box { align: .Center, min_h: 28.8 }) { mut v =>
@@ -335,7 +335,7 @@ fn draw_next(mut v: ui.View<face.Msg>, l: theme.Look) {
                         if a > 0 { plus(mut v, "then$a", "then", l) }
                         for b in 0..list[i].keys[a].len() {
                             if b > 0 { plus(mut v, "plus$a-$b", "+", l) }
-                            cap(mut v, "cap$a-$b", list[i].keys[a][b], plain_cap(l))
+                            cap(mut v, l, "cap$a-$b", list[i].keys[a][b], plain_cap(l))
                         }
                     }
                 }
@@ -349,7 +349,7 @@ fn draw_buttons(mut v: ui.View<face.Msg>, card: tour.Card, is_welcome: bool, roo
     let lines: Vec<Vec<u64>> = []
     let used = room + 1.0
     for i in 0..card.buttons.len() {
-        let wide = button_wide(mut v, card.buttons[i][0], card.buttons[i][1])
+        let wide = button_wide(mut v, l, card.buttons[i][0], card.buttons[i][1])
         if used + 9.6 + wide > room {
             lines.push([i])
             used = wide
@@ -378,7 +378,7 @@ fn draw_map(mut v: ui.View<face.Msg>, toy: tour.Toy, is_toy: bool, wide: f32, l:
     v.stack("map", ui.Box { w: .Fixed { pt: wide }, h: .Fixed { pt: high } }) { mut v =>
         // A page seen from far away.
         put(mut v, "page", w + 8.0, h + 8.0) { mut v =>
-            let paper = v.style(ui.Style { bg: .Some(kit.color(l.second)), radius: 9.6 })
+            let paper = v.style(ui.Style { bg: .Some(kit.color(l.second)), radius: l.round(9.6) })
             v.stack("paper", ui.Box { w: .Fixed { pt: w * 1.5 }, h: .Fixed { pt: h * 1.5 }, style: paper }) { mut v =>
                 let faint = kit.over(l.second, l.ground, 0.4)
                 let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(16.0, 17.6, w * 0.72, 8.8), fill: kit.color(l.ground) })
@@ -402,10 +402,10 @@ fn draw_map(mut v: ui.View<face.Msg>, toy: tour.Toy, is_toy: bool, wide: f32, l:
             put(mut v, "at$i", x, y) { mut v =>
                 let share = if toy.latest == .Some(side) { 0.42 } else { 0.2 }
                 let box = v.style(if filled { ui.Style { bg: .Some(kit.over(l.ground, l.accent, share)), border: .Some(kit.color(l.accent)), border_w: 1.0,
-                    radius: 9.6, opacity: there } } else { ui.Style { radius: 9.6 } })
+                    radius: l.round(9.6), opacity: there } } else { ui.Style { radius: l.round(9.6) } })
                 v.stack("side", ui.Box { w: .Fixed { pt: sw }, h: .Fixed { pt: sh }, style: box }) { mut v =>
-                    if !filled { dashes(mut v, sw, sh, 9.6, kit.over(l.ground, l.second, 0.3)) }
-                    v.row("key", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v => cap(mut v, "cap", tour.key_of(side), plain_cap(l)) }
+                    if !filled { dashes(mut v, sw, sh, l.round(9.6), kit.over(l.ground, l.second, 0.3)) }
+                    v.row("key", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v => cap(mut v, l, "cap", tour.key_of(side), plain_cap(l)) }
                 }
                 if is_toy {
                     v.on_click(.Tour(.Pick(side)))
@@ -480,24 +480,24 @@ struct Cap {
 fn line_of(l: theme.Look) -> ui.Color { kit.over(l.ground, l.second, 0.18) }
 fn cap_edge(l: theme.Look) -> ui.Color { kit.over(l.panel, l.second, 0.32) }
 fn plain_cap(l: theme.Look) -> Cap { Cap { ink: l.text, ground: kit.color(l.panel), edge: cap_edge(l) } }
-fn cap_wide(mut v: ui.View<face.Msg>, text: str, size: f32, side: f32, least: f32) -> f32 {
-    std.num.max(v.measure_text(text, ui.Font.sized(size, kit.FACE_KEYS)) + side * 2.0 + 2.0, least)
+fn cap_wide(mut v: ui.View<face.Msg>, l: theme.Look, text: str, size: f32, side: f32, least: f32) -> f32 {
+    std.num.max(v.measure_text(text, kit.font(l, size, kit.FACE_KEYS)) + side * 2.0 + 2.0, least)
 }
-fn cap(mut v: ui.View<face.Msg>, id: str, text: str, c: Cap) {
-    let wide = cap_wide(mut v, text, c.size, c.side, std.num.max(c.high, 28.0))
-    let rim = v.style(ui.Style { bg: .Some(c.edge), radius: 6.4 })
-    let top = v.style(ui.Style { bg: .Some(c.ground), hover_bg: c.hover, inherit_hover: c.hover.is_some(), radius: 5.0 })
-    let ink = v.style(ui.Style { font: ui.Font.sized(c.size, kit.FACE_KEYS), color: .Some(kit.color(c.ink)) })
+fn cap(mut v: ui.View<face.Msg>, l: theme.Look, id: str, text: str, c: Cap) {
+    let wide = cap_wide(mut v, l, text, c.size, c.side, std.num.max(c.high, 28.0))
+    let rim = v.style(ui.Style { bg: .Some(c.edge), radius: l.round(6.4) })
+    let top = v.style(ui.Style { bg: .Some(c.ground), hover_bg: c.hover, inherit_hover: c.hover.is_some(), radius: l.round(5.0) })
+    let ink = v.style(ui.Style { font: kit.font(l, c.size, kit.FACE_KEYS), color: .Some(kit.color(c.ink)) })
     v.col(id, ui.Box { w: .Fixed { pt: wide }, h: .Fixed { pt: c.high }, style: rim, pad: ui.Insets { left: 1.0, top: 1.0, right: 1.0, bottom: c.low } }) { mut v =>
         v.row("top", ui.Box { h: .Fill, align: .Center, justify: .Center, style: top }) { mut v => v.text("t", text, ink) }
     }
 }
 /// What stands between two keys.
 fn plus(mut v: ui.View<face.Msg>, id: str, text: str, l: theme.Look) {
-    v.row(id, ui.Box { w: .Hug, pad: ui.Insets.xy(4.8, 0.0) }) { mut v => v.text("t", text, v.style(kit.words(l.muted, kit.NORMAL, 19.5))) }
+    v.row(id, ui.Box { w: .Hug, pad: ui.Insets.xy(4.8, 0.0) }) { mut v => v.text("t", text, v.style(kit.words(l, l.muted, kit.NORMAL, 19.5))) }
 }
-fn button_wide(mut v: ui.View<face.Msg>, label: str, its_key: str) -> f32 {
-    v.measure_text(label, ui.Font.sized(kit.MEDIUM, ui.FACE_SEMIBOLD)) + 29.2 + if its_key == "" { 0.0 } else { 9.6 + cap_wide(mut v, its_key, 13.0, 8.0, 28.0) }
+fn button_wide(mut v: ui.View<face.Msg>, l: theme.Look, label: str, its_key: str) -> f32 {
+    v.measure_text(label, kit.font(l, kit.MEDIUM, ui.FACE_SEMIBOLD)) + 29.2 + if its_key == "" { 0.0 } else { 9.6 + cap_wide(mut v, l, its_key, 13.0, 8.0, 28.0) }
 }
 /// A button with its key on it. The main one is filled.
 fn button(mut v: ui.View<face.Msg>, id: str, label: str, its_key: str, icon: str, is_main: bool, l: theme.Look, move msg: face.Msg,
@@ -508,16 +508,16 @@ fn button(mut v: ui.View<face.Msg>, id: str, label: str, its_key: str, icon: str
     let hover_bg = if is_main { kit.color(l.bright) } else { kit.over(l.ground, l.second, 0.07) }
     let hover_edge = if is_main { kit.color(l.bright) } else { kit.over(l.ground, l.second, 0.4) }
     let box = v.style(ui.Style { bg: .Some(bg), hover_bg: .Some(hover_bg), pressed_bg: .Some(if ringed { bg } else { hover_bg }), border: .Some(edge),
-        hover_border: .Some(hover_edge), pressed_border: .Some(if ringed { edge } else { hover_edge }), border_w: 1.0, radius: 8.0 })
+        hover_border: .Some(hover_edge), pressed_border: .Some(if ringed { edge } else { hover_edge }), border_w: 1.0, radius: l.round(8.0) })
     let rgb = if is_main { l.on_accent } else { l.text }
-    let ink = v.style(kit.words(rgb, kit.MEDIUM, 20.0, ui.FACE_SEMIBOLD))
+    let ink = v.style(kit.words(l, rgb, kit.MEDIUM, 20.0, ui.FACE_SEMIBOLD))
     v.row(id, ui.Box { w, h: .Fixed { pt: high }, gap: 9.6, align: .Center, justify: .Center, style: box, pad: ui.Insets.xy(14.6, 0.0) }) { mut v =>
         kit.ring(mut v, l, 8.0)
         if icon != "" { kit.symbol(mut v, "icon", icon, 14.4, rgb) }
         v.text("label", label, ink)
         if its_key != "" {
             let c = if is_main { Cap { ink: rgb, ground: bg, hover: .Some(hover_bg), edge: kit.over(l.accent, l.on_accent, 0.45) } } else { plain_cap(l) }
-            cap(mut v, "key", its_key, c)
+            cap(mut v, l, "key", its_key, c)
         }
     }
     v.on_click(move msg)

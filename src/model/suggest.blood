@@ -124,7 +124,7 @@ pub fn Index.find(mut ix: Index, query: str, s: trail.State, v: visits.State, no
     ix.refresh(s, v)
     let f = Search { typed, words, now }
 
-    // Pages Glub already holds come first, so that history does not offer the same address again.
+    // Pages Bloodhound already holds come first, so that history does not offer the same address again.
     let handled: std.Set<str> = std.Set.new()
     let addresses: std.Set<str> = std.Set.new()
     if s.page(s.active) is .Some(n) {

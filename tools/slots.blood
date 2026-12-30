@@ -1,6 +1,6 @@
 /// Writes src/windows/slot.blood: where each method of WebView2 sits in its table, and the ids of the interfaces.
 ///
-///     tools\glub.cmd slots
+///     tools\hound.cmd slots
 ///
 /// Blood has no COM of its own. A number typed wrong would call another method, so they come from Microsoft's header,
 /// which the build puts into target/sdk. It writes only what the sources use, as `slot.<PREFIX>_<METHOD>`. Those of

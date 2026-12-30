@@ -1,5 +1,5 @@
-/// What Glub's own interface shows and knows. The test asks the picture that is on screen, and what the interface keeps.
-namespace glub.selftest
+/// What Bloodhound's own interface shows and knows. The test asks the picture that is on screen, and what the interface keeps.
+namespace hound.selftest
 
 /// What somebody could read, one text after the other.
 fn words_in(scene: ui.Scene<face.Msg>, from: u64, end: u64) -> str {

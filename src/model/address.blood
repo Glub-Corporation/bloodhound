@@ -10,7 +10,7 @@ fn has_scheme(s: str) -> bool {
     for i in 1..end { let b = s.byte(i); if !std.text.is_ascii_alnum(b) && !is_one_of(b, "+.-") { return false } }
     true
 }
-/// `glub.example/pond`, but not `what is a pond.` Spaces may only come after the first slash that follows the site.
+/// `hound.example/pond`, but not `what is a pond.` Spaces may only come after the first slash that follows the site.
 fn is_like_a_site(s: str) -> bool {
     let slash = s.find("/") ?? s.len()
     let dot = s.find_from(".", 1) ?? return false

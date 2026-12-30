@@ -1,9 +1,6 @@
 /// One WebView2 surface with a web page.
 namespace view
 
-/// Where the interface of older versions had its storage.
-pub const OLD_ORIGIN: str = "https://app.glub.invalid/"
-
 /// The engine's objects for one surface. They stay alive for as long as the view is in the list, and for a
 /// moment after it: a callback can close the view that a caller is still working with.
 @derive(Copy)
@@ -33,39 +30,39 @@ pub struct Entry { id: u32, state: u64 }
 pub struct All { list: Vec<Entry> }
 
 /// The box of a view, or 0 when it is gone.
-fn state_of(a: glub.App, id: u32) -> u64 {
+fn state_of(a: hound.App, id: u32) -> u64 {
     std.hot.with_box<All, u64>(a.views) { all =>
         let found: u64 = 0
         for e in all.list { if e.id == id { found = e.state } }
         found
     }
 }
-pub fn find(a: glub.App, id: u32) -> Option<View> { peek(a, id, Option<View>.None) { s => .Some(s.view) } }
+pub fn find(a: hound.App, id: u32) -> Option<View> { peek(a, id, Option<View>.None) { s => .Some(s.view) } }
 /// Change what is known about a view. Nothing happens when it is gone.
-pub fn edit(a: glub.App, id: u32, f: (mut State) -> () from { f }) {
+pub fn edit(a: hound.App, id: u32, f: (mut State) -> () from { f }) {
     let state = state_of(a, id)
     if state != 0 { std.hot.with_box_mut<State, ()>(state, f) }
 }
 /// Read something about a view, or `or` when it is gone.
-pub fn peek<R>(a: glub.App, id: u32, move or: R, f: State -> R from { f }) -> R {
+pub fn peek<R>(a: hound.App, id: u32, move or: R, f: State -> R from { f }) -> R {
     let state = state_of(a, id)
     if state == 0 { or } else { std.hot.with_box<State, R>(state, f) }
 }
-pub fn cursor(a: glub.App, id: u32) -> Option<u64> { peek(a, id, Option<u64>.None) { s => .Some(s.cursor) } }
-pub fn private_of(a: glub.App, id: u32) -> Option<str> { peek(a, id, Option<str>.None) { s => s.private.clone() } }
-pub fn is_visible(a: glub.App, id: u32) -> bool { peek(a, id, false) { s => s.visible } }
-pub fn contains(a: glub.App, id: u32, p: win.Point) -> bool { peek(a, id, false) { s => win.inside(s.rect, p) } }
+pub fn cursor(a: hound.App, id: u32) -> Option<u64> { peek(a, id, Option<u64>.None) { s => .Some(s.cursor) } }
+pub fn private_of(a: hound.App, id: u32) -> Option<str> { peek(a, id, Option<str>.None) { s => s.private.clone() } }
+pub fn is_visible(a: hound.App, id: u32) -> bool { peek(a, id, false) { s => s.visible } }
+pub fn contains(a: hound.App, id: u32, p: win.Point) -> bool { peek(a, id, false) { s => win.inside(s.rect, p) } }
 /// A point in the window, as this view counts it.
-pub fn point(a: glub.App, id: u32, p: win.Point) -> win.Point {
+pub fn point(a: hound.App, id: u32, p: win.Point) -> win.Point {
     peek(a, id, p) { s => win.Point { x: ((p.x - s.rect.left).to_f32() / s.scale).to_i32(), y: ((p.y - s.rect.top).to_f32() / s.scale).to_i32() } }
 }
-pub fn ids(a: glub.App) -> Vec<u32> { std.hot.with_box<All, Vec<u32>>(a.views) { all => [e.id for e in all.list] } }
+pub fn ids(a: hound.App) -> Vec<u32> { std.hot.with_box<All, Vec<u32>>(a.views) { all => [e.id for e in all.list] } }
 
 /// Ask the engine for a view. False when it will not even try.
-pub fn create(a: glub.App, id: u32, private: Option<str>, move ready: glub.Ready) -> bool needs { std.Unsafe, win.Win } {
-    let env = com.query(glub.env(a), slot.ENV10_ID)
+pub fn create(a: hound.App, id: u32, private: Option<str>, move ready: hound.Ready) -> bool needs { std.Unsafe, win.Win } {
+    let env = com.query(hound.env(a), slot.ENV10_ID)
     let opts = com.object(env, slot.ENV10_CREATE_CORE_WEB_VIEW2_CONTROLLER_OPTIONS)
-    let profile = if ready is .Old { "shell" } else if private is .Some(p) { profile_name(p) } else { "pages" }
+    let profile = if private is .Some(p) { profile_name(p) } else { "pages" }
     let hr = com.put_text(opts, slot.OPTS_SET_PROFILE_NAME, profile)
     if hr >= 0 { hr = com.set(opts, slot.OPTS_SET_IS_IN_PRIVATE_MODE_ENABLED, private.is_some()) }
     if hr >= 0 {
@@ -88,8 +85,7 @@ fn profile_name(p: str) -> str {
 }
 
 /// The engine made it: `comp` is lent to us.
-pub fn created(a: glub.App, id: u32, comp: u64, private: Option<str>, ready: glub.Ready) needs { std.Unsafe, win.Win } fails { com.Refused } {
-    let shell = id == glub.SHELL
+pub fn created(a: hound.App, id: u32, comp: u64, private: Option<str>, ready: hound.Ready) needs { std.Unsafe, win.Win } fails { com.Refused } {
     com.add_ref(comp)
     let ctrl = com.some(com.query(comp, slot.CTRL_ID))?
     let wv = com.some(com.object(ctrl, slot.CTRL_CORE_WEB_VIEW2))?
@@ -102,25 +98,18 @@ pub fn created(a: glub.App, id: u32, comp: u64, private: Option<str>, ready: glu
     let s = com.some(com.object(wv, slot.WV_SETTINGS))?
     com.ok(com.set(s, slot.SET_SET_IS_STATUS_BAR_ENABLED, false))?
     com.ok(com.set(s, slot.SET_SET_ARE_HOST_OBJECTS_ALLOWED, false))?
-    com.ok(com.set(s, slot.SET_SET_IS_WEB_MESSAGE_ENABLED, shell))?
+    com.ok(com.set(s, slot.SET_SET_IS_WEB_MESSAGE_ENABLED, false))?
     com.release(s)
-    if shell {
-        com.ok(com.on(a, wv, slot.WV_ADD_WEB_MESSAGE_RECEIVED, slot.ID_WEB_MESSAGE_RECEIVED_EVENT_HANDLER, .Event { on: .OldSaid, id }))?
-        com.ok(serve_from(a, v, OLD_ORIGIN, .OldAsked))?
-    } else { privacy.prepare(a, wv, private.is_some()) }
+    privacy.prepare(a, wv, private.is_some())
 
     com.ok(com.on(a, ctrl, slot.CTRL_ADD_GOT_FOCUS, slot.ID_FOCUS_CHANGED_EVENT_HANDLER, .Event { on: .GotFocus, id }))?
     com.ok(com.on(a, comp, slot.COMP_ADD_CURSOR_CHANGED, slot.ID_CURSOR_CHANGED_EVENT_HANDLER, .Event { on: .CursorChanged, id }))?
-    if reader.is_reader(id) { reader.listen(a, v)? } else if !shell { page.listen(a, v)? }
+    if reader.is_reader(id) { reader.listen(a, v)? } else { page.listen(a, v)? }
     com.ok(com.on(a, wv, slot.WV_ADD_PROCESS_FAILED, slot.ID_PROCESS_FAILED_EVENT_HANDLER, .Event { on: .ProcessFailed, id }))?
 
     let state = std.hot.box_new(State { view: v, rect: win.EMPTY, width: 0, height: 0, scale: 1.0, visible: false, cursor: win.Win.load_cursor(0, 32512), private: private.clone(), window: 0, page: page.new_info(), nap: sleep.new_nap(win.Win.now()), shield: blocking.new_shield() })
     // The view must be findable by id before its first event arrives.
     std.hot.with_box_mut<All, ()>(a.views) { mut all => all.list.push(Entry { id, state }) }
-    if shell {
-        glub.view_ready(a, v, ready)
-        return
-    }
     blocking.watch(a, v)
     page.install_script(a, v, ready.clone())?
 }
@@ -134,7 +123,7 @@ pub fn set_on(o: u64, id: com.Id, property: u64, value: u64) -> i32 needs { std.
 }
 
 /// Requests for `origin` in this view go to `serve`.
-pub fn serve_from(a: glub.App, v: View, origin: str, on: glub.On) -> i32 needs { std.Unsafe, win.Win } {
+pub fn serve_from(a: hound.App, v: View, origin: str, on: hound.On) -> i32 needs { std.Unsafe, win.Win } {
     let filter = com.lend("$origin*")
     let hr = com.call2(v.wv, slot.WV_ADD_WEB_RESOURCE_REQUESTED_FILTER, filter, 0)
     win.Win.free(filter)
@@ -143,29 +132,24 @@ pub fn serve_from(a: glub.App, v: View, origin: str, on: glub.On) -> i32 needs {
 }
 
 /// `x` is who sent the event and `args` what it says.
-pub fn on_event(a: glub.App, on: glub.On, id: u32, x: u64, args: u64) -> i32 needs { std.Unsafe, win.Win } {
+pub fn on_event(a: hound.App, on: hound.On, id: u32, x: u64, args: u64) -> i32 needs { std.Unsafe, win.Win } {
     match on {
         .GotFocus => {
             // One that nobody sees gives the keyboard back.
-            if downloads.is_unseen(a, id) { glub.focus(a, glub.peek(a) { c => c.focused }) } else { glub.on_got_focus(a, id) }
+            if downloads.is_unseen(a, id) { hound.focus(a, hound.peek(a) { c => c.focused }) } else { hound.on_got_focus(a, id) }
         }
         .CursorChanged => {
             let cursor = com.number(x, slot.COMP_CURSOR)
             edit(a, id) { mut s => s.cursor = cursor }
-            glub.update_cursor(a)
+            hound.update_cursor(a)
         }
         .ProcessFailed => {
             // 0: the browser process itself is gone.
             let kind = com.number(args, slot.FAILARGS_PROCESS_FAILED_KIND)
-            if kind == 0 { glub.edit(a) { mut c => c.browser_died = true } }
+            if kind == 0 { hound.edit(a) { mut c => c.browser_died = true } }
             // 1: the process of this page.
             if kind == 1 { page.recover(a, id) }
         }
-        .OldSaid => {
-            let m = js.parse(com.text(args, slot.MSGARGS_WEB_MESSAGE_AS_JSON))
-            if m.is_object() { drive.on_old(a, m) }
-        }
-        .OldAsked => return tell_old(a, args)
         .PracticeAsset => return serve(a, args, page.PRACTICE_ORIGIN, "practice/", page.PRACTICE_HEADERS)
         .ReaderNavigating => {
             if !reader.is_own(com.text(args, slot.NAVARGS_URI)) { return com.set(args, slot.NAVARGS_SET_CANCEL, true) }
@@ -216,7 +200,7 @@ pub fn on_event(a: glub.App, on: glub.On, id: u32, x: u64, args: u64) -> i32 nee
 }
 
 /// Answer a request for `origin` from the files built into the exe, under `folder`.
-fn serve(a: glub.App, args: u64, origin: str, folder: str, headers: str) -> i32 needs { std.Unsafe, win.Win } {
+fn serve(a: hound.App, args: u64, origin: str, folder: str, headers: str) -> i32 needs { std.Unsafe, win.Win } {
     let request = com.object(args, slot.RESARGS_REQUEST)
     let uri = com.text(request, slot.REQ_URI)
     com.release(request)
@@ -239,22 +223,13 @@ fn serve(a: glub.App, args: u64, origin: str, folder: str, headers: str) -> i32 
     com.release(stream)
     hr
 }
-/// The whole of the page that reads what the interface of older versions kept.
-const OLD_PAGE: str = r##"<script>const o=k=>localStorage.getItem(k),j=k=>{try{return JSON.parse(o(k))}catch{return null}};chrome.webview.postMessage({theme:j('glub-browser:theme:v1'),search:j('pony-browser:search-engine:v1'),sleeps:o('glub-browser:page-sleep')!=='off',isKnown:o('pony-browser:workspaces:onboarded-v1')==='done'})</script>"##
-fn tell_old(a: glub.App, args: u64) -> i32 needs { std.Unsafe, win.Win } {
-    let bytes = std.bytes.of_str(OLD_PAGE)
-    let stream = win.Win.stream_of(bytes, bytes.len().to_u32())
-    let hr = respond(a, args, stream, 200, "OK", "Content-Type: text/html; charset=utf-8")
-    com.release(stream)
-    hr
-}
 /// Answer a request ourselves. `stream` is the body, or 0.
-pub fn respond(a: glub.App, args: u64, stream: u64, code: u64, reason: str, head: str) -> i32 needs { std.Unsafe, win.Win } {
+pub fn respond(a: hound.App, args: u64, stream: u64, code: u64, reason: str, head: str) -> i32 needs { std.Unsafe, win.Win } {
     let reason_text = com.lend(reason)
     let head_text = com.lend(head)
     let to = win.Win.alloc(8)
     win.store(to, 0, 0)
-    let hr = com.call5(glub.env(a), slot.ENV_CREATE_WEB_RESOURCE_RESPONSE, stream, code, reason_text, head_text, to)
+    let hr = com.call5(hound.env(a), slot.ENV_CREATE_WEB_RESOURCE_RESPONSE, stream, code, reason_text, head_text, to)
     let response = win.load(to, 0)
     win.Win.free(to)
     win.Win.free(reason_text)
@@ -278,9 +253,9 @@ fn mime(path: str) -> str {
     }
 }
 
-pub fn place(a: glub.App, v: View, r: win.Rect) needs { std.Unsafe, win.Win } { place_scaled(a, v, r, r.right - r.left, r.bottom - r.top, 1.0) }
+pub fn place(a: hound.App, v: View, r: win.Rect) needs { std.Unsafe, win.Win } { place_scaled(a, v, r, r.right - r.left, r.bottom - r.top, 1.0) }
 /// Where another view is, at the same size.
-pub fn place_like(a: glub.App, v: View, other: u32) needs { std.Unsafe, win.Win } {
+pub fn place_like(a: hound.App, v: View, other: u32) needs { std.Unsafe, win.Win } {
     let r = peek(a, other, win.EMPTY) { s => s.rect }
     let width = peek(a, other, 0) { s => s.width }
     let height = peek(a, other, 0) { s => s.height }
@@ -289,7 +264,7 @@ pub fn place_like(a: glub.App, v: View, other: u32) needs { std.Unsafe, win.Win 
 }
 /// Laying a page out again takes many frames, moving or scaling its picture takes none. So while tiles
 /// move, the page keeps one size and only the picture follows.
-pub fn place_scaled(a: glub.App, v: View, r: win.Rect, width: i32, height: i32, scale: f32) needs { std.Unsafe, win.Win } {
+pub fn place_scaled(a: hound.App, v: View, r: win.Rect, width: i32, height: i32, scale: f32) needs { std.Unsafe, win.Win } {
     let same_size = peek(a, v.id, true) { s => s.width == width && s.height == height }
     let same_place = peek(a, v.id, true) { s => s.rect == r && s.scale == scale }
     if same_size && same_place { return }
@@ -306,7 +281,7 @@ pub fn place_scaled(a: glub.App, v: View, r: win.Rect, width: i32, height: i32, 
     // In the page's own pixels, before it is scaled.
     let _ = com.call_clip(v.visual, slot.VISUAL_SET_CLIP2, win.RectF { left: 0.0, top: 0.0, right: (r.right - r.left).to_f32() / scale, bottom: (r.bottom - r.top).to_f32() / scale })
 }
-pub fn show(a: glub.App, v: View, on: bool) needs { std.Unsafe, win.Win } {
+pub fn show(a: hound.App, v: View, on: bool) needs { std.Unsafe, win.Win } {
     if is_visible(a, v.id) == on { return }
     edit(a, v.id) { mut s => s.visible = on }
     let _ = com.set(v.ctrl, slot.CTRL_SET_IS_VISIBLE, on)
@@ -315,7 +290,7 @@ pub fn show(a: glub.App, v: View, on: bool) needs { std.Unsafe, win.Win } {
 pub fn mouse_leave(v: View) needs { std.Unsafe, win.Win } { let _ = com.call4(v.comp, slot.COMP_SEND_MOUSE_INPUT, 0x2A3, 0, 0, 0) }
 
 /// Take a view off the list. Its objects are the caller's to let go, and so is the find object this answers.
-pub fn take(a: glub.App, id: u32) -> u64 {
+pub fn take(a: hound.App, id: u32) -> u64 {
     let state = state_of(a, id)
     if state == 0 { return 0 }
     std.hot.with_box_mut<All, ()>(a.views) { mut all => all.list.retain({ e => e.id != id }) }

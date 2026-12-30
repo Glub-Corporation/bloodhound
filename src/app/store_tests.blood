@@ -34,15 +34,6 @@ test "files round trip and unreadable ones are kept" {
         assert files.replace(path, std.bytes.of_str("{ half a file"))
         assert s.load_workspace().is_none()
         assert (std.text.from_utf8(files.read("$path.unreadable") ?? []) ?? "") == "{ half a file"
-
-        let old_dir = files.join(dir, "old")
-        let _ = open(old_dir).save_workspace("older")
-        s.import_from(old_dir)
-        // An import must not replace an existing file.
-        assert s.load_workspace().is_none()
-        let fresh = open(files.join(dir, "fresh"))
-        fresh.import_from(old_dir)
-        assert fresh.load_workspace() == .Some("older")
         files.remove_tree(dir)
         assert !files.exists(dir)
     } }

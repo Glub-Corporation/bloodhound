@@ -1,16 +1,13 @@
-/// Telling Windows that Glub can open web addresses and web pages, and asking Windows to let the user choose
+/// Telling Windows that Bloodhound can open web addresses and web pages, and asking Windows to let the user choose
 /// it. The choice itself is Windows' and the user's: nothing here sets it, reads round it or repeats the question.
 namespace default_browser
 
-/// Must stay the same: it is what Windows remembers when the user picks Glub.
-pub const PROG_ID: str = "GlubHTML"
-/// The name in Windows' list of apps. The Default apps page finds Glub by it.
-pub const NAME: str = "Glub Browser"
-const DESCRIPTION: str = "Keyboard-first tiling browser"
-const CLASS_KEY: str = r"Software\Classes\GlubHTML"
-/// Everything below this key is Glub's.
-const OWN_KEY: str = r"Software\GlubBrowser"
-const CAPABILITIES: str = r"Software\GlubBrowser\Capabilities"
+/// What Windows remembers when the user picks Bloodhound.
+pub fn prog_id() -> str { "${brand.ID}HTML" }
+fn class_key() -> str { "Software\\Classes\\${prog_id()}" }
+/// Everything below this key is Bloodhound's.
+fn own_key() -> str { "Software\\${brand.ID}" }
+fn capabilities() -> str { "${own_key()}\\Capabilities" }
 const REGISTERED: str = r"Software\RegisteredApplications"
 const APPLICATION: com.Id = com.Id { lo: 0x42B2_767B_5912_09C7, hi: 0xC7F2_1546_EE44_BA9F }
 
@@ -19,34 +16,36 @@ pub fn command(exe: str) -> str { "\"$exe\" --open \"%1\"" }
 
 pub fn register(r: registry.Registry, exe: str) needs { win.Win } fails { win.Failed } {
     let icon = "$exe,0"
-    r.set_text(CLASS_KEY, "", "Glub Browser web page")?
-    r.set_text("$CLASS_KEY\\DefaultIcon", "", icon)?
-    r.set_text("$CLASS_KEY\\shell\\open\\command", "", command(exe))?
+    let class = class_key()
+    let own = capabilities()
+    r.set_text(class, "", "${brand.NAME} web page")?
+    r.set_text("$class\\DefaultIcon", "", icon)?
+    r.set_text("$class\\shell\\open\\command", "", command(exe))?
     // What Windows shows when it asks which app should open something.
-    let application = "$CLASS_KEY\\Application"
-    r.set_text(application, "ApplicationName", NAME)?
-    r.set_text(application, "ApplicationDescription", DESCRIPTION)?
-    r.set_text(application, "ApplicationCompany", "Glub Corporation")?
+    let application = "$class\\Application"
+    r.set_text(application, "ApplicationName", brand.NAME)?
+    r.set_text(application, "ApplicationDescription", brand.ABOUT)?
+    r.set_text(application, "ApplicationCompany", brand.COMPANY)?
     r.set_text(application, "ApplicationIcon", icon)?
-    r.set_text(CAPABILITIES, "ApplicationName", NAME)?
-    r.set_text(CAPABILITIES, "ApplicationDescription", DESCRIPTION)?
-    r.set_text(CAPABILITIES, "ApplicationIcon", icon)?
-    for scheme in ["http", "https"] { r.set_text("$CAPABILITIES\\URLAssociations", scheme, PROG_ID)? }
-    for kind in [".htm", ".html"] { r.set_text("$CAPABILITIES\\FileAssociations", kind, PROG_ID)? }
+    r.set_text(own, "ApplicationName", brand.NAME)?
+    r.set_text(own, "ApplicationDescription", brand.ABOUT)?
+    r.set_text(own, "ApplicationIcon", icon)?
+    for scheme in ["http", "https"] { r.set_text("$own\\URLAssociations", scheme, prog_id())? }
+    for kind in [".htm", ".html"] { r.set_text("$own\\FileAssociations", kind, prog_id())? }
     // Last, so that Windows never finds a half-written entry.
-    r.set_text(REGISTERED, NAME, CAPABILITIES)?
+    r.set_text(REGISTERED, brand.NAME, own)?
 }
 
 pub fn is_registered(r: registry.Registry, exe: str) -> bool needs { win.Win } {
-    r.text(REGISTERED, NAME) == .Some(CAPABILITIES) && r.text("$CLASS_KEY\\shell\\open\\command", "") == .Some(command(exe))
+    r.text(REGISTERED, brand.NAME) == .Some(capabilities()) && r.text("${class_key()}\\shell\\open\\command", "") == .Some(command(exe))
 }
 
 /// Takes out what `register` wrote, and nothing else.
 pub fn unregister(r: registry.Registry) needs { win.Win } fails { win.Failed } {
     // One that fails does not keep the others.
-    let entry = try r.remove_value(REGISTERED, NAME)
-    let own = try r.remove_key(OWN_KEY)
-    let class = try r.remove_key(CLASS_KEY)
+    let entry = try r.remove_value(REGISTERED, brand.NAME)
+    let own = try r.remove_key(own_key())
+    let class = try r.remove_key(class_key())
     entry?
     own?
     class?
@@ -77,12 +76,12 @@ fn current(p: install.Places, scheme: str) -> Option<str> needs { std.Unsafe, wi
 /// Where a test says what the user chose, in its own registry file. Not the name Windows uses: it guards that.
 pub fn choice_key(scheme: str) -> str { "$TEST_KEY\\$scheme" }
 
-pub fn is_default(p: install.Places) -> bool needs { std.Unsafe, win.Win } { current(p, "http") == .Some(PROG_ID) && current(p, "https") == .Some(PROG_ID) }
+pub fn is_default(p: install.Places) -> bool needs { std.Unsafe, win.Win } { current(p, "http") == .Some(prog_id()) && current(p, "https") == .Some(prog_id()) }
 
-/// Glub's page in Windows' settings. Older versions of Windows open the list of apps instead.
-pub const SETTINGS_PAGE: str = "ms-settings:defaultapps?registeredAppUser=Glub%20Browser"
+/// Bloodhound's page in Windows' settings. Older versions of Windows open the list of apps instead.
+pub fn settings_page() -> str { "ms-settings:defaultapps?registeredAppUser=${brand.NAME.replace(" ", "%20")}" }
 /// Where a test finds which page would have been opened.
-pub const TEST_KEY: str = r"Software\GlubTest"
+pub const TEST_KEY: str = r"Software\BloodhoundTest"
 
 pub fn open_settings(p: install.Places) -> bool needs { std.Unsafe, win.Win } {
     let done = try ask_windows(p)
@@ -97,8 +96,8 @@ fn ask_windows(p: install.Places) -> bool needs { std.Unsafe, win.Win } fails { 
         if !p.is_test() { tell_windows() }
     }
     if p.is_test() {
-        r.set_text(TEST_KEY, "Opened", SETTINGS_PAGE)?
+        r.set_text(TEST_KEY, "Opened", settings_page())?
         return true
     }
-    win.Win.shell_open(0, win.wide("open"), win.wide(SETTINGS_PAGE), 0, 0, 1) > 32
+    win.Win.shell_open(0, win.wide("open"), win.wide(settings_page()), 0, 0, 1) > 32
 }

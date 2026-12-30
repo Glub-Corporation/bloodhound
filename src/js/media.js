@@ -1,7 +1,7 @@
 // Runs in every frame of the page, after deep.js. `command` is next, previous, play, pause, stop, probe or rank.
 // `only` is the frame that may start something. Without it, every frame does as told.
 async function controlMedia(command, only) {
-  const store = window.GlubMedia ||= {
+  const store = window.BloodhoundMedia ||= {
     id: Math.random().toString(36).slice(2),
     paused: []
   };

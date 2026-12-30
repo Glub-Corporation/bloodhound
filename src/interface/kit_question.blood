@@ -21,7 +21,7 @@ pub struct Part { text: str, is_strong: bool = false }
 pub fn question<Msg: std.Clone>(mut v: ui.View<Msg>, id: str, q: Question, l: theme.Look, room: f32, beside: Msg, safe: Msg, yes: Msg) {
     let wide = std.num.min(544.0, room - 48.0)
     let ground = v.style(body_style(l))
-    let look = Panel { title: q.title.clone(), name: q.name.clone(), icon: "icon:triangle-alert", w: .Fixed { pt: wide }, radius: RADIUS_LG }
+    let look = Panel { title: q.title.clone(), name: q.name.clone(), icon: "icon:triangle-alert", w: .Fixed { pt: wide }, radius: l.round(RADIUS_LG) }
     backdrop_from(mut v, id, l, beside.clone(), 0.0, 0.88) { mut v =>
         panel(mut v, "question", look, l) { mut v =>
             v.col("body", ui.Box { style: ground, pad: ui.Insets.xy(20.0, 17.6) }) { mut v => mixed(mut v, "text", q.text, wide - 42.0, l) }
@@ -40,8 +40,8 @@ pub fn question<Msg: std.Clone>(mut v: ui.View<Msg>, id: str, q: Question, l: th
 struct Word { text: str, is_strong: bool, has_space: bool }
 /// Lines of plain and strong words together.
 pub fn mixed<Msg>(mut v: ui.View<Msg>, id: str, parts: Vec<Part>, room: f32, l: theme.Look) {
-    let plain = words(l.second, NORMAL, 19.5)
-    let strong = words(l.second, NORMAL, 19.5, ui.FACE_BOLD)
+    let plain = words(l, l.second, NORMAL, 19.5)
+    let strong = words(l, l.second, NORMAL, 19.5, ui.FACE_BOLD)
     let styles = [v.style(plain), v.style(strong)]
     let space = v.measure_text("a b", plain.font) - v.measure_text("ab", plain.font)
     let lines: Vec<Vec<Word>> = [[]]

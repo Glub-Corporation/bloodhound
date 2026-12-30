@@ -2,7 +2,7 @@
 // `action` is { mode: "by", direction } or { mode: "to", position }.
 function scroll(action) {
   const root = document.scrollingElement || document.documentElement;
-  const stateKey = '__glubScroll';
+  const stateKey = '__houndScroll';
   const state = window[stateKey] || {
     animationFrame: 0,
     lastFrame: 0,

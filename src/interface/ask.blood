@@ -1,4 +1,4 @@
-/// What the interface asks of the rest of Glub, and what it hears from there. Pages have `face.Order` and
+/// What the interface asks of the rest of Bloodhound, and what it hears from there. Pages have `face.Order` and
 /// `page_events.Event`.
 ///
 /// A question is put into `face.State.todo` and carried out after the change, in `drive`. Its answer comes in a later turn,
@@ -36,6 +36,8 @@ pub enum Ask {
     Bookmarks(str)
     /// Windows asks which one.
     BookmarkFile
+    /// The ones that somebody asked for in setup.
+    AskedBookmarks
     Update(update_text.Action)
     IsDefault
     DefaultApps
@@ -64,7 +66,7 @@ pub struct Kinds { sites: bool = false, cache: bool = false, passwords: bool = f
 pub struct Picture { page: str, n: u64, width: f64, height: f64 }
 
 pub enum Heard {
-    /// "" when nobody has used Glub before. `is_lost`: there is a file, and it cannot be read.
+    /// "" when nobody has used Bloodhound before. `is_lost`: there is a file, and it cannot be read.
     Workspaces { text: str, is_lost: bool }
     History(visits.State)
     HistoryForgotten(bool)
@@ -76,7 +78,7 @@ pub enum Heard {
     Download(download_text.File)
     DownloadGone(str)
     DownloadRefused(download_text.Action)
-    /// Closing Glub would stop this many.
+    /// Closing Bloodhound would stop this many.
     CloseHeld(u64)
     Monitors(Vec<monitors_panel.Monitor>)
     OnMonitor(bool)
@@ -85,6 +87,8 @@ pub enum Heard {
     BookmarkSources(Vec<import_panel.Source>)
     Bookmarks { source: str, found: import_model.Found }
     BookmarkFile(import_model.File)
+    /// `from` is the name of the browser.
+    AskedBookmarks { from: str, found: import_model.Found }
     /// None when there is nothing to show any more.
     Update(Option<update_text.Update>)
     UpdateDone

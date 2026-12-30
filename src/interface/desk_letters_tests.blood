@@ -145,7 +145,7 @@ test "letters go when something else opens" {
     p.did = []
     tell(mut p, .Run(.OpenCenterNavigator))
     assert(p.s.panel == .Control && p.s.hints.bar.is_none())
-    assert(was_told(p, "GlubHints.clear()"))
+    assert(was_told(p, "BloodhoundHints.clear()"))
 }
 
 // ---------- links in new windows ----------

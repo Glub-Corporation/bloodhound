@@ -6,7 +6,7 @@ struct App { s: face.State, pressed: Vec<str> = [], is_on: bool = false, choice:
 fn draw(a: App, mut v: ui.View<face.Msg>) {
     let s = a.s
     let l = s.look
-    v.stack("glub", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+    v.stack("hound", ui.Box { w: .Fill, h: .Fill }) { mut v =>
         kit.button(mut v, "behind", "Behind", .Answer, l, .Tile("Behind"))
         match s.panel {
             .Settings => settings(mut v, a)
@@ -272,7 +272,7 @@ test "a text field is typed in, and has the keys that change text" {
     assert hit(mut w, mut a, "ArrowRight") && !hit(mut w, mut a, "x") && a.typed == "oxnd "
     assert turn(mut w, mut a, commands.Key { name: "a", ctrl: true }) && !hit(mut w, mut a, "y") && a.typed == "y"
     assert turn(mut w, mut a, commands.Key { name: "z", ctrl: true }) && a.typed == "oxnd "
-    // These are for the rest of Glub, unless the panel wants them.
+    // These are for the rest of Bloodhound, unless the panel wants them.
     assert !turn(mut w, mut a, commands.Key { name: "k", ctrl: true })
     assert hit(mut w, mut a, "Escape")
 }

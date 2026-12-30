@@ -1,12 +1,12 @@
 // Runs in every frame of the page, after deep.js. Draws letters on what can be clicked, and presses what was picked.
-// It stays in the page between keys, as `window.GlubHints`.
+// It stays in the page between keys, as `window.BloodhoundHints`.
 function hints() {
   const runtimeVersion = 9;
-  if (window.GlubHints && window.GlubHints.version === runtimeVersion) {
+  if (window.BloodhoundHints && window.BloodhoundHints.version === runtimeVersion) {
     return;
   }
-  document.querySelectorAll('[data-glub-hint]').forEach((marker) => marker.remove());
-  window.GlubHints = (() => {
+  document.querySelectorAll('[data-hound-hint]').forEach((marker) => marker.remove());
+  window.BloodhoundHints = (() => {
     const alphabet = 'ASDFGHJKLQWERTYUIOPZXCVBNM';
     const id = Math.random().toString(36).slice(2);
     const isTop = window === window.top;
@@ -53,7 +53,7 @@ function hints() {
       faded?.remove();
       layer = faded = shade = null;
       typed = '';
-      document.querySelectorAll('[data-glub-hint]').forEach((marker) => marker.remove());
+      document.querySelectorAll('[data-hound-hint]').forEach((marker) => marker.remove());
       markers = [];
       targets = [];
     }
@@ -605,7 +605,7 @@ function hints() {
           'box-shadow: 0 0 0 1.5px #0b1420',
           'pointer-events: none'
         ].join(';');
-        marker.dataset.glubHint = label;
+        marker.dataset.houndHint = label;
         layer.append(marker);
         markers.push(marker);
         entry.marker = marker;
@@ -666,7 +666,7 @@ function hints() {
       const match = targets.find((entry) => entry.label === normalized);
       const hasLongerPrefix = targets.some((entry) => entry.label !== normalized && entry.label.startsWith(normalized));
       markers.forEach((marker) => {
-        marker.style.opacity = marker.dataset.glubHint && marker.dataset.glubHint.startsWith(normalized) ? '1' : '.25';
+        marker.style.opacity = marker.dataset.houndHint && marker.dataset.houndHint.startsWith(normalized) ? '1' : '.25';
       });
       if (!match || hasLongerPrefix) {
         // What the next letter can still reach stays bright. A letter that nobody has is taken back.

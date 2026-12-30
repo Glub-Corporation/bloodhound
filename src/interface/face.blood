@@ -1,7 +1,7 @@
 /// The interface: what it knows, what it does about a message, and what it looks like.
 ///
-/// `State` is all of it. A press, a key or an answer from the rest of Glub is a `Msg`, which `on` turns into a change of
-/// the state. Work for the rest of Glub is put into `todo`, and done after the change. Every panel has a module of its
+/// `State` is all of it. A press, a key or an answer from the rest of Bloodhound is a `Msg`, which `on` turns into a change of
+/// the state. Work for the rest of Bloodhound is put into `todo`, and done after the change. Every panel has a module of its
 /// own with a `State`, a `Msg` and the functions `open`, `on`, `key` and `draw`, and `heard` when it asks for something.
 /// `desk` moves between them.
 namespace face
@@ -58,7 +58,7 @@ pub struct State {
     /// When the Workspaces have to be saved. See `State.save`.
     save_at: Option<i64> = .None
 
-    /// The profile of private mode, or "" when Glub is not in it.
+    /// The profile of private mode, or "" when Bloodhound is not in it.
     private: str = ""
     /// The Workspaces while private mode is on. They are put away whole.
     home: Option<trail.State> = .None
@@ -104,7 +104,7 @@ pub struct State {
     /// Permissions of the page in use, for the sign that says what it may use.
     watched: Option<site.Controls> = .None
     updated: Option<update_text.Update> = .None
-    /// How many downloads run, when closing Glub or leaving private mode would stop them.
+    /// How many downloads run, when closing Bloodhound or leaving private mode would stop them.
     stopping: Option<Stopping> = .None
 
     /// What a key did, in the corner.
@@ -219,7 +219,7 @@ pub struct Tour {
 pub struct Stopping { count: u64, is_closing: bool }
 pub struct Later { at: i64, msg: Msg }
 
-/// Work for the rest of Glub.
+/// Work for the rest of Bloodhound.
 pub enum Do {
     Ask(ask.Ask)
     Page { page: str, what: Order }
@@ -318,7 +318,7 @@ pub fn State.is_private(s: State) -> bool { s.private != "" }
 pub fn State.is_away(s: State) -> bool { s.is_private() || s.tour.is_some() }
 /// The page in use, or "" for a folder and for none.
 pub fn State.page(s: State) -> str { if s.trail.page(s.trail.active) is .Some(n) { n.id.clone() } else { "" } }
-/// Asks the rest of Glub for something. `heard` gets the answer.
+/// Asks the rest of Bloodhound for something. `heard` gets the answer.
 pub fn State.ask(mut s: State, move what: ask.Ask) { s.todo.push(.Ask(move what)) }
 pub fn State.order(mut s: State, page: str, move what: Order) { if page != "" { s.todo.push(.Page { page: page.clone(), what: move what }) } }
 /// After every change of `trail`. They are saved a moment after the last one.
@@ -426,7 +426,7 @@ pub fn act(mut s: State, move msg: Msg) {
 
 pub fn draw(s: State, mut v: ui.View<Msg>) {
     if !s.is_ready { return }
-    v.stack("glub", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+    v.stack("hound", ui.Box { w: .Fill, h: .Fill }) { mut v =>
         tiles_view.draw(mut v, s)
         if s.overview == .Workspaces { board_panel.draw(mut v, s) }
         if s.overview == .Tiles { windows_panel.draw(mut v, s) }

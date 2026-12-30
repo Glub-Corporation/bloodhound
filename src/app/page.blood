@@ -1,10 +1,10 @@
-/// A web page in a view: its events, the script Glub runs beside it, and what the interface asks of it.
+/// A web page in a view: its events, the script Bloodhound runs beside it, and what the interface asks of it.
 namespace page
 
 /// Pages of the welcome tour. They live in the exe, so the tour works offline and contacts nobody.
-pub const PRACTICE_ORIGIN: str = "https://practice.glub.invalid/"
+pub const PRACTICE_ORIGIN: str = "https://practice.hound.invalid/"
 pub const PRACTICE_HEADERS: str = "\nContent-Security-Policy: default-src 'none'; style-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
-const WORLD: str = "glub"
+const WORLD: str = "hound"
 
 /// One frame's isolated JavaScript world: its DevTools session, empty for the page's own process, and context.
 @derive(Eq)
@@ -28,7 +28,7 @@ pub struct Info {
     term: Option<str>
     finder: u64
     last_crash: Option<u64>
-    /// Files on this PC that Glub was asked to show here, not a website.
+    /// Files on this PC that Bloodhound was asked to show here, not a website.
     documents: Vec<str>
     /// The navigation whose end is the end of loading.
     navigation: u64
@@ -45,16 +45,16 @@ pub fn is_web_url(u: str) -> bool { u == "about:blank" || open.has_prefix(u, "ht
 pub fn url(v: view.View) -> str needs { std.Unsafe, win.Win } { com.text(v.wv, slot.WV_SOURCE) }
 
 /// Tells the interface what happened in a page.
-pub fn emit(a: glub.App, id: u32, e: page_events.Event) needs { std.Unsafe, win.Win } {
+pub fn emit(a: hound.App, id: u32, e: page_events.Event) needs { std.Unsafe, win.Win } {
     // The interface knows only the page, so what happens in its reader happens to the page.
     let id = if reader.is_reader(id) { reader.page_id(id) } else { id }
     let .Some(v) = view.find(a, id) else { return }
-    if a.log != 0 { glub.note(a, .Event { view: id, e: e.clone() }) }
+    if a.log != 0 { hound.note(a, .Event { view: id, e: e.clone() }) }
     if a.layer != 0 { drive.on_event(a, id, e, reader.is_shown(a, id) || com.flag(v.wv, slot.WV_CAN_GO_BACK), com.flag(v.wv, slot.WV_CAN_GO_FORWARD)) }
 }
 
 // ---------- events ----------
-pub fn listen(a: glub.App, v: view.View) needs { std.Unsafe, win.Win } fails { com.Refused } {
+pub fn listen(a: hound.App, v: view.View) needs { std.Unsafe, win.Win } fails { com.Refused } {
     let id = v.id
     let wv = v.wv
     com.ok(com.on(a, wv, slot.WV_ADD_NAVIGATION_STARTING, slot.ID_NAVIGATION_STARTING_EVENT_HANDLER, .Event { on: .Navigating, id }))?
@@ -74,14 +74,14 @@ pub fn listen(a: glub.App, v: view.View) needs { std.Unsafe, win.Win } fails { c
     downloads.watch(a, v)
 }
 /// An event that only a newer interface of the same object has.
-pub fn on_newer(a: glub.App, o: u64, newer: com.Id, add: u64, handler: com.Id, on: glub.On, id: u32) -> i32 needs { std.Unsafe, win.Win } {
+pub fn on_newer(a: hound.App, o: u64, newer: com.Id, add: u64, handler: com.Id, on: hound.On, id: u32) -> i32 needs { std.Unsafe, win.Win } {
     let n = com.query(o, newer)
     let hr = com.on(a, n, add, handler, .Event { on, id })
     com.release(n)
     hr
 }
 /// The address of the link under the mouse or with the keyboard focus. An older engine just does not tell.
-pub fn listen_to_links(a: glub.App, v: view.View) needs { std.Unsafe, win.Win } {
+pub fn listen_to_links(a: hound.App, v: view.View) needs { std.Unsafe, win.Win } {
     let _ = on_newer(a, v.wv, slot.WV12_ID, slot.WV12_ADD_STATUS_BAR_TEXT_CHANGED, slot.ID_STATUS_BAR_TEXT_CHANGED_EVENT_HANDLER, .StatusText, v.id)
 }
 fn newer_text(o: u64, id: com.Id, property: u64) -> str needs { std.Unsafe, win.Win } {
@@ -97,7 +97,7 @@ pub fn newer_flag(o: u64, id: com.Id, property: u64) -> bool needs { std.Unsafe,
     on
 }
 
-pub fn on_navigating(a: glub.App, id: u32, args: u64) -> i32 needs { std.Unsafe, win.Win } {
+pub fn on_navigating(a: hound.App, id: u32, args: u64) -> i32 needs { std.Unsafe, win.Win } {
     let n = com.number(args, slot.NAVARGS_NAVIGATION_ID)
     sleep.on_loading(a, id, n)
     let uri = com.text(args, slot.NAVARGS_URI)
@@ -106,7 +106,7 @@ pub fn on_navigating(a: glub.App, id: u32, args: u64) -> i32 needs { std.Unsafe,
     emit(a, id, .LoadStarted)
     0
 }
-pub fn on_loading(a: glub.App, id: u32, wv: u64) needs { std.Unsafe, win.Win } {
+pub fn on_loading(a: hound.App, id: u32, wv: u64) needs { std.Unsafe, win.Win } {
     view.edit(a, id) { mut s => s.page.loaded = true }
     // Another page has other matches. Going on with the old search would find nothing in it.
     stop_find(a, id)
@@ -116,7 +116,7 @@ pub fn on_loading(a: glub.App, id: u32, wv: u64) needs { std.Unsafe, win.Win } {
     permissions.page_gone(a, id)
     emit(a, id, .Navigated(at))
 }
-pub fn on_navigated(a: glub.App, id: u32, args: u64) needs { std.Unsafe, win.Win } {
+pub fn on_navigated(a: hound.App, id: u32, args: u64) needs { std.Unsafe, win.Win } {
     // A navigation that was replaced ends after the new one has started. The page is still loading then.
     let n = com.number(args, slot.DONEARGS_NAVIGATION_ID)
     sleep.on_loaded(a, id, n)
@@ -125,14 +125,14 @@ pub fn on_navigated(a: glub.App, id: u32, args: u64) needs { std.Unsafe, win.Win
     emit(a, id, if com.flag(args, slot.DONEARGS_IS_SUCCESS) { .LoadFinished } else { .LoadFailed })
     emit(a, id, .LoadStopped)
 }
-pub fn on_status_text(a: glub.App, id: u32, wv: u64) needs { std.Unsafe, win.Win } {
+pub fn on_status_text(a: hound.App, id: u32, wv: u64) needs { std.Unsafe, win.Win } {
     let at = view.peek(a, id, win.Point { x: 0, y: 0 }) { s => s.page.pointer }
     let shown = newer_text(wv, slot.WV12_ID, slot.WV12_STATUS_BAR_TEXT)
     // The reader's own address says nothing about where a jump to a note goes.
     let link = if reader.is_reader(id) && reader.is_own_link(shown) { "" } else { status_text(shown) }
     emit(a, id, .Link { text: link, x: at.x.to_i64(), y: at.y.to_i64() })
 }
-pub fn on_favicon(a: glub.App, id: u32, wv: u64) needs { std.Unsafe, win.Win } {
+pub fn on_favicon(a: hound.App, id: u32, wv: u64) needs { std.Unsafe, win.Win } {
     let icon = newer_text(wv, slot.WV15_ID, slot.WV15_FAVICON_URI)
     if icon.is_empty() { return }
     if a.layer != 0 { fetch_icon(a, id, wv, icon) }
@@ -140,7 +140,7 @@ pub fn on_favicon(a: glub.App, id: u32, wv: u64) needs { std.Unsafe, win.Win } {
 }
 
 /// The engine has it already, whatever kind of picture it is, and gives it as PNG.
-fn fetch_icon(a: glub.App, id: u32, wv: u64, url: str) needs { std.Unsafe, win.Win } {
+fn fetch_icon(a: hound.App, id: u32, wv: u64, url: str) needs { std.Unsafe, win.Win } {
     let wv15 = com.query(wv, slot.WV15_ID)
     let done = com.handler(a, slot.ID_GET_FAVICON_COMPLETED_HANDLER, .Done(.Icon { url: url.clone(), is_private: view.private_of(a, id).is_some() }))
     let _ = com.call2(wv15, slot.WV15_GET_FAVICON, 0, done)
@@ -176,7 +176,7 @@ pub fn status_text(s: str) -> str {
 
 /// Links and popups. The browser hands the new window over with its request, referrer and opener intact.
 /// Cancelling and reopening instead would send the request twice and turn a POST into a GET.
-pub fn on_new_window(a: glub.App, id: u32, args: u64) -> i32 needs { std.Unsafe, win.Win } {
+pub fn on_new_window(a: hound.App, id: u32, args: u64) -> i32 needs { std.Unsafe, win.Win } {
     let asked = com.text(args, slot.NEWARGS_URI)
     let to = if asked.is_empty() { "about:blank" } else { asked }
     let .Some(source) = view.find(a, id) else { return com.set(args, slot.NEWARGS_SET_HANDLED, true) }
@@ -186,11 +186,11 @@ pub fn on_new_window(a: glub.App, id: u32, args: u64) -> i32 needs { std.Unsafe,
     let deferral = com.object(args, slot.NEWARGS_GET_DEFERRAL)
     if deferral == 0 { return com.FAILED }
     com.add_ref(args)
-    glub.create_view(a, glub.next_popup(a), view.private_of(a, id), .Popup { from: id, opener: from, url: to, document, args, deferral })
+    hound.create_view(a, hound.next_popup(a), view.private_of(a, id), .Popup { from: id, opener: from, url: to, document, args, deferral })
     0
 }
 /// The new view is there: give it to the page that asked for it.
-pub fn hand_popup(a: glub.App, v: view.View, from: u32, opener: str, to: str, document: bool, args: u64, deferral: u64) needs { std.Unsafe, win.Win } {
+pub fn hand_popup(a: hound.App, v: view.View, from: u32, opener: str, to: str, document: bool, args: u64, deferral: u64) needs { std.Unsafe, win.Win } {
     view.edit(a, v.id) { mut s =>
         s.page.opener = from
         s.page.opener_url = opener.clone()
@@ -208,13 +208,13 @@ pub fn hand_popup(a: glub.App, v: view.View, from: u32, opener: str, to: str, do
     if hr >= 0 && a.layer != 0 { drive.on_popup(a, from, v.id, to) }
 }
 /// Only views that show the tour get its pages, so a website cannot probe for them.
-pub fn first_page(a: glub.App, v: view.View, to: str) needs { std.Unsafe, win.Win } {
+pub fn first_page(a: hound.App, v: view.View, to: str) needs { std.Unsafe, win.Win } {
     if to.starts_with(PRACTICE_ORIGIN) { let _ = view.serve_from(a, v, PRACTICE_ORIGIN, .PracticeAsset) }
     navigate(a, v, to)
 }
 
 /// Reload a crashed page once; a page that crashes again right away is left alone.
-pub fn recover(a: glub.App, id: u32) needs { std.Unsafe, win.Win } {
+pub fn recover(a: hound.App, id: u32) needs { std.Unsafe, win.Win } {
     let .Some(v) = view.find(a, id) else { return }
     // Whatever was loading died with the page, and its end is not always reported.
     view.edit(a, id) { mut s => s.page.navigation = 0 }
@@ -227,7 +227,7 @@ pub fn recover(a: glub.App, id: u32) needs { std.Unsafe, win.Win } {
 }
 
 // ---------- the page script, in an isolated world the page cannot reach ----------
-pub fn cdp(a: glub.App, wv: u64, session: str, method: str, params: str, move then: glub.After) needs { std.Unsafe, win.Win } {
+pub fn cdp(a: hound.App, wv: u64, session: str, method: str, params: str, move then: hound.After) needs { std.Unsafe, win.Win } {
     let wv11 = com.query(wv, slot.WV11_ID)
     if wv11 == 0 { return }
     let done = com.handler(a, slot.ID_CALL_DEV_TOOLS_PROTOCOL_METHOD_COMPLETED_HANDLER, .Done(move then))
@@ -244,7 +244,7 @@ pub fn cdp(a: glub.App, wv: u64, session: str, method: str, params: str, move th
 
 /// Listen to the engine's own events first, then put the script in. `ready` runs once it is there, so before
 /// anything is loaded.
-pub fn install_script(a: glub.App, v: view.View, move ready: glub.Ready) needs { std.Unsafe, win.Win } fails { com.Refused } {
+pub fn install_script(a: hound.App, v: view.View, move ready: hound.Ready) needs { std.Unsafe, win.Win } fails { com.Refused } {
     hear(a, v, "Runtime.bindingCalled", .Said)?
     hear(a, v, "Runtime.executionContextCreated", .WorldCame)?
     hear(a, v, "Runtime.executionContextDestroyed", .WorldGone)?
@@ -254,7 +254,7 @@ pub fn install_script(a: glub.App, v: view.View, move ready: glub.Ready) needs {
     hear(a, v, "Target.attachedToTarget", .FrameCame)?
     inject(a, v.wv, "", assets.script(if reader.is_reader(v.id) { assets.READER_PAGE } else { assets.GUEST }), .Injected { id: v.id, ready })
 }
-fn hear(a: glub.App, v: view.View, event: str, on: glub.On) needs { std.Unsafe, win.Win } fails { com.Refused } {
+fn hear(a: hound.App, v: view.View, event: str, on: hound.On) needs { std.Unsafe, win.Win } fails { com.Refused } {
     let name = com.lend(event)
     let to = win.Win.alloc(8)
     win.store(to, 0, 0)
@@ -267,9 +267,9 @@ fn hear(a: glub.App, v: view.View, event: str, on: glub.On) needs { std.Unsafe, 
     com.release(receiver)
     com.ok(hr)?
 }
-fn inject(a: glub.App, wv: u64, session: str, script: str, move then: glub.After) needs { std.Unsafe, win.Win } {
+fn inject(a: hound.App, wv: u64, session: str, script: str, move then: hound.After) needs { std.Unsafe, win.Win } {
     cdp(a, wv, session, "Runtime.enable", "{}", .Nothing)
-    cdp(a, wv, session, "Runtime.addBinding", js.object().str("name", "glubHost").str("executionContextName", WORLD).end(), .Nothing)
+    cdp(a, wv, session, "Runtime.addBinding", js.object().str("name", "houndHost").str("executionContextName", WORLD).end(), .Nothing)
     cdp(a, wv, session, "Page.enable", "{}", .Nothing)
     cdp(a, wv, session, "Page.addScriptToEvaluateOnNewDocument", js.object().str("worldName", WORLD).str("source", script).end(), .Nothing)
     cdp(a, wv, session, "Target.setAutoAttach", "{\"autoAttach\":true,\"waitForDebuggerOnStart\":true,\"flatten\":true}", .Nothing)
@@ -277,7 +277,7 @@ fn inject(a: glub.App, wv: u64, session: str, script: str, move then: glub.After
 }
 
 /// Something the engine's DevTools side said about a page.
-pub fn on_devtools(a: glub.App, on: glub.On, id: u32, args: u64) needs { std.Unsafe, win.Win } {
+pub fn on_devtools(a: hound.App, on: hound.On, id: u32, args: u64) needs { std.Unsafe, win.Win } {
     let .Some(v) = view.find(a, id) else { return }
     let args2 = com.query(args, slot.CDPARGS2_ID)
     let session = com.text(args2, slot.CDPARGS2_SESSION_ID)
@@ -300,8 +300,8 @@ pub fn on_devtools(a: glub.App, on: glub.On, id: u32, args: u64) needs { std.Uns
     }
 }
 /// A message from `guest.js`.
-fn on_said(a: glub.App, v: view.View, m: std.json.Value, world: World) needs { std.Unsafe, win.Win } {
-    if a.log != 0 { glub.note(a, .Text("page ${v.id} ${world.session} ${m.encode()}")) }
+fn on_said(a: hound.App, v: view.View, m: std.json.Value, world: World) needs { std.Unsafe, win.Win } {
+    if a.log != 0 { hound.note(a, .Text("page ${v.id} ${world.session} ${m.encode()}")) }
     match js.str(m, "k") {
         "hello" => {
             let top = js.is(m, "top", true)
@@ -325,7 +325,7 @@ fn on_said(a: glub.App, v: view.View, m: std.json.Value, world: World) needs { s
     }
 }
 /// Forget one world, or with `all` every world of that session.
-fn forget_worlds(a: glub.App, id: u32, gone: World, all: bool) needs { std.Unsafe, win.Win } {
+fn forget_worlds(a: hound.App, id: u32, gone: World, all: bool) needs { std.Unsafe, win.Win } {
     view.edit(a, id) { mut s =>
         s.page.worlds.retain({ w => !is_gone(w, gone, all) })
         s.nap.frames.retain({ w => !is_gone(w, gone, all) })
@@ -336,28 +336,28 @@ fn forget_worlds(a: glub.App, id: u32, gone: World, all: bool) needs { std.Unsaf
 }
 fn is_gone(w: World, gone: World, all: bool) -> bool { w.session == gone.session && (all || w.context == gone.context) }
 
-pub fn is_editable(a: glub.App, id: u32) -> bool { view.peek(a, id, false) { s => !s.page.editable.is_empty() } }
-fn report_editable(a: glub.App, id: u32) needs { std.Unsafe, win.Win } {
+pub fn is_editable(a: hound.App, id: u32) -> bool { view.peek(a, id, false) { s => !s.page.editable.is_empty() } }
+fn report_editable(a: hound.App, id: u32) needs { std.Unsafe, win.Win } {
     if reader.is_reader(id) { return }
     let on = is_editable(a, id)
     emit(a, id, .Editable(on))
 }
 
-pub fn set_policy(a: glub.App, v: view.View, policy: page_scripts.Policy) needs { std.Unsafe, win.Win } {
+pub fn set_policy(a: hound.App, v: view.View, policy: page_scripts.Policy) needs { std.Unsafe, win.Win } {
     view.edit(a, v.id) { mut s => s.page.policy = policy.clone() }
     let call = policy_call(a, v.id)
     for w in worlds(a, v.id) { tell(a, v, w, call) }
 }
-fn policy_call(a: glub.App, id: u32) -> str { view.peek(a, id, "") { s => s.page.policy.call() } }
-pub fn worlds(a: glub.App, id: u32) -> Vec<World> { view.peek(a, id, Vec.new<World>()) { s => s.page.worlds.clone() } }
+fn policy_call(a: hound.App, id: u32) -> str { view.peek(a, id, "") { s => s.page.policy.call() } }
+pub fn worlds(a: hound.App, id: u32) -> Vec<World> { view.peek(a, id, Vec.new<World>()) { s => s.page.worlds.clone() } }
 /// Call a function of `guest.js` in one frame.
-pub fn tell(a: glub.App, v: view.View, w: World, code: str) needs { std.Unsafe, win.Win } {
+pub fn tell(a: hound.App, v: view.View, w: World, code: str) needs { std.Unsafe, win.Win } {
     cdp(a, v.wv, w.session, "Runtime.evaluate", js.object().str("expression", code).int("contextId", w.context).end(), .Nothing)
 }
 
 /// Run the interface's page commands (scrolling, hints, media). They live in the isolated world, so a page can
 /// neither see nor replace them.
-pub fn exec(a: glub.App, v: view.View, code: str, move then: glub.Use) needs { std.Unsafe, win.Win } {
+pub fn exec(a: hound.App, v: view.View, code: str, move then: hound.Use) needs { std.Unsafe, win.Win } {
     if main_world(a, v.id).is_some() {
         exec_isolated(a, v, code, 0, move then)
         return
@@ -368,11 +368,11 @@ pub fn exec(a: glub.App, v: view.View, code: str, move then: glub.Use) needs { s
     win.Win.free(text)
     com.release(done)
 }
-fn main_world(a: glub.App, id: u32) -> Option<i64> { view.peek(a, id, Option<i64>.None) { s => s.page.main } }
+fn main_world(a: hound.App, id: u32) -> Option<i64> { view.peek(a, id, Option<i64>.None) { s => s.page.main } }
 /// The same, but never in the page's own world. A script that runs longer than `limit_ms` is stopped, if not 0.
-pub fn exec_isolated(a: glub.App, v: view.View, code: str, limit_ms: u64, move then: glub.Use) needs { std.Unsafe, win.Win } {
+pub fn exec_isolated(a: hound.App, v: view.View, code: str, limit_ms: u64, move then: hound.Use) needs { std.Unsafe, win.Win } {
     let .Some(world) = main_world(a, v.id) else {
-        glub.use_answer(a, then, .Failed("the page is not ready"))
+        hound.use_answer(a, then, .Failed("the page is not ready"))
         return
     }
     let p = evaluation(code, world)
@@ -386,7 +386,7 @@ fn evaluation(code: str, context: i64) -> js.Object {
 /// What the frames of a page answered so far. `left` have not yet.
 pub struct Gather { left: u64, list: buf<std.json.Value>, n: u64 }
 /// The same in every frame, and the list of what each one returned. A frame that failed counts as null.
-pub fn exec_frames(a: glub.App, v: view.View, code: str, n: u64) needs { std.Unsafe, win.Win } {
+pub fn exec_frames(a: hound.App, v: view.View, code: str, n: u64) needs { std.Unsafe, win.Win } {
     let frames = worlds(a, v.id)
     let alone = main_world(a, v.id).is_none() || frames.is_empty()
     let gather = std.hot.box_new(Gather { left: if alone { 1 } else { frames.len() }, list: std.buf.new<std.json.Value>(), n })
@@ -396,7 +396,7 @@ pub fn exec_frames(a: glub.App, v: view.View, code: str, n: u64) needs { std.Uns
     }
     for w in frames { cdp(a, v.wv, w.session, "Runtime.evaluate", evaluation(code, w.context).end(), .Evaluated(.Frame { gather })) }
 }
-pub fn on_frame(a: glub.App, gather: u64, value: std.json.Value) needs { std.Unsafe, win.Win } {
+pub fn on_frame(a: hound.App, gather: u64, value: std.json.Value) needs { std.Unsafe, win.Win } {
     let left = std.hot.with_box_mut<Gather, u64>(gather) { mut g =>
         g.list.push(value.clone())
         g.left -= 1
@@ -404,12 +404,12 @@ pub fn on_frame(a: glub.App, gather: u64, value: std.json.Value) needs { std.Uns
     }
     if left > 0 { return }
     let g = std.hot.box_into_inner<Gather>(gather)
-    glub.use_answer(a, .Script { n: g.n }, .Value(.List { items: g.list }))
+    hound.use_answer(a, .Script { n: g.n }, .Value(.List { items: g.list }))
 }
 
 // ---------- commands ----------
 /// A document may link to others beside it, and Back may return to one. A website never gets to a file.
-fn may_show(a: glub.App, id: u32, to: str) -> bool needs { std.Unsafe, win.Win } {
+fn may_show(a: hound.App, id: u32, to: str) -> bool needs { std.Unsafe, win.Win } {
     let .Some(file) = open.local_document(to) else { return false }
     let .Some(v) = view.find(a, id) else { return false }
     if url(v).starts_with("file:") {
@@ -418,10 +418,10 @@ fn may_show(a: glub.App, id: u32, to: str) -> bool needs { std.Unsafe, win.Win }
     }
     view.peek(a, id, false) { s => s.page.documents.contains(file) }
 }
-fn allow_document(a: glub.App, id: u32, file: str) {
+fn allow_document(a: hound.App, id: u32, file: str) {
     view.edit(a, id) { mut s => if !s.page.documents.contains(file) { s.page.documents.push(file.clone()) } }
 }
-pub fn navigate(a: glub.App, v: view.View, to: str) needs { std.Unsafe, win.Win } {
+pub fn navigate(a: hound.App, v: view.View, to: str) needs { std.Unsafe, win.Win } {
     if !is_web_url(to) {
         let .Some(file) = open.local_document(to) else { return }
         allow_document(a, v.id, file)
@@ -431,13 +431,13 @@ pub fn navigate(a: glub.App, v: view.View, to: str) needs { std.Unsafe, win.Win 
 /// The engine keeps it for this page wherever it goes, until told otherwise.
 pub fn mute(v: view.View, on: bool) needs { std.Unsafe, win.Win } { let _ = view.set_on(v.wv, slot.WV8_ID, slot.WV8_SET_IS_MUTED, if on { 1 } else { 0 }) }
 
-pub fn find(a: glub.App, v: view.View, term: str, forward: bool) needs { std.Unsafe, win.Win } {
+pub fn find(a: hound.App, v: view.View, term: str, forward: bool) needs { std.Unsafe, win.Win } {
     let before = view.peek(a, v.id, Option<str>.None) { s => s.page.term.clone() }
     if before == .Some(term.clone()) {
         let _ = com.call(finder_of(a, v.id), if forward { slot.FIND_FIND_NEXT } else { slot.FIND_FIND_PREVIOUS })
         return
     }
-    let env = com.query(glub.env(a), slot.ENV15_ID)
+    let env = com.query(hound.env(a), slot.ENV15_ID)
     let f = if env == 0 { 0 } else { finder(a, v) }
     if f == 0 {
         com.release(env)
@@ -458,10 +458,10 @@ pub fn find(a: glub.App, v: view.View, term: str, forward: bool) needs { std.Uns
     if hr >= 0 { view.edit(a, v.id) { mut s => s.page.term = .Some(term.clone()) } }
 }
 /// For an engine without a find of its own. It moves from match to match, but cannot count them.
-pub fn find_by_script(a: glub.App, v: view.View, term: str, forward: bool) needs { std.Unsafe, win.Win } { exec(a, v, "window.find(${js.quote(term)}, false, ${!forward}, true)", .Nobody) }
-fn finder_of(a: glub.App, id: u32) -> u64 { view.peek(a, id, 0) { s => s.page.finder } }
+pub fn find_by_script(a: hound.App, v: view.View, term: str, forward: bool) needs { std.Unsafe, win.Win } { exec(a, v, "window.find(${js.quote(term)}, false, ${!forward}, true)", .Nobody) }
+fn finder_of(a: hound.App, id: u32) -> u64 { view.peek(a, id, 0) { s => s.page.finder } }
 /// The page's one find object, listened to once. 0 when the engine has none.
-fn finder(a: glub.App, v: view.View) -> u64 needs { std.Unsafe, win.Win } {
+fn finder(a: hound.App, v: view.View) -> u64 needs { std.Unsafe, win.Win } {
     let have = finder_of(a, v.id)
     if have != 0 { return have }
     let wv28 = com.query(v.wv, slot.WV28_ID)
@@ -476,7 +476,7 @@ fn finder(a: glub.App, v: view.View) -> u64 needs { std.Unsafe, win.Win } {
     view.edit(a, v.id) { mut s => s.page.finder = f }
     f
 }
-pub fn tell_matches(a: glub.App, id: u32) needs { std.Unsafe, win.Win } {
+pub fn tell_matches(a: hound.App, id: u32) needs { std.Unsafe, win.Win } {
     let term = view.peek(a, id, Option<str>.None) { s => s.page.term.clone() }
     let .Some(term) = term else { return }
     let f = finder_of(a, id)
@@ -484,7 +484,7 @@ pub fn tell_matches(a: glub.App, id: u32) needs { std.Unsafe, win.Win } {
     let active = com.number(f, slot.FIND_ACTIVE_MATCH_INDEX).to_i32()
     emit(a, id, .Found { text: term, matches: matches.to_i64(), active: active.to_i64() })
 }
-pub fn stop_find(a: glub.App, id: u32) needs { std.Unsafe, win.Win } {
+pub fn stop_find(a: hound.App, id: u32) needs { std.Unsafe, win.Win } {
     let searching = view.peek(a, id, false) { s => s.page.term.is_some() }
     if !searching { return }
     view.edit(a, id) { mut s => s.page.term = .None }
@@ -494,17 +494,17 @@ pub fn stop_find(a: glub.App, id: u32) needs { std.Unsafe, win.Win } {
 /// What the interface may ask for.
 pub fn zoom_of(factor: f64) -> f64 { if factor < 0.25 { 0.25 } else if factor > 5.0 { 5.0 } else { factor } }
 
-pub fn capture(a: glub.App, v: view.View, of: ask.Picture) needs { std.Unsafe, win.Win } {
+pub fn capture(a: hound.App, v: view.View, of: ask.Picture) needs { std.Unsafe, win.Win } {
     let stream = win.Win.mem_stream(0, 0)
     let done = com.handler(a, slot.ID_CAPTURE_PREVIEW_COMPLETED_HANDLER, .Ended(.Captured { of: of.clone(), stream }))
     // 1: JPEG.
     let _ = com.call3(v.wv, slot.WV_CAPTURE_PREVIEW, 1, stream, done)
     com.release(done)
 }
-pub fn on_captured(a: glub.App, of: ask.Picture, stream: u64, hr: i32) needs { std.Unsafe, win.Win } {
+pub fn on_captured(a: hound.App, of: ask.Picture, stream: u64, hr: i32) needs { std.Unsafe, win.Win } {
     let picture = if hr < 0 { Option<Vec<u8>>.None } else { read_all(stream) }
     com.release(stream)
-    if picture is .Some(p) && a.layer != 0 { glub.tell(a, .Picture { page: of.page.clone(), n: of.n, picture: page_picture.shrink(p, of.width, of.height) }) }
+    if picture is .Some(p) && a.layer != 0 { hound.tell(a, .Picture { page: of.page.clone(), n: of.n, picture: page_picture.shrink(p, of.width, of.height) }) }
 }
 pub fn read_all(stream: u64) -> Option<Vec<u8>> needs { std.Unsafe, win.Win } {
     let size = win.Win.alloc(8)

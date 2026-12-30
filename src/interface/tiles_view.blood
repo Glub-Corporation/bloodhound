@@ -39,15 +39,15 @@ fn tile(mut v: ui.View<face.Msg>, s: face.State, t: face.Tile) {
     let is_small = s.overview == .Tiles
     at_place(mut v, "tile-${t.page}", ui.Rect.new(t.x, t.y, t.w, t.h)) { mut v =>
         let all = ui.Rect.new(0.0, 0.0, t.w, t.h)
-        if is_start { let _ = v.paint_rect(ui.PaintRect { at: all, fill: kit.color(l.deep), radius: ROUND }) }
+        if is_start { let _ = v.paint_rect(ui.PaintRect { at: all, fill: kit.color(l.deep), radius: l.round(ROUND) }) }
         // In Window Overview `windows_panel` draws the edges.
         if !is_small {
             if t.is_active { light(mut v, all, l) }
             if !is_start { ring(mut v, all, kit.color(l.deep)) }
             // The corners end over the window itself, so its color is part of the line already.
             let line = if t.is_active { kit.color(l.accent) } else { kit.over(l.ground, l.accent, 0.1) }
-            kit.outline(mut v, all, 0.0, EDGE, ROUND, line)
-            if is_start && t.is_active { kit.outline(mut v, all, -EDGE, 1.0, ROUND, kit.over(l.deep, l.text, 0.32)) }
+            kit.outline(mut v, all, 0.0, EDGE, l.round(ROUND), line)
+            if is_start && t.is_active { kit.outline(mut v, all, -EDGE, 1.0, l.round(ROUND), kit.over(l.deep, l.text, 0.32)) }
             v.describe_label(if t.is_active { "Active tile pane" } else { "Tile pane" })
         }
         if is_start {
@@ -73,10 +73,10 @@ fn at_place(mut v: ui.View<face.Msg>, id: str, at: ui.Rect, body: |mut ui.View<f
 }
 /// What shines around the tile in use.
 fn light(mut v: ui.View<face.Msg>, at: ui.Rect, l: theme.Look) {
-    kit.glow(mut v, at, ROUND, l.accent, [[34.0, 0.28]], 5.0)
+    kit.glow(mut v, at, l.round(ROUND), l.accent, [[34.0, 0.28]], 5.0)
     // Around a tile are only the edges of the others.
-    kit.outline(mut v, at, 5.0, 3.0, ROUND, kit.over(l.deep, l.accent, 0.46))
-    kit.outline(mut v, at, 2.0, 2.0, ROUND, kit.color(l.deep))
+    kit.outline(mut v, at, 5.0, 3.0, l.round(ROUND), kit.over(l.deep, l.accent, 0.46))
+    kit.outline(mut v, at, 2.0, 2.0, l.round(ROUND), kit.color(l.deep))
 }
 /// Around the page. Its inner corners are square, as those of the page are, and the outer ones end below the border.
 fn ring(mut v: ui.View<face.Msg>, all: ui.Rect, ink: ui.Color) {

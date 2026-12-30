@@ -45,7 +45,7 @@ fn rail(mut v: ui.View<face.Msg>, s: face.State, p: Plan) {
         high = std.num.clamp(high, 144.0, p.rail_high)
     }
     let box = v.style(ui.Style { bg: .Some(kit.color(ground)), border: .Some(kit.border(l)), border_w: 1.0,
-        radius: kit.RADIUS_LG })
+        radius: l.round(kit.RADIUS_LG) })
     v.col("stash", ui.Box { w: .Fixed { pt: p.rail }, h: .Fixed { pt: high }, style: box,
         pad: ui.Insets.all(1.0) }) { mut v =>
         let count = s.trail.stashed.len() + s.trail.count_bookmarks()
@@ -53,15 +53,15 @@ fn rail(mut v: ui.View<face.Msg>, s: face.State, p: Plan) {
             justify: if is_folded { .Center } else { .SpaceBetween },
             pad: ui.Insets.xy(if is_folded { 7.2 } else { 16.0 }, 0.0) }) { mut v =>
             if !is_folded {
-                kit.caps(mut v, "name", "Stash", kit.color(l.text), 11.52, 1.5, kit.FACE_BLACK)
-                kit.caps(mut v, "count", "$count", kit.color(l.muted), 11.52, 1.5, kit.FACE_CODE)
+                kit.caps(mut v, l, "name", "Stash", kit.color(l.text), 11.52, 1.5, kit.FACE_BLACK)
+                kit.caps(mut v, l, "count", "$count", kit.color(l.muted), 11.52, 1.5, kit.FACE_CODE)
             }
             fold(mut v, is_folded, l)
         }
         kit.line(mut v, "under", l)
         if is_folded { return }
         if lines.is_empty() {
-            let quiet = v.style(kit.words(l.muted, 10.88, 15.8))
+            let quiet = v.style(kit.words(l, l.muted, 10.88, 15.8))
             v.col("empty", ui.Box { h: .Fill, gap: 12.0, align: .Center, justify: .Center }) { mut v =>
                 kit.symbol(mut v, "icon", "icon:archive", 22.4, l.muted)
                 v.decorative()
@@ -76,7 +76,7 @@ fn fold(mut v: ui.View<face.Msg>, is_folded: bool, l: theme.Look) {
     let near = Option<ui.Color>.Some(kit.color(l.accent))
     let box = v.style(ui.Style { border: if is_near { near } else { .Some(kit.border(l)) }, hover_border: near,
         pressed_border: near, border_w: 1.0
-        bg: .Some(ui.Color.clear()), radius: kit.RADIUS_SM })
+        bg: .Some(ui.Color.clear()), radius: l.round(kit.RADIUS_SM) })
     v.row("fold", ui.Box { w: .Fixed { pt: 28.8 }, h: .Fixed { pt: 28.8 }, align: .Center, justify: .Center,
         style: box }) { mut v =>
         kit.symbol(mut v, "icon", if is_folded { "icon:panel-left-open" } else { "icon:panel-left-close" }, 15.2,
@@ -102,7 +102,7 @@ fn list(mut v: ui.View<face.Msg>, s: face.State, lines: Vec<Line>, wide: f32, hi
                 skipped = 0.0
                 match lines[i] {
                     .More(text) => {
-                        let quiet = v.style(kit.words(s.look.muted, kit.SMALL, MORE_HIGH))
+                        let quiet = v.style(kit.words(s.look, s.look.muted, kit.SMALL, MORE_HIGH))
                         v.row_ix(i, ui.Box { pad: ui.Insets { left: 14.4, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
                             v.text("more", text, quiet)
                         }
@@ -124,10 +124,10 @@ fn stash_row(mut v: ui.View<face.Msg>, s: face.State, r: trail.StashRow, is_pick
             let name = "$title, group of ${kit.count_of(count, "bookmark")}"
             let g = open_frame(mut v, id, name, .Group(id.clone()), is_picked, room, GROUP_HIGH, ground, l,
                 if is_open { ui.EXPANDED } else { 0 })
-            let bold = v.style(kit.words(l.text, kit.NORMAL, 18.85, ui.FACE_BOLD))
-            let mono = v.style(kit.words(l.muted, kit.SMALL, 17.4, kit.FACE_CODE))
-            let far = v.measure_text("$count", ui.Font.sized(kit.SMALL, kit.FACE_CODE))
-            let shown = kit.cut(mut v, title, ui.Font.sized(kit.NORMAL, ui.FACE_BOLD), room - 24.4 - 16.8 - 19.2 - far)
+            let bold = v.style(kit.words(l, l.text, kit.NORMAL, 18.85, ui.FACE_BOLD))
+            let mono = v.style(kit.words(l, l.muted, kit.SMALL, 17.4, kit.FACE_CODE))
+            let far = v.measure_text("$count", kit.font(l, kit.SMALL, kit.FACE_CODE))
+            let shown = kit.cut(mut v, title, kit.font(l, kit.NORMAL, ui.FACE_BOLD), room - 24.4 - 16.8 - 19.2 - far)
             v.row("in", ui.Box { h: .Fill, gap: 9.6, align: .Center, pad: ui.Insets.xy(12.2, 0.0) }) { mut v =>
                 kit.symbol(mut v, "icon", if is_open { "icon:folder-open" } else { "icon:folder" }, 16.8, l.muted)
                 v.decorative()
@@ -161,7 +161,7 @@ fn stashed_page(mut v: ui.View<face.Msg>, s: face.State, card: trail.StashCard, 
         ground, l)
     v.row("in", ui.Box { h: .Fill, gap: 12.0, align: .Center, pad: ui.Insets.xy(12.2, 0.0) }) { mut v =>
         let site = v.style(ui.Style { bg: .Some(kit.color(l.panel)), border: .Some(kit.over(l.panel, l.second, 0.14)),
-            border_w: 1.0, radius: 10.4 })
+            border_w: 1.0, radius: l.round(10.4) })
         v.row("site", ui.Box { w: .Fixed { pt: 36.0 }, h: .Fixed { pt: 36.0 }, align: .Center, justify: .Center,
             style: site }) { mut v =>
             let picture = s.picture(card.favicon)
@@ -178,14 +178,14 @@ fn open_frame(mut v: ui.View<face.Msg>, id: str, name: str, move msg: Msg, is_pi
     ground: u32,
     l: theme.Look, more: u8 = 0) -> ui.Group {
     let edge = if is_picked { kit.color(l.accent) } else { kit.border(l) }
-    let box = v.style(ui.Style { border: .Some(edge), border_w: 1.0, radius: kit.RADIUS_MD
+    let box = v.style(ui.Style { border: .Some(edge), border_w: 1.0, radius: l.round(kit.RADIUS_MD)
         bg: .Some(if is_picked { kit.over(ground, l.accent, 0.12) } else { kit.over(ground, l.panel, 0.52) }) })
     let g = v.open_stack(id, ui.Box { w: .Fixed { pt: wide }, h: .Fixed { pt: high }, style: box })
     kit.ring(mut v, l, kit.RADIUS_MD)
     if is_picked {
         let at = ui.Rect.new(1.0, 1.0, wide - 2.0, high - 2.0)
         kit.chosen(mut v, at, kit.RADIUS_MD, l, ground)
-        kit.outline(mut v, at, 3.0, 3.0, kit.RADIUS_MD, kit.color(l.accent))
+        kit.outline(mut v, at, 3.0, 3.0, l.round(kit.RADIUS_MD), kit.color(l.accent))
     }
     v.on_click(.Board(move msg))
     v.describe_label(name)
@@ -193,12 +193,12 @@ fn open_frame(mut v: ui.View<face.Msg>, id: str, name: str, move msg: Msg, is_pi
     g
 }
 fn stash_words(mut v: ui.View<face.Msg>, title: str, about: str, at: str, room: f32, ground: u32, l: theme.Look) {
-    let bold = kit.words(l.text, 12.48, 18.1, ui.FACE_BOLD)
-    let quiet = kit.words(l.muted, 10.88, 15.8)
+    let bold = kit.words(l, l.text, 12.48, 18.1, ui.FACE_BOLD)
+    let quiet = kit.words(l, l.muted, 10.88, 15.8)
     let first = kit.cut(mut v, title, bold.font, room)
     let second = kit.cut(mut v, about, quiet.font, room)
     let (s1, s2) = (v.style(bold), v.style(quiet))
-    let s3 = v.style(kit.words(theme.mix(theme.mix(ground, l.panel, 0.52), l.muted, 0.78), 10.88, 15.8))
+    let s3 = v.style(kit.words(l, theme.mix(theme.mix(ground, l.panel, 0.52), l.muted, 0.78), 10.88, 15.8))
     v.col("words", ui.Box { w: .Hug, gap: 2.88 }) { mut v =>
         v.text("title", first, s1)
         v.text("about", second, s2)

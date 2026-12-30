@@ -19,7 +19,7 @@ struct Seen { page: str, children: Vec<str> }
 pub fn new_state() -> State { State {} }
 
 /// Call it after every change and before a new page can make a sound. `space` is `NORMAL`, or another text for each time
-/// in private mode. A followed link is a page of its own in Glub, but to the reader it is still the tile they muted.
+/// in private mode. A followed link is a page of its own in Bloodhound, but to the reader it is still the tile they muted.
 pub fn follow(mut m: State, s: trail.State, space: str) {
     if space != m.space {
         m.space = space.clone()

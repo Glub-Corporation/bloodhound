@@ -1,8 +1,8 @@
 /// `tour`: a new user's first minutes, with real keys and the practice pages.
-namespace glub.selftest
+namespace hound.selftest
 
-const PRACTICE: str = "practice.glub.invalid"
-const WELCOME_CARD: str = "Welcome to Glub"
+const PRACTICE: str = "practice.hound.invalid"
+const WELCOME_CARD: str = "Welcome to Bloodhound"
 /// The welcome or the card at the end is there, and one of its buttons has the keyboard.
 fn Test.is_on_card(t: Test, p: face.Panel) -> bool { t.panel() == p && t.on() != "" }
 fn Test.until_card(t: Test, p: face.Panel) -> bool needs { std.Unsafe, win.Win, Os } { t.wait(8000) { => t.is_on_card(p) } }
@@ -188,10 +188,10 @@ fn Test.zoom_out_and_finish(mut t: Test) needs { std.Unsafe, win.Win, Os } {
     t.idle(1200)
     let w = t.saved("workspace-v1.json")
     let seen_pages = t.saved("activity-v1.json")
-    t.check("nothing from the practice pages is saved", !w.contains("practice.glub") && !seen_pages.contains("practice.glub"), "${w.len()} ${seen_pages.len()}")
+    t.check("nothing from the practice pages is saved", !w.contains("practice.hound") && !seen_pages.contains("practice.hound"), "${w.len()} ${seen_pages.len()}")
     t.key(0x0D)
     let ready = t.until_start_field()
-    t.check("Start browsing leaves the caret in the start field, with no practice pages", ready && t.is_away("practice.glub"), t.scene_line())
+    t.check("Start browsing leaves the caret in the start field, with no practice pages", ready && t.is_away("practice.hound"), t.scene_line())
     t.idle(300) // Windows shows a frame a moment after it was drawn
     t.shot("tour-7-start")
 }
@@ -235,7 +235,7 @@ fn Test.take_it_again(mut t: Test) needs { std.Unsafe, win.Win, Os } {
     t.resize(1280, 820)
 
     // Closing a practice page leaves a way back.
-    glub.focus(t.a, if t.page("practice.glub") is .Some(v) { v.id } else { glub.SHELL })
+    hound.focus(t.a, if t.page("practice.hound") is .Some(v) { v.id } else { hound.SHELL })
     t.idle(300)
     t.hold([VK_ALT], 0x57)
     t.idle(900)
@@ -253,10 +253,10 @@ fn Test.end_it_early(mut t: Test) needs { std.Unsafe, win.Win, Os } {
     let _ = t.expect_page("/keys?mine")
     t.idle(1200)
     t.shot("tour-10-home")
-    t.check("End tour brings the user's page back, and the site found on the way", !t.is_away("/keys?found") && t.is_away("practice.glub") && t.step() == "none", t.step())
+    t.check("End tour brings the user's page back, and the site found on the way", !t.is_away("/keys?found") && t.is_away("practice.hound") && t.step() == "none", t.step())
     t.idle(1200)
     let w = t.saved("workspace-v1.json")
-    t.check("both are saved", w.contains("/keys?mine") && w.contains("/keys?found") && !w.contains("practice.glub"), "${w.len()}")
+    t.check("both are saved", w.contains("/keys?mine") && w.contains("/keys?found") && !w.contains("practice.hound"), "${w.len()}")
 
     // --- skipping every task ---
     t.tour_from_help()
@@ -279,5 +279,5 @@ fn Test.end_it_early(mut t: Test) needs { std.Unsafe, win.Win, Os } {
     let _ = t.close()
     let _ = t.restart()
     let _ = t.expect_page("/keys?mine")
-    t.check("closing during the tour loses nothing, and nobody is welcomed twice", !t.is_away("/keys?found") && t.is_away("practice.glub") && t.panel() != .Welcome, t.scene_line())
+    t.check("closing during the tour loses nothing, and nobody is welcomed twice", !t.is_away("/keys?found") && t.is_away("practice.hound") && t.panel() != .Welcome, t.scene_line())
 }

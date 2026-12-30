@@ -1,4 +1,4 @@
-/// JSON of the files that Glub keeps, of the engine and of GitHub. Reading it never fails: what is missing or of
+/// JSON of the files that Bloodhound keeps, of the engine and of GitHub. Reading it never fails: what is missing or of
 /// another kind reads as empty, 0, false or null.
 namespace js
 
@@ -33,7 +33,7 @@ pub fn get(v: std.json.Value, key: str) -> std.json.Value {
     if v.get_view(key) is .Some(x) { x.to_owned() } else { .Null }
 }
 
-/// An object being written: `js.object().str("name", "Glub").num("view", 3).end()`.
+/// An object being written: `js.object().str("name", "Bloodhound").num("view", 3).end()`.
 pub struct Object { priv text: str }
 pub fn object() -> Object { Object { text: "" } }
 pub fn Object.raw(move o: Object, key: str, value: str) -> Object {

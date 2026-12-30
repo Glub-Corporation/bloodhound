@@ -9,7 +9,7 @@ pub struct State { data: u64, over: Option<u32> }
 pub fn new_state() -> State { State { data: 0, over: .None } }
 
 /// Windows keeps the object that this makes until `revoke`.
-pub fn register(a: glub.App) needs { std.Unsafe, win.Win } {
+pub fn register(a: hound.App) needs { std.Unsafe, win.Win } {
     let table = win.Win.alloc(56)
     for i in 0..3u64 { win.store(table, i, win.load(a.table, i)) }
     win.store(table, 3, std.ffi.CFn.raw(win.Win.on_drag_enter()))
@@ -24,25 +24,25 @@ pub fn register(a: glub.App) needs { std.Unsafe, win.Win } {
 /// Has to happen while the window still exists. A second call does nothing.
 pub fn revoke(hwnd: u64) needs { win.Win } { let _ = win.Win.revoke_drop(hwnd) }
 
-fn in_window(a: glub.App, at: u64) -> win.Point needs { win.Win } {
+fn in_window(a: hound.App, at: u64) -> win.Point needs { win.Win } {
     let p = win.Point { x: at.to_i32(), y: (at >> 32).to_i32() }
     let _ = win.Win.to_client(a.hwnd, mut p)
     p
 }
-fn under(a: glub.App, p: win.Point) -> u32 {
-    let overview = glub.peek(a) { c => c.layout.is_overview }
-    if overview { glub.SHELL } else { glub.view_at(a, p) }
+fn under(a: hound.App, p: win.Point) -> u32 {
+    let overview = hound.peek(a) { c => c.layout.is_overview }
+    if overview { hound.SHELL } else { hound.view_at(a, p) }
 }
-fn over(a: glub.App) -> Option<u32> { glub.peek(a) { c => c.drag.over } }
-fn data_of(a: glub.App) -> u64 { glub.peek(a) { c => c.drag.data } }
-fn hold(a: glub.App, data: u64) needs { std.Unsafe, win.Win } {
+fn over(a: hound.App) -> Option<u32> { hound.peek(a) { c => c.drag.over } }
+fn data_of(a: hound.App) -> u64 { hound.peek(a) { c => c.drag.data } }
+fn hold(a: hound.App, data: u64) needs { std.Unsafe, win.Win } {
     com.add_ref(data)
-    let was = glub.edit(a) { mut c => std.mem.replace(mut c.drag.data, data) }
+    let was = hound.edit(a) { mut c => std.mem.replace(mut c.drag.data, data) }
     com.release(was)
 }
 
-fn leave(a: glub.App) needs { std.Unsafe, win.Win } {
-    let was = glub.edit(a) { mut c => std.mem.replace(mut c.drag.over, .None) }
+fn leave(a: hound.App) needs { std.Unsafe, win.Win } {
+    let was = hound.edit(a) { mut c => std.mem.replace(mut c.drag.over, .None) }
     let .Some(id) = was else { return }
     let .Some(v) = view.find(a, id) else { return }
     let comp3 = com.query(v.comp, slot.COMP3_ID)
@@ -51,7 +51,7 @@ fn leave(a: glub.App) needs { std.Unsafe, win.Win } {
 }
 
 /// Tell the view under the pointer, after telling the one it came from. Returns what a drop would do there.
-fn moved(a: glub.App, keys: u32, at: u64, allowed: u32) -> u32 needs { std.Unsafe, win.Win } {
+fn moved(a: hound.App, keys: u32, at: u64, allowed: u32) -> u32 needs { std.Unsafe, win.Win } {
     let p = in_window(a, at)
     let id = under(a, p)
     let entered = over(a) != .Some(id)
@@ -59,14 +59,14 @@ fn moved(a: glub.App, keys: u32, at: u64, allowed: u32) -> u32 needs { std.Unsaf
     // The reader only shows. Left alone, the engine would open a dropped link from there.
     if reader.is_reader(id) { return 0 }
     let data = data_of(a)
-    if id == glub.SHELL {
-        glub.edit(a) { mut c => c.drag.over = .Some(id) }
+    if id == hound.SHELL {
+        hound.edit(a) { mut c => c.drag.over = .Some(id) }
         // Text goes into a field. 1 is to copy it.
         return if drive.takes_text(a, p) && has_text(data) { 1 & allowed } else { 0 }
     }
     let .Some(v) = view.find(a, id) else { return 0 }
     if data == 0 { return 0 }
-    glub.edit(a) { mut c => c.drag.over = .Some(id) }
+    hound.edit(a) { mut c => c.drag.over = .Some(id) }
     let spot = win.packed(view.point(a, id, p))
     let comp3 = com.query(v.comp, slot.COMP3_ID)
     let effect = win.Win.alloc(8)
@@ -77,14 +77,14 @@ fn moved(a: glub.App, keys: u32, at: u64, allowed: u32) -> u32 needs { std.Unsaf
     com.release(comp3)
     if hr >= 0 { said & allowed } else { 0 }
 }
-fn drop_here(a: glub.App, data: u64, keys: u32, at: u64, allowed: u32) -> u32 needs { std.Unsafe, win.Win } {
+fn drop_here(a: hound.App, data: u64, keys: u32, at: u64, allowed: u32) -> u32 needs { std.Unsafe, win.Win } {
     let p = in_window(a, at)
     // The window can have changed under a pointer that stood still. Then this place has to agree first.
     let agreed = over(a) == .Some(under(a, p)) || moved(a, keys, at, allowed) != 0
     let result: u32 = 0
     let to = over(a)
-    if to == .Some(glub.SHELL) {
-        glub.edit(a) { mut c => c.drag.over = .None }
+    if to == .Some(hound.SHELL) {
+        hound.edit(a) { mut c => c.drag.over = .None }
         if agreed && drive.takes_text(a, p) && has_text(data) {
             drive.drop_text(a, p, text_of(data))
             result = 1 & allowed
@@ -98,11 +98,11 @@ fn drop_here(a: glub.App, data: u64, keys: u32, at: u64, allowed: u32) -> u32 ne
             if hr >= 0 { result = win.load(effect, 0).to_u32() & allowed }
             win.Win.free(effect)
             com.release(comp3)
-            glub.edit(a) { mut c => c.drag.over = .None }
+            hound.edit(a) { mut c => c.drag.over = .None }
             if result != 0 {
                 // As after a click: this is now the tile you are in.
                 page.emit(a, id, .Pressed)
-                glub.focus(a, id)
+                hound.focus(a, id)
             }
         }
     }
@@ -139,11 +139,11 @@ fn text_of(data: u64) -> str needs { std.Unsafe, win.Win } {
     // A field has one line.
     std.text.join(text.replace("\r", "").split("\n"), " ")
 }
-fn app_of(this: u64) -> glub.App needs { std.Unsafe } { glub.at(win.load(this, 2)) }
+fn app_of(this: u64) -> hound.App needs { std.Unsafe } { hound.at(win.load(this, 2)) }
 fn allowed_by(effect: u64) -> u32 needs { std.Unsafe } { std.ffi.Ptr.from_raw<u32>(effect).read() }
 fn say(effect: u64, n: u32) needs { std.Unsafe } { std.ffi.MutPtr.from_raw<u32>(effect).write(n) }
 
-@c_fn("glub_drag_enter")
+@c_fn("hound_drag_enter")
 pub fn on_enter(this: u64, data: u64, keys: u32, at: u64, effect: u64) -> i32 {
     provide { std.Unsafe } {
         provide { win.Win } {
@@ -154,12 +154,12 @@ pub fn on_enter(this: u64, data: u64, keys: u32, at: u64, effect: u64) -> i32 {
     }
     0
 }
-@c_fn("glub_drag_over")
+@c_fn("hound_drag_over")
 pub fn on_over(this: u64, keys: u32, at: u64, effect: u64) -> i32 {
     provide { std.Unsafe } { provide { win.Win } { say(effect, moved(app_of(this), keys, at, allowed_by(effect))) } }
     0
 }
-@c_fn("glub_drag_leave")
+@c_fn("hound_drag_leave")
 pub fn on_leave(this: u64) -> i32 {
     provide { std.Unsafe } {
         provide { win.Win } {
@@ -170,7 +170,7 @@ pub fn on_leave(this: u64) -> i32 {
     }
     0
 }
-@c_fn("glub_drop")
+@c_fn("hound_drop")
 pub fn on_drop(this: u64, data: u64, keys: u32, at: u64, effect: u64) -> i32 {
     provide { std.Unsafe } {
         provide { win.Win } {

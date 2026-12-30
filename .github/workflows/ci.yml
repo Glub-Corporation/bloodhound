@@ -32,19 +32,17 @@ jobs:
           & "$env:RUNNER_TEMP\install.ps1" -Version $env:BLOOD -ExpectedSha256 $env:BLOOD_SHA256 -InstallRoot "$env:RUNNER_TEMP\blood" -NoPathUpdate
           "$env:RUNNER_TEMP\blood\bin" >> $env:GITHUB_PATH
 
-      - run: tools\glub.cmd check
+      - run: tools\hound.cmd check
 
-      - run: tools\glub.cmd package
+      - run: tools\hound.cmd package
 
-      # The published file itself, on a PC that has never had Glub. The preview does not install
-      # itself: see IS_RELEASED.
+      # The published file itself, on a PC that has never had Bloodhound.
       - name: Install and remove
         run: |
-          if (-not (Select-String -Quiet 'IS_RELEASED: bool = true' src\main.blood)) { exit 0 }
-          $setup = (Get-Item target\package\Glub-Browser-Setup-*.exe).FullName
-          $exe = "$env:LOCALAPPDATA\Programs\Glub Browser\glub-browser.exe"
-          $entry = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\GlubBrowser'
-          $menu = Join-Path ([Environment]::GetFolderPath('Programs')) 'Glub Browser.lnk'
+          $setup = (Get-Item target\package\Bloodhound-Setup-*.exe).FullName
+          $exe = "$env:LOCALAPPDATA\Programs\Bloodhound\bloodhound.exe"
+          $entry = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Bloodhound'
+          $menu = Join-Path ([Environment]::GetFolderPath('Programs')) 'Bloodhound.lnk'
           $p = Start-Process $setup '--silent' -Wait -PassThru
           if ($p.ExitCode -or -not ((Test-Path $exe) -and (Test-Path $entry) -and (Test-Path $menu))) { throw "Setup failed ($($p.ExitCode))" }
           Start-Process $exe '--uninstall', '--silent' -Wait
@@ -54,6 +52,6 @@ jobs:
       # The files docs/RELEASING.md publishes.
       - uses: actions/upload-artifact@v4
         with:
-          name: glub-browser-windows-x64
+          name: bloodhound-windows-x64
           path: target/package/
           if-no-files-found: error

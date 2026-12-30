@@ -1,0 +1,47 @@
+/// The dialog of Windows for a file or a folder that is there. None when nothing was picked. While it is open it handles the
+/// messages of the window it belongs to.
+namespace picker
+
+const PICKER: com.Id = com.Id { lo: 0x4DDE_E88A_DC1C_5A9C, hi: 0xF7AE_202A_F860_A1A5 }
+/// Only what is in a folder, so that it has a path.
+const REAL_FILES: u64 = 0x40
+const FOLDERS: u64 = 0x20
+const AS_PATH: u64 = 0x80058000
+
+/// `name` says which files it is about, and `pattern` what they are called.
+pub fn file(hwnd: u64, name: str, pattern: str) -> Option<str> needs { std.Unsafe, win.Win } {
+    let dialog = open() ?? return .None
+    defer com.release(dialog)
+    let words = [com.lend(name), com.lend(pattern)]
+    let kinds = win.Win.alloc(16)
+    for i in 0..2u64 { win.store(kinds, i, words[i]) }
+    let _ = com.call2(dialog, slot.PICKFILE_SET_FILE_TYPES, 1, kinds)
+    let picked = ask(dialog, hwnd, REAL_FILES)
+    for p in [kinds, words[0], words[1]] { win.Win.free(p) }
+    picked
+}
+pub fn folder(hwnd: u64) -> Option<str> needs { std.Unsafe, win.Win } {
+    let dialog = open() ?? return .None
+    defer com.release(dialog)
+    ask(dialog, hwnd, REAL_FILES | FOLDERS)
+}
+
+fn open() -> Option<u64> needs { win.Win } {
+    let dialog: u64 = 0
+    if win.Win.com_create(PICKER, 0, 1, slot.PICKFILE_ID, mut dialog) < 0 { .None } else { .Some(dialog) }
+}
+fn ask(dialog: u64, hwnd: u64, options: u64) -> Option<str> needs { std.Unsafe, win.Win } {
+    let _ = com.call1(dialog, slot.PICKFILE_SET_OPTIONS, (com.number(dialog, slot.PICKFILE_GET_OPTIONS) & 0xffff_ffff) | options)
+    // A failure too when it was closed without a choice.
+    if com.call1(dialog, slot.PICKFILE_SHOW, hwnd) < 0 { return .None }
+    let item = com.object(dialog, slot.PICKFILE_GET_RESULT)
+    defer com.release(item)
+    let to = win.Win.alloc(8)
+    win.store(to, 0, 0)
+    let got = com.call2(item, slot.ITEM_GET_DISPLAY_NAME, AS_PATH, to)
+    let p = win.load(to, 0)
+    win.Win.free(to)
+    let path = win.text_at(p)
+    if p != 0 { win.Win.free(p) }
+    if got < 0 || path == "" { .None } else { .Some(path) }
+}

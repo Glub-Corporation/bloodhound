@@ -25,7 +25,7 @@ fn bar() -> face.State {
     monitors_panel.heard(mut s, placed(.Start, .Some([1280, 820])))
     s
 }
-/// What was asked of the rest of Glub.
+/// What was asked of the rest of Bloodhound.
 fn asks(s: face.State) -> Vec<ask.Ask> {
     let out: Vec<ask.Ask> = []
     for d in s.todo { if d is .Ask(q) { out.push(q.clone()) } }
@@ -43,7 +43,7 @@ fn click(mut w: ui.Scene<face.Msg>, mut s: face.State, x: f32, y: f32) {
     w.input_with(mut s, .Up { x, y }, face.draw, face.on)
     screen_tests.frames(mut w, mut s)
 }
-fn panel() -> ui.Id { ui.Id.root().child("glub").child("monitors").child("middle").child("panel") }
+fn panel() -> ui.Id { ui.Id.root().child("hound").child("monitors").child("middle").child("panel") }
 fn map() -> ui.Id { panel().child("body").child("map") }
 fn monitor(i: u64) -> ui.Id { map().child("at$i").child("monitor") }
 fn is_near(a: f32, b: f32) -> bool { std.f32.abs(a - b) < 0.02 }
@@ -176,7 +176,7 @@ test "a click beside the bar keeps the window, and one on it does nothing" {
     let s = bar()
     let w = scene(s)
     screen_tests.frames(mut w, mut s)
-    let r = screen_tests.place(w, ui.Id.root().child("glub").child("placing").child("bottom").child("bar"))
+    let r = screen_tests.place(w, ui.Id.root().child("hound").child("placing").child("bottom").child("bar"))
     assert r.w > 0.0 && is_near(r.y + r.h, s.high - 16.0)
     click(mut w, mut s, r.x + 30.0, r.y + 10.0)
     assert asks(s).is_empty()

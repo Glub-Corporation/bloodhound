@@ -1,4 +1,4 @@
-/// The parts that every panel of Glub is made of. They know the theme and nothing else, so any message type works.
+/// The parts that every panel of Bloodhound is made of. They know the theme and nothing else, so any message type works.
 namespace kit
 
 // Every size here is in points: one point is one pixel at 100% scale.
@@ -21,14 +21,14 @@ pub fn border_strong(l: theme.Look) -> ui.Color { color(theme.mix(l.canvas, l.se
 pub fn border_on(bg: u32, l: theme.Look) -> ui.Color { over(bg, l.second, 0.14) }
 pub fn border_hover(l: theme.Look) -> ui.Color { color(theme.mix(l.canvas, l.second, 0.42)) }
 
-pub fn plain(rgb: u32, size: f32) -> ui.Style { ui.Style { font: ui.Font.sized(size, ui.FACE_REGULAR), color: .Some(color(rgb)) } }
-pub fn strong(rgb: u32, size: f32) -> ui.Style { ui.Style { font: ui.Font.sized(size, ui.FACE_SEMIBOLD), color: .Some(color(rgb)) } }
+pub fn plain(l: theme.Look, rgb: u32, size: f32) -> ui.Style { ui.Style { font: font(l, size, ui.FACE_REGULAR), color: .Some(color(rgb)) } }
+pub fn strong(l: theme.Look, rgb: u32, size: f32) -> ui.Style { ui.Style { font: font(l, size, ui.FACE_SEMIBOLD), color: .Some(color(rgb)) } }
 
 /// `share` of `tint` over `base`, as an opaque color.
 pub fn over(base: u32, tint: u32, share: f64) -> ui.Color { color(theme.mix(base, tint, share)) }
 /// Text whose lines are `line` apart, as they are in a style sheet: the room above and below the letters counts.
-pub fn words(rgb: u32, size: f32, line: f32, face: u8 = ui.FACE_REGULAR) -> ui.Style {
-    ui.Style { font: ui.Font { line_height: line, trim_line_height: false, ..ui.Font.sized(size, face) }, color: .Some(color(rgb)) }
+pub fn words(l: theme.Look, rgb: u32, size: f32, line: f32, face: u8 = ui.FACE_REGULAR) -> ui.Style {
+    ui.Style { font: ui.Font { line_height: line, trim_line_height: false, ..font(l, size, face) }, color: .Some(color(rgb)) }
 }
 /// Text over more than one line, in a part that is `room` wide.
 // Broken into lines here and not by Blood, so that a panel that counts its lines beforehand always counts right.
@@ -145,23 +145,43 @@ pub fn cut<Msg>(mut v: ui.View<Msg>, text: str, font: ui.Font, room: f32) -> str
 /// Bold letters of one width, for keys, and plain ones, for counts and codes. Blood has no bold ones of its own.
 pub const FACE_KEYS: u8 = 16
 pub const FACE_CODE: u8 = 17
-/// Call this once for every window. Without it keys are written in the normal letters.
-pub fn use_fonts(mut shell: ui.Window) needs { ui.WindowHost } {
+// OpenMono, which the pages of Blood are set in, and the heavy letters of its name.
+pub const INK: u8 = 19
+pub const INK_STRONG: u8 = 20
+pub const INK_BOLD: u8 = 21
+pub const INK_NAME: u8 = 22
+/// Their files in the exe. Windows reads letters only from a file, so `assets.unpack_fonts` writes them to a folder.
+pub const INK_FILES: [str; 4] = ["OpenMonoKinky-SemiCondensed.ttf", "OpenMonoKinky-SemiCondensedSemiBold.ttf", "OpenMonoKinky-SemiCondensedBold.ttf", "Anton-Regular.ttf"]
+/// Call this once for every window. Without it everything is written in the normal letters. `ink` is the folder with
+/// `INK_FILES`.
+pub fn use_fonts(mut shell: ui.Window, ink: str) needs { ui.WindowHost } {
+    for i in 0..INK_FILES.len() { let _ = shell.font(INK + i.to_u8(), "$ink\\${INK_FILES[i]}", ui.FACE_REGULAR) }
     let _ = shell.font(FACE_KEYS, "Consolas", ui.FACE_BOLD)
     let _ = shell.font(FACE_CODE, "Consolas", ui.FACE_REGULAR)
     let _ = shell.font(FACE_BLACK, "C:\\Windows\\Fonts\\seguibl.ttf", ui.FACE_REGULAR)
 }
-const KEY_FONT: ui.Font = ui.Font { size_pt: 11.0, face: 16 }
+/// The letters of this theme. `face` is one of Blood's, or one of those above.
+// The ones of ink are all equally wide and look large, so a little smaller they fill the same place.
+pub fn font(l: theme.Look, size: f32, face: u8) -> ui.Font { if l.is_ink { ui.Font.sized(size * 0.95, ink_of(face)) } else { ui.Font.sized(size, face) } }
+fn ink_of(face: u8) -> u8 {
+    match face {
+        ui.FACE_REGULAR | FACE_CODE => INK
+        ui.FACE_MEDIUM | ui.FACE_SEMIBOLD => INK_STRONG
+        ui.FACE_BOLD | FACE_KEYS | FACE_BLACK => INK_BOLD
+        _ => face
+    }
+}
+fn key_font(l: theme.Look) -> ui.Font { font(l, 11.0, FACE_KEYS) }
 const KEY_PAD: f32 = 7.2
 /// How wide a key is drawn, for keys that stand under each other.
-pub fn key_width<Msg>(mut v: ui.View<Msg>, text: str) -> f32 { std.num.max(v.measure_text(text,
-    KEY_FONT) + KEY_PAD * 2.0 + 2.0, 25.6) }
-/// Every key that Glub shows looks like this, in a dialog or anywhere else.
+pub fn key_width<Msg>(mut v: ui.View<Msg>, l: theme.Look, text: str) -> f32 { std.num.max(v.measure_text(text,
+    key_font(l)) + KEY_PAD * 2.0 + 2.0, 25.6) }
+/// Every key that Bloodhound shows looks like this, in a dialog or anywhere else.
 pub fn key<Msg>(mut v: ui.View<Msg>, id: str, text: str, l: theme.Look) {
-    let cap = v.style(ui.Style { bg: .Some(color(l.panel2)), border: .Some(border_strong(l)), border_w: 1.0, radius: RADIUS_XS })
+    let cap = v.style(ui.Style { bg: .Some(color(l.panel2)), border: .Some(border_strong(l)), border_w: 1.0, radius: l.round(RADIUS_XS) })
     let edge = v.style(ui.Style { bg: .Some(color(l.dusk, 0.55 * l.depth)) })
-    let ink = v.style(ui.Style { font: KEY_FONT, color: .Some(color(l.text)) })
-    let w = key_width(mut v, text)
+    let ink = v.style(ui.Style { font: key_font(l), color: .Some(color(l.text)) })
+    let w = key_width(mut v, l, text)
     v.stack(id, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: 23.2 }, style: cap }) { mut v =>
         // The darker lower edge.
         v.col("low", ui.Box { w: .Fill, h: .Fill, justify: .End, pad: ui.Insets.xy(4.0, 1.0) }) { mut v => v.rect("edge",
@@ -176,7 +196,7 @@ pub fn key<Msg>(mut v: ui.View<Msg>, id: str, text: str, l: theme.Look) {
 pub fn key_hints<Msg>(mut v: ui.View<Msg>, hints: [[str; 2]], l: theme.Look, room: f32 = 0.0) {
     let ground = theme.mix(panel_low(l), l.canvas, 0.9)
     let bar = v.style(ui.Style { bg: .Some(color(ground)) })
-    let lines = if room > 0.0 { key_lines(mut v, hints, room - 35.2) } else { [] }
+    let lines = if room > 0.0 { key_lines(mut v, l, hints, room - 35.2) } else { [] }
     v.stack("keys", ui.Box { style: bar }) { mut v =>
         if lines.len() < 2 { key_row(mut v, "in", hints, 51.0, l) } else {
             v.col("in", ui.Box { gap: 9.6, pad: ui.Insets { left: 0.0, top: 11.4, right: 0.0, bottom: 10.4 } }) { mut v =>
@@ -188,11 +208,11 @@ pub fn key_hints<Msg>(mut v: ui.View<Msg>, hints: [[str; 2]], l: theme.Look, roo
     }
     v.describe_label("Keys")
 }
-fn key_lines<Msg>(mut v: ui.View<Msg>, hints: [[str; 2]], room: f32) -> Vec<Vec<[str; 2]>> {
+fn key_lines<Msg>(mut v: ui.View<Msg>, l: theme.Look, hints: [[str; 2]], room: f32) -> Vec<Vec<[str; 2]>> {
     let out: Vec<Vec<[str; 2]>> = [[]]
     let at: f32 = 0.0
     for h in hints {
-        let wide = key_width(mut v, h[0]) + 6.4 + v.measure_text(h[1], ui.Font.sized(TINY, ui.FACE_REGULAR))
+        let wide = key_width(mut v, l, h[0]) + 6.4 + v.measure_text(h[1], font(l, TINY, ui.FACE_REGULAR))
         if at > 0.0 && at + wide > room {
             out.push([])
             at = 0.0
@@ -206,7 +226,7 @@ fn key_lines<Msg>(mut v: ui.View<Msg>, hints: [[str; 2]], room: f32) -> Vec<Vec<
 pub fn keys_high(lines: u64) -> f32 { if lines < 2 { 51.0 } else { 12.2 + lines.to_f32() * 32.8 } }
 /// The same keys without the bar, for a small panel over the pages.
 pub fn key_row<Msg>(mut v: ui.View<Msg>, id: str, hints: [[str; 2]], min_h: f32, l: theme.Look, w: ui.Sizing = .Fill) {
-    let words = v.style(plain(l.muted, TINY))
+    let words = v.style(plain(l, l.muted, TINY))
     v.row(id, ui.Box { w, min_h, gap: 17.6, align: .Center, justify: .Center, pad: ui.Insets.xy(17.6, 0.0) }) { mut v =>
         for i in 0..hints.len() {
             v.row_ix(i, ui.Box { w: .Hug, gap: 6.4, align: .Center }) { mut v =>
@@ -329,7 +349,7 @@ fn open_frame<Msg>(mut v: ui.View<Msg>, id: str, p: Panel, l: theme.Look) -> ui.
     let back = v.style(ui.Style {
         bg: .Some(color(l.canvas)), gradient: .Some(ui.Gradient { from: color(panel_top(l)), to: color(panel_low(l)),
             vertical: true })
-        border: .Some(border_strong(l)), border_w: 1.0, radius: p.radius, clip_children: true
+        border: .Some(border_strong(l)), border_w: 1.0, radius: l.round(p.radius), clip_children: true
         shadow_blur: 90.0, shadow_dy: 28.0, shadow_alpha: 0.62 * l.depth
         // So that a press between two controls does not reach the backdrop, which would close the dialog.
         overlay: true, blocks_input: true
@@ -356,7 +376,7 @@ fn open_top_bar<Msg>(mut v: ui.View<Msg>, w: ui.Sizing, l: theme.Look) -> ui.Gro
     let base = bar_ground(l)
     let bar = v.style(ui.Style { bg: .Some(color(base)) })
     let glow = v.style(ui.Style { bg: .Some(color(base)),
-        gradient: .Some(ui.Gradient { from: color(theme.mix(base, l.accent, 0.1)), to: color(base), vertical: false }) })
+        gradient: .Some(ui.Gradient { from: color(if l.is_ink { base } else { theme.mix(base, l.accent, 0.1) }), to: color(base), vertical: false }) })
     // The glow ends a little past the middle.
     let reach: ui.Sizing = if w is .Fixed { pt } { .Fixed { pt: (pt - 2.0) * 0.54 } } else { .Fill }
     let g = v.open_stack("header", ui.Box { style: bar })
@@ -372,21 +392,23 @@ pub fn title_row<Msg>(mut v: ui.View<Msg>, p: Panel, l: theme.Look) {
 fn name_of<Msg>(mut v: ui.View<Msg>, p: Panel, l: theme.Look) {
     mark(mut v, "mark", p.icon, p.alarming, theme.mix(bar_ground(l), l.accent, 0.1), l)
     v.col("words", ui.Box { }) { mut v =>
-        if !p.above.is_empty() { heading(mut v, "above", p.above, l.accent, 0.0, 0.9, 10.0) }
+        if !p.above.is_empty() { heading(mut v, l, "above", p.above, l.accent, 0.0, 0.9, 10.0) }
         // A line of 18.8 cuts off the lower ends of the letters, so it is only that low above another line.
         let low: f32 = if p.airy || p.about.is_empty() { 24.0 } else { 18.8 }
-        let name = words(l.text, if p.small { MEDIUM } else { LARGE }, if p.small { 20.0 } else { low },
+        let name = words(l, l.text, if p.small { MEDIUM } else { LARGE }, if p.small { 20.0 } else { low },
             if p.airy || p.small { ui.FACE_SEMIBOLD } else { ui.FACE_BOLD })
         // The name of a page or a Workspace in it can be long.
         let room = if p.w is .Fixed { pt } { pt - 42.0 - header_side(p) * 2.0 } else { 0.0 }
-        if room > 0.0 && v.measure_text(p.title, name.font) > room { block(mut v, "title", p.title, name, room) } else {
+        if l.is_ink && !p.small && (room == 0.0 || tag_width(mut v, p.title, name.font) <= room) {
+            tag(mut v, l, "title", p.title, name.font, if p.about.is_empty() { low } else { 20.0 })
+        } else if room > 0.0 && v.measure_text(p.title, name.font) > room { block(mut v, "title", p.title, name, room) } else {
             let one = v.style(name)
             v.text("title", p.title, one)
         }
         v.describe_heading()
         if !p.about.is_empty() {
             let quiet = v.style(ui.Style { pad: ui.Insets { left: 0.0, top: if p.airy { 0.0 } else { 1.9 },
-                right: 0.0, bottom: 0.0 }, ..words(l.muted, SMALL, if p.airy { 16.0 } else { 18.0 }) })
+                right: 0.0, bottom: 0.0 }, ..words(l, l.muted, SMALL, if p.airy { 16.0 } else { 18.0 }) })
             v.text("about", p.about, quiet)
         }
     }
@@ -396,7 +418,7 @@ fn mark<Msg>(mut v: ui.View<Msg>, id: str, icon: str, alarming: bool, ground: u3
     let tint = if alarming { l.danger } else { l.accent }
     let bg = theme.mix(ground, tint, if alarming { 0.1 } else { 0.08 })
     let box = v.style(ui.Style { bg: .Some(color(bg)), border: .Some(over(bg, tint, if alarming { 0.32 } else { 0.28 })),
-        border_w: 1.0, radius: 8.8 })
+        border_w: 1.0, radius: l.round(8.8) })
     v.row(id, ui.Box { w: .Fixed { pt: 28.0 }, h: .Fixed { pt: 28.0 }, align: .Center, justify: .Center, style: box }) { mut v =>
         symbol(mut v, "icon", icon, 15.2, if alarming { l.danger } else { l.text })
         v.decorative()
@@ -587,8 +609,8 @@ pub fn ring<Msg>(mut v: ui.View<Msg>, l: theme.Look, radius: f32, away: f32 = 2.
 fn ring_at<Msg>(mut v: ui.View<Msg>, l: theme.Look, radius: f32, away: f32, w: f32, h: f32) {
     let out = away + 2.0
     let at = ui.Rect.new(-out, -out, w + out * 2.0, h + out * 2.0)
-    let _ = v.paint_rect(ui.PaintRect { at, fill: ui.Color.clear(), radius: std.num.max(radius + out, 0.0), border_w: 2.0,
-        border_color: color(l.accent) })
+    let _ = v.paint_rect(ui.PaintRect { at, fill: ui.Color.clear(), radius: if l.is_ink { l.round(radius) } else { std.num.max(radius + out, 0.0) },
+        border_w: 2.0, border_color: color(l.accent) })
 }
 
 /// A part that scrolls when it does not fit, with a thin bar. The selected row in it stays in view.

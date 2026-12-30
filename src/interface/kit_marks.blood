@@ -95,13 +95,14 @@ fn fade(far: f32, spread: f32) -> f32 {
 /// A rounded line with nothing in it, `out` outside of `at`.
 pub fn outline<Msg>(mut v: ui.View<Msg>, at: ui.Rect, out: f32, wide: f32, radius: f32, ink: ui.Color) {
     let all = ui.Rect.new(at.x - out, at.y - out, at.w + out * 2.0, at.h + out * 2.0)
-    let _ = v.paint_rect(ui.PaintRect { at: all, fill: ui.Color.clear(), radius: std.num.max(radius + out, 0.0),
-        border_w: wide,
-        border_color: ink })
+    // Corners that are nearly square stay so, however far out the line is.
+    let round = if radius <= 3.0 { radius } else { std.num.max(radius + out, 0.0) }
+    let _ = v.paint_rect(ui.PaintRect { at: all, fill: ui.Color.clear(), radius: round, border_w: wide, border_color: ink })
 }
 
 /// The look of the selected card of an overview: a ring with a glow, around `at`. `base` is what it lies on.
 pub fn chosen<Msg>(mut v: ui.View<Msg>, at: ui.Rect, radius: f32, l: theme.Look, base: u32) {
+    let radius = l.round(radius)
     glow(mut v, at, radius, l.accent, [[30.0, 0.18]], 5.0, base)
     outline(mut v, at, 10.0, 4.0, radius, over(base, l.accent, 0.17))
     outline(mut v, at, 6.0, 1.0, radius, color(l.canvas))
@@ -109,17 +110,17 @@ pub fn chosen<Msg>(mut v: ui.View<Msg>, at: ui.Rect, radius: f32, l: theme.Look,
 }
 
 /// How wide `caps` are.
-pub fn caps_width<Msg>(mut v: ui.View<Msg>, text: str, size: f32, apart: f32, face: u8 = ui.FACE_BOLD) -> f32 {
+pub fn caps_width<Msg>(mut v: ui.View<Msg>, l: theme.Look, text: str, size: f32, apart: f32, face: u8 = ui.FACE_BOLD) -> f32 {
     let w: f32 = 0.0
-    for u in text.upper().chars() { w += v.measure_text(std.text.from_scalar(u), ui.Font.sized(size, face)) + apart }
+    for u in text.upper().chars() { w += v.measure_text(std.text.from_scalar(u), font(l, size, face)) + apart }
     w
 }
 /// Small capitals with `apart` between them. `text` is written as it is read out.
 // One mark for each letter, because Blood spaces letters only on Android.
-pub fn caps<Msg>(mut v: ui.View<Msg>, id: str, text: str, ink: ui.Color, size: f32, apart: f32, face: u8 = ui.FACE_BOLD,
+pub fn caps<Msg>(mut v: ui.View<Msg>, l: theme.Look, id: str, text: str, ink: ui.Color, size: f32, apart: f32, face: u8 = ui.FACE_BOLD,
     high: f32 = 16.0) {
-    let font = ui.Font.sized(size, face)
-    let w = caps_width(mut v, text, size, apart, face)
+    let font = font(l, size, face)
+    let w = caps_width(mut v, l, text, size, apart, face)
     v.row(id, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: high } }) { mut v =>
         let x: f32 = 0.0
         for u in text.upper().chars() {
@@ -130,6 +131,58 @@ pub fn caps<Msg>(mut v: ui.View<Msg>, id: str, text: str, ink: ui.Color, size: f
         }
     }
     v.describe_label(text)
+}
+
+/// What a `tag` has beside its words.
+const TAG_SIDE: f32 = 7.0
+fn tag_width<Msg>(mut v: ui.View<Msg>, text: str, font: ui.Font) -> f32 { v.measure_text(text, font) + TAG_SIDE * 2.0 }
+/// Dark words on a stroke of ink, as the headings on the site of Blood.
+pub fn tag<Msg>(mut v: ui.View<Msg>, l: theme.Look, id: str, text: str, font: ui.Font, high: f32) {
+    let w = tag_width(mut v, text, font)
+    let dark = v.style(ui.Style { font: ui.Font { line_height: high, ..font }, color: .Some(color(l.deep)) })
+    v.stack(id, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: high } }) { mut v =>
+        stroke(mut v, "ink", w, high, color(l.accent))
+        v.row("words", ui.Box { pad: ui.Insets.xy(TAG_SIDE, 0.0) }) { mut v => v.text("t", text, dark) }
+    }
+}
+/// A stroke of ink whose edges have small dents and bumps, as print on paper. The same size has the same edges, so that
+/// they stay still.
+pub fn stroke<Msg>(mut v: ui.View<Msg>, id: str, w: f32, high: f32, ink: ui.Color) {
+    v.stack(id, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: high } }) { mut v =>
+        let middle = high / 2.0
+        let n = (w * 7.0 + high).to_u64()
+        // From the top edge to the middle, and from there to the lower edge.
+        for is_low in [false, true] {
+            let x: f32 = 1.0
+            while x < w - 1.0 {
+                n += 1
+                let wide = std.num.min(4.0 + torn(n) * 11.0, w - 1.0 - x)
+                // A thin line has no room for a dent.
+                let short = std.num.min(dent(n), if high < 8.0 { 1.0 } else { 2.0 })
+                let at = if is_low { ui.Rect.new(x, middle, wide, middle - short) } else { ui.Rect.new(x, short, wide, middle - short) }
+                let _ = v.paint_rect(ui.PaintRect { at, fill: ink })
+                x += wide
+            }
+        }
+        // The ends, a little shorter, so that the corners are not sharp.
+        for x in [0.0f32, w - 1.0] {
+            let y: f32 = 2.0
+            while y < high - 2.0 {
+                n += 1
+                let long = std.num.min(3.0 + torn(n) * 8.0, high - 2.0 - y)
+                if dent(n) < 2.0 { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, y, 1.0, long), fill: ink }) }
+                y += long
+            }
+        }
+    }
+    v.decorative()
+}
+/// Something between 0 and 1 that looks like chance.
+fn torn(n: u64) -> f32 { ((n % 1000 * 7919 + n % 1000 * (n % 1000) * 104729) % 97).to_f32() / 96.0 }
+/// How far the ink ends before the edge: mostly by the same.
+fn dent(n: u64) -> f32 {
+    let chance = torn(n * 3 + 1)
+    if chance < 0.2 { 0.0 } else if chance > 0.85 { 2.0 } else { 1.0 }
 }
 
 /// Puts one thing at a place of its own in a part that fills the window.

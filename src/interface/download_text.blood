@@ -24,7 +24,7 @@ pub struct File {
     is_private: bool = false
     /// Opening it runs something, so the user is asked first.
     is_program: bool = false
-    /// From an earlier run of Glub.
+    /// From an earlier run of Bloodhound.
     is_restored: bool = false
     /// Windows waits for the user to keep or delete it.
     can_decide: bool = false
@@ -73,7 +73,7 @@ pub fn after_removal(rows: Vec<File>, id: str) -> str {
 
 // About one download.
 
-/// Closing Glub, or leaving private mode, would stop it.
+/// Closing Bloodhound, or leaving private mode, would stop it.
 pub fn is_active(f: File) -> bool { f.status.is_active() }
 pub fn Status.is_active(s: Status) -> bool { s == .Running || s == .Checking || s == .Paused }
 pub fn active_count(files: Vec<File>) -> u64 {
@@ -189,7 +189,7 @@ pub fn footer(files: Vec<File>, mark: Option<File>, is_searching: bool) -> Vec<[
 pub fn stop_notice(active: u64, is_private: bool) -> str {
     if active == 0 { return "" }
     let what = if active == 1 { "the download that is not finished" } else { "the $active downloads that are not finished" }
-    "${if is_private { "Leaving private mode" } else { "Closing Glub" }} stops $what."
+    "${if is_private { "Leaving private mode" } else { "Closing Bloodhound" }} stops $what."
 }
 /// Shown when the host could not do it.
 pub fn failure(a: Action) -> str {

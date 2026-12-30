@@ -2,7 +2,7 @@ namespace win
 
 test "a word survives a command line" {
     // Backslashes count only in front of a quote, and at the end they are.
-    assert quoted("C:\\a b\\glub.exe") == "\"C:\\a b\\glub.exe\""
+    assert quoted("C:\\a b\\hound.exe") == "\"C:\\a b\\hound.exe\""
     assert quoted("C:\\a b\\") == "\"C:\\a b\\\\\""
     assert quoted("say \"hi\"") == "\"say \\\"hi\\\"\""
     assert quoted("C:\\Användare\\日本") == "\"C:\\Användare\\日本\""
