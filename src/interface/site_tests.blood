@@ -1,0 +1,68 @@
+namespace site
+
+fn meet() -> Vec<Remembered> {
+    let here = "https://meet.example.test"
+    [Remembered { origin: here.clone(), permission: .Camera, is_allowed: true }, Remembered { origin: here, permission: .Location, is_allowed: false }
+        Remembered { origin: "https://other.test", permission: .Microphone, is_allowed: true }]
+}
+fn chosen(c: Controls, p: Permission) -> Decision {
+    for s in c.settings { if s.permission == p { return s.decision } }
+    .Ask
+}
+
+test "a site has its own answers, and asks for the rest" {
+    let c = controls("https://Meet.example.test:443/room?x#y", false, meet()) ?? Controls { is_secure: false, host: "", origin: "", is_private: true, settings: [] }
+    assert(c.host == "meet.example.test" && c.origin == "https://meet.example.test")
+    assert(c.connection() == "Connection encrypted")
+    assert(c.settings.len() == 9)
+    assert(chosen(c, .Camera) == .Allow && chosen(c, .Location) == .Block && chosen(c, .Microphone) == .Ask)
+    assert(watching_text(c) == "Camera allowed for meet.example.test")
+    assert(watching(c) == [Permission.Camera].to_vec())
+}
+test "private mode has no answers to show" {
+    let c = controls("http://meet.example.test:8080/", true, meet()) ?? Controls { is_secure: true, host: "", origin: "", is_private: false, settings: [] }
+    assert(c.origin == "http://meet.example.test:8080" && c.host == "meet.example.test")
+    assert(c.connection() == "Connection not encrypted" && c.settings.is_empty() && watching(c).is_empty())
+    assert(c.about() == "Private mode asks every time and remembers no answer.")
+    assert(kicker(.Some(c)) == "Private site controls")
+}
+test "a page that is not a website has no controls" {
+    for url in ["file:///c:/x.html", "about:blank", "", "glub"] { assert(controls(url, false, meet()).is_none()) }
+}
+
+test "a question names who asks, and offers to remember only where that is possible" {
+    let list = [
+        Request { id: 1, origin: "http://meet.example.test:8080", inside: "", permission: .Microphone, is_private: false, can_remember: true }
+        Request { id: 2, origin: "https://ads.example.test", inside: "https://news.example.test", permission: .Files, is_private: true, can_remember: false }
+    ]
+    assert(name(list[0].origin) == "http://meet.example.test:8080" && name(list[1].origin) == "ads.example.test")
+    assert(list[0].lines(1) == ["wants to use your microphone.", "1 more after this."].to_vec())
+    assert(list[1].lines(0) == ["wants to open and change a file you chose.", "It is inside a page of news.example.test.", "Private mode remembers no answer."].to_vec())
+    assert(std.text.join([a.label() for a in list[0].answers()], ", ") == "Not now, Allow this time, Always allow, Never")
+    assert(list[1].answers() == [Answer.NotNow, .Once].to_vec())
+}
+
+fn news(is_on: bool, status: Status, blocked: u64) -> Option<Protection> { .Some(Protection { site: "news.test", blocked, is_on, status }) }
+fn said(p: Option<Protection>) -> str { if switch(p) is .Say(s) { s } else { "" } }
+test "nothing is changed where there is nothing to change" {
+    assert(said(.None) == "This page is not a website.")
+    assert(said(news(true, .Off, 0)) == "Ad blocking is off. Ctrl+, opens Settings, where you turn it on.")
+    for s in [Status.Failed, .Loading] { assert(said(news(true, s, 0)) == "Nothing is blocked right now. Ctrl+, opens Settings and says why.") }
+}
+test "the panel says what is blocked" {
+    let texts: Vec<str> = []
+    for p in [news(true, .Ready, 1), news(true, .Ready, 3), news(false, .Ready, 3), news(true, .Off, 0), news(true, .Loading, 0)] {
+        if p is .Some(p) { texts.push("${p.title()}: ${p.text()}") }
+    }
+    assert(texts == [
+        "Ads are blocked: 1 request blocked on this page"
+        "Ads are blocked: 3 requests blocked on this page"
+        "Ads are not blocked: Ads are allowed on this site."
+        "Ads are not blocked: Ad blocking is off in Settings."
+        "Ads are not blocked: The block lists are not here yet."
+    ].to_vec())
+    let c = controls("http://plain.test/", false, [])
+    assert(heading(.None, .None) == "Loading site…" && !is_safe(.None, .None))
+    assert(heading(.None, news(true, .Ready, 0)) == "news.test" && is_safe(.None, news(true, .Ready, 0)))
+    assert(heading(c, news(true, .Ready, 0)) == "plain.test" && !is_safe(c, news(true, .Ready, 0)))
+}

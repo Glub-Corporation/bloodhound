@@ -1,0 +1,693 @@
+/// The engine behind ad blocking: reads lists in the Adblock Plus syntax, and says whether they stop a request
+/// and which boxes on a page they hide. It touches neither files nor pages.
+///
+/// The two official lists hold some 145,000 rules, so nothing here goes through all of them. A rule is filed
+/// under one word that every address it can match has in it, and only rules filed under the words of an address
+/// are compared with it.
+///
+/// What it leaves out, always by leaving out the whole rule: regular expressions, scripts, changed styles, and
+/// options it does not know. A rule that is only half understood could stop too much.
+namespace filters
+
+// ---------- rules about requests ----------
+
+const SCRIPT: u32 = 1
+const IMAGE: u32 = 2
+const STYLE: u32 = 4
+const MEDIA: u32 = 8
+const FONT: u32 = 16
+const OTHER: u32 = 32
+const PING: u32 = 64
+const FRAME: u32 = 128
+/// Kinds a rule can name, and that Glub never asks about.
+const FETCH: u32 = 256
+const OBJECT: u32 = 512
+const SOCKET: u32 = 1024
+const POPUP: u32 = 2048
+const PAGE: u32 = 4096
+/// A rule that names no kind is not about pages themselves.
+const EVERY_KIND: u32 = 4095
+
+/// It is an exception to the others.
+const ALLOW: u32 = 1
+/// It has no exceptions.
+const IMPORTANT: u32 = 2
+/// Only for requests to another site than the page is of, or to the same one.
+const THIRD: u32 = 4
+const FIRST: u32 = 8
+/// `||`: from the start of a part of the host name.
+const AT_HOST: u32 = 16
+/// `|` in front, and `|` behind.
+const AT_START: u32 = 32
+const AT_END: u32 = 64
+/// The whole rule is a host name, so that it ends where a part of a host name ends.
+const NAME: u32 = 128
+/// `$generichide`: on these pages only the styles for this very site count.
+const HIDE: u32 = 256
+
+/// `from..to` is its pattern in `Engine.text`, and `owners` where its sites are in `Engine.owners`.
+@derive(Copy)
+struct Rule { from: u32, to: u32, kinds: u32, traits: u32, owners: u32 }
+@derive(Copy)
+struct Span { from: u32, to: u32 }
+
+pub struct Engine {
+    text: std.bytes.Bytes
+    rules: Vec<Rule>
+    /// For each rule with `domain=`: how many sites it is for, how many it is not for, and then those.
+    owners: Vec<u64>
+    by_host: Table
+    by_word: Table
+    /// Rules without a word to file them under.
+    rest: Vec<u32>
+
+    /// Selectors of boxes to hide.
+    styles: Vec<Span>
+    by_class: Table
+    by_id: Table
+    /// The value is twice the number of the style, plus one when it is an exception.
+    by_site: Table
+    everywhere: Vec<u32>
+}
+
+// ---------- a table from hashes to numbers ----------
+
+/// Numbers filed under a hash, where one hash can have many. It is filled once, and only then closed for use.
+struct Table { heads: Vec<u32>, nodes: Vec<Node> }
+@derive(Copy)
+struct Node { key: u64, value: u32, next: u32 }
+
+fn new_table() -> Table { Table { heads: [0], nodes: [] } }
+fn Table.add(mut t: Table, key: u64, value: u32) { t.nodes.push(Node { key, value, next: 0 }) }
+fn Table.close(mut t: Table) {
+    let size: u64 = 1
+    while size < t.nodes.len() { size *= 2 }
+    t.heads = Vec.filled(size, 0)
+    for i in 0..t.nodes.len() {
+        let at = slot_of(t.nodes[i].key, size)
+        t.nodes[i].next = t.heads[at]
+        t.heads[at] = i.to_u32() + 1
+    }
+}
+/// The low bits of the hash alone depend on too little of the text.
+fn slot_of(key: u64, size: u64) -> u64 { (key ^ (key >> 32)) & (size - 1) }
+fn Table.each(t: Table, key: u64, visit: u32 -> () from { visit }) {
+    let at = t.heads[slot_of(key, t.heads.len())]
+    while at != 0 {
+        let n = t.nodes[at.to_u64() - 1]
+        if n.key == key { visit(n.value) }
+        at = n.next
+    }
+}
+
+const EMPTY: u64 = 0xCBF2_9CE4_8422_2325
+fn mix(h: u64, b: u8) -> u64 { (h ^ b.to_u64()).wrapping_mul(0x100_0000_01B3) }
+fn hash(b: [u8]) -> u64 {
+    let h = EMPTY
+    for i in 0..b.len() { h = mix(h, b[i]) }
+    h
+}
+
+// ---------- letters ----------
+
+fn lower(b: u8) -> u8 { if b >= 65 && b <= 90 { b + 32 } else { b } }
+fn is_digit(b: u8) -> bool { b >= 48 && b <= 57 }
+/// What the words of an address are made of. Addresses are in lower case here.
+fn is_word(b: u8) -> bool { (b >= 97 && b <= 122) || is_digit(b) || b == 37 }
+/// What `^` stands for. It stands for the end of the address too.
+fn is_separator(b: u8) -> bool { !(is_word(b) || b == 95 || b == 45 || b == 46) }
+fn is_host_letter(b: u8) -> bool { (b >= 97 && b <= 122) || is_digit(b) || b == 45 || b == 46 || b == 95 }
+
+// ---------- reading lists ----------
+
+/// Reads the lists. Lines it cannot use are skipped.
+pub fn read(lists: Vec<str>) -> Engine {
+    let e = Engine { text: std.bytes.Bytes.new(), rules: [], owners: [0], by_host: new_table(), by_word: new_table(), rest: [], styles: [], by_class: new_table(), by_id: new_table(), by_site: new_table(), everywhere: [] }
+    let cancelled: Vec<u64> = []
+    for list in lists {
+        let bytes = std.bytes.of_str(list)
+        let from: u64 = 0
+        while from < bytes.len() {
+            let to = from
+            while to < bytes.len() && bytes[to] != 10 { to += 1 }
+            read_line(mut e, std.text.trim(list[from..to]), mut cancelled)
+            from = to + 1
+        }
+    }
+    if !cancelled.is_empty() {
+        for i in 0..e.rules.len() { if cancelled.contains(fingerprint(e, e.rules[i])) { e.rules[i].kinds = 0 } }
+    }
+    file(mut e)
+    e
+}
+
+fn read_line(mut e: Engine, line: str, mut cancelled: Vec<u64>) {
+    if line.is_empty() { return }
+    let first = line.byte(0)
+    if first == 33 || first == 91 { return }
+    if first != 124 && !line.starts_with("@@") {
+        let b = std.bytes.of_str(line)
+        for i in 0..b.len() {
+            if b[i] == 35 {
+                let n = style_mark(line[i..line.len()])
+                if n == OTHER_MARK { return }
+                if n != 0 {
+                    read_style(mut e, line[0..i], b[i + 1] == 64, std.text.trim(line[i + n..line.len()]))
+                    return
+                }
+            }
+        }
+        // A comment, as in a list of hosts.
+        if first == 35 { return }
+    }
+    read_rule(mut e, line, mut cancelled)
+}
+/// Marks in front of scripts and changed styles.
+const OTHER_MARK: u64 = 9
+/// How long the mark between sites and a selector is. 0 when this is not one.
+fn style_mark(s: str) -> u64 {
+    if s.starts_with("##") { return 2 }
+    if s.starts_with("#@#") || s.starts_with("#?#") { return 3 }
+    if s.starts_with("#@?#") { return 4 }
+    for other in ["#$", "#%#", "#@$", "#@%#", "#^#", "#@^#"] { if s.starts_with(other) { return OTHER_MARK } }
+    0
+}
+
+/// What the part behind `$` says. None when Glub cannot do all of it.
+struct Options { kinds: u32, traits: u32, owners: Vec<u64>, others: Vec<u64>, cancels: bool }
+fn read_options(text: str, allows: bool) -> Option<Options> {
+    let o = Options { kinds: 0, traits: 0, owners: [], others: [], cancels: false }
+    let without: u32 = 0
+    for whole in text.split(",") {
+        let is_not = whole.starts_with("~")
+        let word = if is_not { whole[1..whole.len()] } else { whole }
+        let kind = kind_named(word)
+        if kind != 0 {
+            if !is_not { o.kinds |= kind } else if kind == PAGE { return .None } else { without |= kind }
+            continue
+        }
+        if word == "third-party" || word == "3p" {
+            o.traits |= if is_not { FIRST } else { THIRD }
+            continue
+        }
+        if word == "first-party" || word == "1p" {
+            o.traits |= if is_not { THIRD } else { FIRST }
+            continue
+        }
+        if is_not { return .None }
+        let equals = word.find("=") ?? word.len()
+        let value = if equals < word.len() { word[equals + 1..word.len()].clone() } else { "" }
+        match word[0..equals] {
+            "all" => { o.kinds |= EVERY_KIND | PAGE }
+            "important" => { o.traits |= IMPORTANT }
+            "badfilter" => { o.cancels = true }
+            "generichide" | "ghide" if allows => { o.traits |= HIDE }
+            "domain" | "from" => {
+                for site in value.split("|") {
+                    if site.starts_with("~") { o.others.push(hash(std.bytes.of_str(site[1..site.len()]))) }
+                    else if !site.is_empty() { o.owners.push(hash(std.bytes.of_str(site))) }
+                }
+                if o.owners.is_empty() && o.others.is_empty() { return .None }
+            }
+            // Glub has nothing to send instead, so that such a request is only stopped.
+            "redirect" | "rewrite" if !allows && !value.is_empty() => {}
+            // Every request Glub asks about is a GET.
+            "method" => {
+                let names = value.split("|")
+                let is_for = if value.starts_with("~") { !names.contains("~get") } else { names.contains("get") }
+                if !is_for { return .None }
+            }
+            _ => return .None
+        }
+    }
+    if without != 0 { o.kinds |= EVERY_KIND & ~without }
+    if o.kinds == 0 { o.kinds = EVERY_KIND }
+    .Some(o)
+}
+fn kind_named(s: str) -> u32 {
+    match s {
+        "script" => SCRIPT
+        "image" => IMAGE
+        "stylesheet" | "css" => STYLE
+        "media" => MEDIA
+        "font" => FONT
+        "other" => OTHER
+        "ping" | "beacon" => PING
+        "subdocument" | "frame" => FRAME
+        "xmlhttprequest" | "xhr" => FETCH
+        "object" | "object-subrequest" => OBJECT
+        "websocket" => SOCKET
+        "popup" => POPUP
+        "document" | "doc" => PAGE
+        _ => 0
+    }
+}
+
+fn read_rule(mut e: Engine, line: str, mut cancelled: Vec<u64>) {
+    let allows = line.starts_with("@@")
+    let from: u64 = if allows { 2 } else { 0 }
+    let to = line.len()
+    let b = std.bytes.of_str(line)
+    let mark = to
+    for i in from..to {
+        // Addresses reach Glub without spaces and in plain letters.
+        if b[i] == 32 || b[i] >= 128 { return }
+        if b[i] == 36 { mark = i }
+    }
+    let o = Options { kinds: EVERY_KIND, traits: 0, owners: [], others: [], cancels: false }
+    if mark < to {
+        let .Some(said) = read_options(line[mark + 1..to], allows) else { return }
+        o = said
+        to = mark
+    } else if to - from < 2 { return }
+    // A regular expression.
+    if to - from > 1 && b[from] == 47 && b[to - 1] == 47 { return }
+
+    let traits = o.traits | if allows { ALLOW } else { 0 }
+    if from + 1 < to && b[from] == 124 && b[from + 1] == 124 {
+        traits |= AT_HOST
+        from += 2
+        if from < to && b[from] == 46 { from += 1 }
+    } else if from < to && b[from] == 124 {
+        traits |= AT_START
+        from += 1
+    }
+    if from < to && b[to - 1] == 124 {
+        traits |= AT_END
+        to -= 1
+    }
+    // Stars at the ends say nothing, except next to a mark that ties the pattern to an end.
+    while from < to && b[from] == 42 {
+        from += 1
+        traits &= ~(AT_HOST | AT_START)
+    }
+    let is_open = false
+    while from < to && b[to - 1] == 42 {
+        to -= 1
+        is_open = true
+        traits &= ~AT_END
+    }
+    if from == to { traits &= ~(AT_HOST | AT_START | AT_END) }
+    if traits & AT_HOST != 0 {
+        let end = from
+        while end < to && is_host_letter(lower(b[end])) { end += 1 }
+        if end == to && !is_open {
+            traits |= NAME
+            traits &= ~AT_END
+        }
+    }
+
+    let start = e.text.len().to_u32()
+    for i in from..to { e.text.push_byte(lower(b[i])) }
+    let owners: u32 = 0
+    if !o.owners.is_empty() || !o.others.is_empty() {
+        owners = e.owners.len().to_u32()
+        e.owners.push(o.owners.len())
+        e.owners.push(o.others.len())
+        e.owners.append_copy(o.owners)
+        e.owners.append_copy(o.others)
+    }
+    let rule = Rule { from: start, to: e.text.len().to_u32(), kinds: o.kinds, traits, owners }
+    if o.cancels { cancelled.push(fingerprint(e, rule)) } else { e.rules.push(rule) }
+}
+/// The same for two rules that say the same, in whatever order.
+fn fingerprint(e: Engine, r: Rule) -> u64 {
+    let h = hash(e.text.view_of()[r.from.to_u64()..r.to.to_u64()])
+    for n in [r.kinds, r.traits] { for shift in [0u32, 8, 16, 24] { h = mix(h, ((n >> shift) & 255).to_u8()) } }
+    if r.owners == 0 { return h }
+    let at = r.owners.to_u64()
+    let yes: u64 = 0
+    let no: u64 = 0
+    for i in 0..e.owners[at] { yes = yes.wrapping_add(e.owners[at + 2 + i]) }
+    for i in 0..e.owners[at + 1] { no = no.wrapping_add(e.owners[at + 2 + e.owners[at] + i]) }
+    h ^ yes ^ no.wrapping_mul(3)
+}
+
+// ---------- filing rules ----------
+
+/// How often a word is used says how much it helps. This many counters keep most words apart.
+const COUNTERS: u64 = 65536
+
+fn file(mut e: Engine) {
+    let counts: Vec<u32> = Vec.filled(COUNTERS, 0)
+    for r in e.rules {
+        if host_key(e, r) == 0 { each_word(e, r) { key, _ => counts[key % COUNTERS] += 1 } }
+    }
+    for i in 0..e.rules.len() {
+        let r = e.rules[i]
+        if r.kinds == 0 { continue }
+        let key = host_key(e, r)
+        if key != 0 {
+            e.by_host.add(key, i.to_u32())
+            continue
+        }
+        let best: u64 = 0
+        let fewest: u32 = 0xFFFF_FFFF
+        let longest: u64 = 0
+        each_word(e, r) { k, n =>
+            let uses = counts[k % COUNTERS]
+            if uses < fewest || (uses == fewest && n > longest) {
+                best = k
+                fewest = uses
+                longest = n
+            }
+        }
+        if best == 0 { e.rest.push(i.to_u32()) } else { e.by_word.add(best, i.to_u32()) }
+    }
+    e.by_host.close()
+    e.by_word.close()
+    e.by_class.close()
+    e.by_id.close()
+    e.by_site.close()
+}
+/// The hash of the host name a `||` rule starts with, when the pattern shows all of it. 0 for others.
+fn host_key(e: Engine, r: Rule) -> u64 {
+    if r.traits & AT_HOST == 0 { return 0 }
+    let p = e.text.view_of()[r.from.to_u64()..r.to.to_u64()]
+    let n: u64 = 0
+    while n < p.len() && is_host_letter(p[n]) { n += 1 }
+    if n < p.len() && p[n] == 42 { return 0 }
+    if n == p.len() && r.traits & NAME == 0 { return 0 }
+    if n > 0 && p[n - 1] == 46 { n -= 1 }
+    if n == 0 { 0 } else { hash(p[0..n]) }
+}
+/// Every word of a pattern that is a whole word in each address the pattern matches, with its length.
+fn each_word(e: Engine, r: Rule, visit: (u64, u64) -> () from { visit }) {
+    let p = e.text.view_of()[r.from.to_u64()..r.to.to_u64()]
+    let i: u64 = 0
+    while i < p.len() {
+        if !is_word(p[i]) {
+            i += 1
+            continue
+        }
+        let from = i
+        let h = EMPTY
+        while i < p.len() && is_word(p[i]) {
+            h = mix(h, p[i])
+            i += 1
+        }
+        let starts = if from == 0 { r.traits & (AT_HOST | AT_START) != 0 } else { p[from - 1] != 42 }
+        let ends = if i == p.len() { r.traits & (AT_END | NAME) != 0 } else { p[i] != 42 }
+        if starts && ends { visit(h, i - from) }
+    }
+}
+
+// ---------- requests ----------
+
+/// An address as the rules see it.
+struct Address { bytes: Vec<u8>, host: u64, end: u64 }
+/// None for everything that is not on the web.
+fn address(url: str) -> Option<Address> {
+    let b: Vec<u8> = Vec.with_capacity(url.len())
+    for i in 0..url.len() { b.push(lower(url.byte(i))) }
+    let host: u64 = 0
+    for scheme in ["https://", "http://", "wss://", "ws://"] { if url.len() >= scheme.len() && has(b, 0, std.bytes.of_str(scheme)) { host = scheme.len() } }
+    if host == 0 { return .None }
+    let end = host
+    while end < b.len() && b[end] != 47 && b[end] != 63 && b[end] != 35 { end += 1 }
+    for i in host..end { if b[i] == 64 { host = i + 1 } }
+    let is_long = host < end && b[host] == 91
+    let i = host
+    while i < end && b[i] != if is_long { 93 } else { 58 } { i += 1 }
+    if is_long && i < end { i += 1 }
+    end = i
+    // `example.com.` is the same host as `example.com`, and no rule names it.
+    if end > host && b[end - 1] == 46 {
+        end -= 1
+        let _ = try b.remove(end)
+    }
+    .Some(Address { bytes: b, host, end })
+}
+fn has(b: Vec<u8>, at: u64, part: [u8]) -> bool {
+    if at + part.len() > b.len() { return false }
+    for i in 0..part.len() { if b[at + i] != part[i] { return false } }
+    true
+}
+
+/// Where in a host name the part starts that one owner has: `example.co.uk` in `cdn.example.co.uk`. The common
+/// double endings are enough. A miss makes two sites look like one, and then an ad may stay.
+pub fn owner_start(host: [u8]) -> u64 {
+    if is_number_address(host) { return 0 }
+    let dots: Vec<u64> = []
+    for i in 0..host.len() { if host[i] == 46 { dots.push(i) } }
+    let n = dots.len()
+    if n == 0 { return 0 }
+    let last = dots[n - 1]
+    let before = if n > 1 { dots[n - 2] + 1 } else { 0 }
+    let keep: u64 = if host.len() - last - 1 == 2 && is_shared(host[before..last]) { 3 } else { 2 }
+    if n < keep { 0 } else { dots[n - keep] + 1 }
+}
+fn is_shared(name: [u8]) -> bool {
+    for s in ["ac", "co", "com", "edu", "go", "gov", "ne", "net", "or", "org"] { if std.bytes.of_str(s) == name { return true } }
+    false
+}
+fn is_number_address(host: [u8]) -> bool {
+    if host.len() > 0 && host[0] == 91 { return true }
+    let dots: u64 = 0
+    for i in 0..host.len() {
+        if host[i] == 46 { dots += 1 } else if !is_digit(host[i]) { return false }
+    }
+    dots == 3
+}
+/// The hashes of a host name and of everything above it.
+fn names_above(host: [u8]) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in 0..host.len() { if i == 0 || host[i - 1] == 46 { out.push(hash(host[i..host.len()])) } }
+    out
+}
+
+struct Request { to: Address, kind: u32, is_third: bool, owners: Vec<u64> }
+
+/// Whether the lists stop this request. `page` is the address of the page or frame that makes it.
+pub fn Engine.blocks(e: Engine, url: str, page: str, kind: str) -> bool {
+    let .Some(r) = request(url, page, kind_named(kind)) else { return false }
+    let is_blocked = false
+    let is_final = false
+    e.each_rule(r) { rule =>
+        if rule.traits & (ALLOW | HIDE) == 0 && !is_final && (!is_blocked || rule.traits & IMPORTANT != 0) && e.matches(rule, r) {
+            is_blocked = true
+            is_final = rule.traits & IMPORTANT != 0
+        }
+    }
+    is_final || (is_blocked && !e.has_exception(r, 0))
+}
+fn request(url: str, page: str, kind: u32) -> Option<Request> {
+    let .Some(to) = address(url) else { return .None }
+    let .Some(from) = address(page) else { return .None }
+    let a = to.bytes.view_of()[to.host..to.end]
+    let b = from.bytes.view_of()[from.host..from.end]
+    let is_third = a[owner_start(a)..a.len()] != b[owner_start(b)..b.len()]
+    .Some(Request { to, kind, is_third, owners: names_above(b) })
+}
+fn Engine.has_exception(e: Engine, r: Request, hides: u32) -> bool {
+    let found = false
+    e.each_rule(r) { rule => if !found && rule.traits & ALLOW != 0 && rule.traits & HIDE == hides && e.matches(rule, r) { found = true } }
+    found
+}
+
+/// Every rule that could match, and few others.
+fn Engine.each_rule(e: Engine, r: Request, visit: Rule -> () from { visit }) {
+    let b = r.to.bytes.view_of()
+    for i in r.to.host..r.to.end {
+        if i > r.to.host && b[i - 1] != 46 { continue }
+        let h = EMPTY
+        for k in i..r.to.end {
+            h = mix(h, b[k])
+            if k + 1 == r.to.end || b[k + 1] == 46 { e.by_host.each(h) { n => visit(e.rules[n.to_u64()]) } }
+        }
+    }
+    let i: u64 = 0
+    while i < b.len() {
+        if !is_word(b[i]) {
+            i += 1
+            continue
+        }
+        let h = EMPTY
+        while i < b.len() && is_word(b[i]) {
+            h = mix(h, b[i])
+            i += 1
+        }
+        e.by_word.each(h) { n => visit(e.rules[n.to_u64()]) }
+    }
+    for n in e.rest { visit(e.rules[n.to_u64()]) }
+}
+
+fn Engine.matches(e: Engine, rule: Rule, r: Request) -> bool {
+    if rule.kinds & r.kind == 0 && rule.traits & HIDE == 0 { return false }
+    if rule.traits & THIRD != 0 && !r.is_third { return false }
+    if rule.traits & FIRST != 0 && r.is_third { return false }
+    if rule.owners != 0 && !e.is_for(rule.owners.to_u64(), r.owners) { return false }
+    let p = e.text.view_of()[rule.from.to_u64()..rule.to.to_u64()]
+    let b = r.to.bytes.view_of()
+    let to_end = rule.traits & AT_END != 0
+    if rule.traits & AT_HOST == 0 { return fits(p, b, 0, rule.traits & AT_START == 0, to_end) }
+    for i in r.to.host..r.to.end {
+        if i > r.to.host && b[i - 1] != 46 { continue }
+        if !fits(p, b, i, false, to_end) { continue }
+        if rule.traits & NAME == 0 { return true }
+        let end = i + p.len()
+        if end >= r.to.end || b[end] == 46 || b[end - 1] == 46 { return true }
+    }
+    false
+}
+fn Engine.is_for(e: Engine, at: u64, owners: Vec<u64>) -> bool {
+    let yes = e.owners[at]
+    let no = e.owners[at + 1]
+    for i in 0..no { if owners.contains(e.owners[at + 2 + yes + i]) { return false } }
+    if yes == 0 { return true }
+    for i in 0..yes { if owners.contains(e.owners[at + 2 + i]) { return true } }
+    false
+}
+/// Compares a pattern with an address from `at` on, or from anywhere behind that.
+fn fits(p: [u8], b: [u8], at: u64, anywhere: bool, to_end: bool) -> bool {
+    let i = at
+    let k: u64 = 0
+    // Where to go on when it does not fit: behind the last star, one letter further.
+    let can_retry = anywhere
+    let star: u64 = 0
+    let from = at
+    loop {
+        let ok = true
+        if k == p.len() {
+            if !to_end || i == b.len() { return true }
+            ok = false
+        } else if p[k] == 42 {
+            k += 1
+            can_retry = true
+            star = k
+            from = i
+        } else if i < b.len() && (p[k] == b[i] || (p[k] == 94 && is_separator(b[i]))) {
+            i += 1
+            k += 1
+        } else if i == b.len() && p[k] == 94 {
+            k += 1
+        } else { ok = false }
+        if !ok {
+            if !can_retry || from >= b.len() { return false }
+            from += 1
+            i = from
+            k = star
+        }
+    }
+    false
+}
+
+// ---------- rules about boxes on a page ----------
+
+/// `sites##selector`, or `sites#@#selector` when it allows.
+fn read_style(mut e: Engine, sites: str, allows: bool, selector: str) {
+    if selector.is_empty() || does_more(selector) { return }
+    let from = e.text.len().to_u32()
+    e.text.push_str(selector)
+    let style = e.styles.len().to_u32()
+    e.styles.push(Span { from, to: e.text.len().to_u32() })
+    let is_for_some = false
+    for site in sites.split(",") {
+        let name = std.text.trim(site)
+        if name.is_empty() { continue }
+        let is_not = name.starts_with("~")
+        if !is_not { is_for_some = true }
+        let key = hash(std.bytes.of_str(name[if is_not { 1 } else { 0 }..name.len()]))
+        e.by_site.add(key, style * 2 + if allows || is_not { 1 } else { 0 })
+    }
+    if is_for_some || allows { return }
+    let first = selector.byte(0)
+    if first != 46 && first != 35 { return e.everywhere.push(style) }
+    let name = name_in(selector)
+    if name.is_empty() { return }
+    let key = hash(std.bytes.of_str(name))
+    if first == 46 { e.by_class.add(key, style) } else { e.by_id.add(key, style) }
+}
+/// Rules that run a script or change a style instead of hiding a box.
+fn does_more(s: str) -> bool {
+    if s.starts_with("+js(") || s.starts_with("^") || s.ends_with("}") { return true }
+    for act in [":style(", ":remove(", ":remove-class(", ":remove-attr("] { if s.contains(act) { return true } }
+    false
+}
+/// The class or id a selector starts with, as a page writes it.
+fn name_in(selector: str) -> str {
+    let b = std.bytes.of_str(selector)
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 1
+    while i < b.len() {
+        let c = b[i]
+        if c == 92 && i + 1 < b.len() {
+            i += 1
+            let digits: u64 = 0
+            let code: u32 = 0
+            while i < b.len() && digits < 6 && std.enc.hex_nibble(b[i]) is .Some(n) {
+                code = code * 16 + n.to_u32()
+                digits += 1
+                i += 1
+            }
+            if digits == 0 {
+                out.push_byte(b[i])
+                i += 1
+            } else {
+                let _ = out.push_scalar(code)
+                if i < b.len() && b[i] == 32 { i += 1 }
+            }
+        } else if c == 45 || c == 95 || is_digit(c) || (lower(c) >= 97 && lower(c) <= 122) || c >= 128 {
+            out.push_byte(c)
+            i += 1
+        } else { break }
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+/// What the lists hide on one page: selectors that count at once, and whether to ask about the classes and ids
+/// that the page uses too, because there are far too many of those to send them all.
+pub struct Hidden { selectors: Vec<str>, asks: bool }
+
+pub fn Engine.hides(e: Engine, url: str) -> Hidden {
+    let out = Hidden { selectors: [], asks: false }
+    let .Some(r) = request(url, url, 0) else { return out }
+    out.asks = !e.has_exception(r, HIDE)
+    let excepted = e.excepted(r.to)
+    let seen: Set<u64> = Set.new()
+    each_site(r.to) { key => e.by_site.each(key) { n => if n % 2 == 0 { e.put(n / 2, excepted, mut seen, mut out.selectors) } } }
+    if out.asks { for style in e.everywhere { e.put(style, excepted, mut seen, mut out.selectors) } }
+    out
+}
+/// The selectors that start with one of these classes or ids.
+pub fn Engine.hides_named(e: Engine, url: str, classes: Vec<str>, ids: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    let .Some(a) = address(url) else { return out }
+    let excepted = e.excepted(a)
+    let seen: Set<u64> = Set.new()
+    for c in classes { e.by_class.each(hash(std.bytes.of_str(c))) { style => e.put(style, excepted, mut seen, mut out) } }
+    for i in ids { e.by_id.each(hash(std.bytes.of_str(i))) { style => e.put(style, excepted, mut seen, mut out) } }
+    out
+}
+fn Engine.selector(e: Engine, style: u32) -> [u8] {
+    let s = e.styles[style.to_u64()]
+    e.text.view_of()[s.from.to_u64()..s.to.to_u64()]
+}
+fn Engine.put(e: Engine, style: u32, excepted: Set<u64>, mut seen: Set<u64>, mut out: Vec<str>) {
+    let s = e.selector(style)
+    let key = hash(s)
+    if !excepted.contains(key) && seen.insert(key) { out.push(std.text.from_utf8_lossy(s)) }
+}
+/// Which selectors do not count on this site.
+fn Engine.excepted(e: Engine, a: Address) -> Set<u64> {
+    let out: Set<u64> = Set.new()
+    each_site(a) { key => e.by_site.each(key) { n => if n % 2 == 1 { let _ = out.insert(hash(e.selector(n / 2))) } } }
+    out
+}
+/// Every name a rule can use for a site: `shop.example.co.uk`, everything above it, `shop.example.*`
+/// and `example.*`.
+fn each_site(a: Address, visit: u64 -> () from { visit }) {
+    let host = a.bytes.view_of()[a.host..a.end]
+    for key in names_above(host) { visit(key) }
+    if is_number_address(host) { return }
+    let end = owner_start(host)
+    while end < host.len() && host[end] != 46 { end += 1 }
+    if end == host.len() { return }
+    for i in 0..end {
+        if i > 0 && host[i - 1] != 46 { continue }
+        let h = hash(host[i..end])
+        visit(mix(mix(h, 46), 42))
+        // The lists have a few names that miss their ending, and other blockers accept them.
+        visit(h)
+    }
+}

@@ -1,0 +1,82 @@
+/// The small pictures of pages on the cards of the history map and the overview.
+///
+/// The caller keeps one `Watch` for each view. When `take` gives a number, it asks the host for `capture`, and passes
+/// the answer to `shrink` if the number still counts. A page that is off screen has no picture, and keeps its old one.
+namespace page_picture
+
+/// Wide enough to stay sharp in the selected card of the history map on a 150% screen.
+const WIDTH: f64 = 336.0
+const ASPECT: f64 = 9.0 / 16.0
+/// Pages keep drawing for a moment after they report that they have loaded.
+const DELAY_MS: i64 = 800
+const QUALITY: u32 = 80
+
+pub struct Watch {
+    due: Option<i64> = .None
+    /// Goes up when the page changes, so a picture still being taken is not put on the next page.
+    page: u64 = 0
+}
+pub fn Watch.on(mut w: Watch, e: page_events.Event, now: i64) {
+    if !(e is .LoadStarted || e is .LoadFinished) { return }
+    w.page += 1
+    w.due = if e is .LoadFinished { .Some(now + DELAY_MS) } else { .None }
+}
+/// When to ask `take`.
+pub fn Watch.wake(w: Watch) -> Option<i64> { w.due }
+/// The number of the picture to take now.
+pub fn Watch.take(mut w: Watch, now: i64) -> Option<u64> {
+    if w.due is .Some(t) && t <= now {
+        w.due = .None
+        return .Some(w.page)
+    }
+    .None
+}
+/// Whether the picture with this number is still of the page that is there.
+pub fn Watch.is_current(w: Watch, number: u64) -> bool { w.page == number }
+
+/// How much of the picture of a view to keep, from its top, and how large that becomes.
+@derive(Copy, Eq)
+struct Cut { height: u32, to_width: u32, to_height: u32 }
+/// `width` and `height` are the tile's, without the scaling of the monitor. The picture has the screen's own pixels.
+fn cut(image_width: u32, image_height: u32, width: f64, height: f64) -> Option<Cut> {
+    if width < 1.0 || height < 1.0 { return .None }
+    let pixels = image_width.to_f64() / width
+    let h = std.num.min(image_height.to_f64(), std.f64.round(std.num.min(height, width * ASPECT)) * pixels)
+    // Never larger than it was.
+    let scale = std.num.min(1.0, WIDTH / width)
+    .Some(Cut { height: whole(h), to_width: whole(width * scale), to_height: whole(h / pixels * scale) })
+}
+fn whole(x: f64) -> u32 { std.num.max(1.0, std.f64.round(x)).to_u32_sat() }
+
+/// The top of the page as a small `data:` address, or "" when there is no picture to be made of it.
+pub fn shrink(jpeg: [u8], width: f64, height: f64) -> str {
+    let out = try small(jpeg, width, height)
+    if out is .Ok(bytes) { "data:image/jpeg;base64,${std.enc.base64_str(bytes, .Standard)}" } else { "" }
+}
+fn small(jpeg: [u8], width: f64, height: f64) -> Vec<u8> fails { image.Error } {
+    let picture = image.jpeg_decode(jpeg, image.Caps.default(), 8)?
+    let .Some(c) = cut(picture.w, picture.h, width, height) else { fail .Unsupported }
+    picture.h = c.height
+    picture.pixels.truncate(picture.w.to_u64() * c.height.to_u64() * 4)
+    image.jpeg_encode_420(image.resample(picture, c.to_width, c.to_height, .Box)?, QUALITY)?
+}
+
+/// The width of a picture made by `shrink` for a height of 1, from the start of its `data:` address.
+pub fn shape_of(address: str) -> f32 {
+    let usual: f32 = 16.0 / 9.0
+    let from = address.find(",") ?? return usual
+    let end = std.num.min(address.len(), from + 1 + 2400)
+    let text = std.bytes.of_str(address)[from + 1..end - (end - from - 1) % 4]
+    let .Ok(b) = try std.enc.base64_decode_vec(text, .Standard) else { return usual }
+    // A JPEG is a row of parts, each with its length, and one of the first says how large the picture is.
+    let i: u64 = 2
+    while i + 9 < b.len() && b[i] == 0xff {
+        if b[i + 1] >= 0xc0 && b[i + 1] <= 0xc2 {
+            let high = b[i + 5].to_u32() * 256 + b[i + 6].to_u32()
+            let wide = b[i + 7].to_u32() * 256 + b[i + 8].to_u32()
+            return if high == 0 || wide == 0 { usual } else { wide.to_f32() / high.to_f32() }
+        }
+        i += 2 + b[i + 2].to_u64() * 256 + b[i + 3].to_u64()
+    }
+    usual
+}

@@ -1,0 +1,186 @@
+/// Where the tiles are on screen. Places and sizes are parts of the whole, from 0 to 1.
+namespace placement
+
+/// More tiles than this do not fit next to each other or on top of each other. The others wait off the screen.
+pub const MAX_COLUMNS: u64 = 2
+pub const MAX_ROWS: u64 = 2
+
+@derive(Copy, Eq)
+pub struct Rect { x: f64 = 0.0, y: f64 = 0.0, width: f64 = 1.0, height: f64 = 1.0 }
+@derive(Eq)
+pub struct Place { pane: str, page: str, rect: Rect }
+
+@derive(Copy, Eq)
+pub struct Share { at: f64, size: f64 }
+/// Divides a side among columns or rows. A weight that makes no sense counts as 1.
+pub fn shares(weights: Vec<f64>) -> Vec<Share> {
+    let safe: Vec<f64> = []
+    let total = 0.0
+    for w in weights {
+        let weight = if w > 0.0 && w - w == 0.0 { w } else { 1.0 }
+        safe.push(weight)
+        total += weight
+    }
+    let out: Vec<Share> = []
+    let at = 0.0
+    for w in safe {
+        out.push(Share { at, size: w / total })
+        at += w / total
+    }
+    out
+}
+
+/// One step of moving and sizing the window with the keyboard. `Undo` puts it back to where it was at `Start`.
+@derive(Copy, Eq)
+pub enum Step { Start, Look, Move(trail.Way), Size(trail.Way), Center, Fill, Keep, Undo }
+
+@derive(Eq)
+pub struct View {
+    /// The tiles on screen, column by column.
+    places: Vec<Place>
+    /// The tiles just off the left and right edge. They are kept ready there, so that they can slide in.
+    beside: Vec<Place>
+    /// The first column on screen. Hand it to the next call.
+    offset: u64
+    /// The columns and tiles on screen, which are the only ones that make room for each other when one is resized.
+    /// Tiles of columns off the screen are in it as well.
+    shown: Vec<str>
+}
+/// What to show, given the column that was the first one before. It moves only as far as it has to for the page in use.
+/// The overview shows every tile. `full` is the tile that fills the screen, or "".
+pub fn view(s: trail.State, is_overview: bool, before: u64, full: str) -> View {
+    let columns = columns_of(s)
+    let count = std.num.max(columns.len(), 1)
+    let fit = if is_overview { count } else { std.num.min(count, MAX_COLUMNS) }
+    let offset: u64 = if is_overview { 0 } else { std.num.min(before, count - fit) }
+    if !is_overview {
+        let active: u64 = 0
+        for i in 0..columns.len() { if columns[i].tiles.any({ t => t.page == s.active }) { active = i } }
+        if active < offset { offset = active }
+        if active >= offset + fit { offset = active + 1 - fit }
+    }
+    let out = View { places: [], beside: [], offset, shown: [] }
+    let last = std.num.min(offset + fit, columns.len())
+    let widths: Vec<f64> = []
+    for i in offset..last {
+        widths.push(columns[i].width)
+        out.shown.push(columns[i].id.clone())
+    }
+    let across = shares(widths)
+    let aside = 1.0 / fit.to_f64()
+    for i in 0..columns.len() {
+        let rows = rows_of(columns[i], is_overview)
+        for r in rows { out.shown.push(r.pane.clone()) }
+        if i >= offset && i < last {
+            for r in move rows { out.places.push(put(r, across[i - offset].at, across[i - offset].size)) }
+        } else if i + 1 == offset || i == last {
+            for r in move rows { out.beside.push(put(r, if i == last { 1.0 } else { 0.0 - aside }, aside)) }
+        }
+    }
+    if full != "" && !is_overview {
+        for c in columns {
+            for t in c.tiles {
+                if t.pane != full { continue }
+                out.places = [Place { pane: t.pane.clone(), page: t.page.clone(), rect: Rect {} }]
+                out.beside = []
+            }
+        }
+    }
+    out
+}
+/// The small picture of this window in the monitor picker. Without tiles it is the page in use.
+pub fn preview(s: trail.State, v: View) -> Vec<Place> {
+    if !v.places.is_empty() || !(s.page(s.active) is .Some(_)) { return v.places.clone() }
+    [Place { pane: s.active.clone(), page: s.active.clone(), rect: Rect {} }]
+}
+
+struct Tile { pane: str, page: str, height: f64 }
+struct Shown { id: str, active: str, width: f64, tiles: Vec<Tile> }
+/// The columns with their tiles, without tiles that have no page.
+fn columns_of(s: trail.State) -> Vec<Shown> {
+    let out: Vec<Shown> = []
+    for id in s.tiles.order {
+        let .Some(c) = s.tiles.columns.get_view_str(id) else { continue }
+        let tiles: Vec<Tile> = []
+        for p in c.panes {
+            let .Some(pane) = s.tiles.panes.get_view_str(p) else { continue }
+            if s.page(pane.page) == .None { continue }
+            tiles.push(Tile { pane: pane.id.clone(), page: pane.page.clone(), height: pane.height })
+        }
+        if !tiles.is_empty() { out.push(Shown { id: id.clone(), active: c.active.clone(), width: c.width, tiles }) }
+    }
+    out
+}
+/// The tiles of a column that fit, from the active one down.
+fn rows_of(c: Shown, has_all: bool) -> Vec<Place> {
+    let count = c.tiles.len()
+    let fit = if has_all { count } else { std.num.min(count, MAX_ROWS) }
+    let first: u64 = 0
+    for i in 0..count { if c.tiles[i].pane == c.active { first = i } }
+    first = std.num.min(first, count - fit)
+    let heights: Vec<f64> = []
+    for i in first..first + fit { heights.push(c.tiles[i].height) }
+    let down = shares(heights)
+    let out: Vec<Place> = []
+    for i in 0..fit {
+        let t: view Tile = c.tiles[first + i]
+        out.push(Place { pane: t.pane.clone(), page: t.page.clone(), rect: Rect { y: down[i].at, height: down[i].size } })
+    }
+    out
+}
+fn put(move p: Place, x: f64, width: f64) -> Place {
+    Place { pane: p.pane, page: p.page, rect: Rect { x, width, y: p.rect.y, height: p.rect.height } }
+}
+
+// The monitor picker.
+
+const PICKER_WIDTH: f64 = 1080.0
+const PICKER_HEIGHT: f64 = 480.0
+
+/// A monitor as Windows places it, in pixels: all of it, without the taskbar, and where this window would go on it.
+@derive(Copy, Eq)
+pub struct Display { id: i64, bounds: Rect, work: Rect, preview: Rect }
+/// The size of the picture of all monitors, and the monitors in it. Their bounds are in its pixels. The rest is in parts
+/// of the monitor.
+@derive(Eq)
+pub struct Picker { width: f64 = 1.0, height: f64 = 1.0, displays: Vec<Display> = [] }
+pub fn monitors(displays: Vec<Display>) -> Picker {
+    if displays.is_empty() { return Picker {} }
+    let first = displays[0].bounds
+    let left = first.x
+    let top = first.y
+    let right = first.x + first.width
+    let bottom = first.y + first.height
+    for d in displays {
+        left = left.min(d.bounds.x)
+        top = top.min(d.bounds.y)
+        right = right.max(d.bounds.x + d.bounds.width)
+        bottom = bottom.max(d.bounds.y + d.bounds.height)
+    }
+    let width = (right - left).max(1.0)
+    let height = (bottom - top).max(1.0)
+    let scale = (PICKER_WIDTH / width).min(PICKER_HEIGHT / height)
+    let out = Picker { width: width * scale, height: height * scale }
+    for d in displays {
+        let b = d.bounds
+        out.displays.push(Display {
+            id: d.id
+            bounds: Rect {
+                x: (b.x - left) * scale, y: (b.y - top) * scale
+                width: b.width * scale, height: b.height * scale
+            }
+            work: inside(d.work, b)
+            preview: inside(d.preview, b)
+        })
+    }
+    out
+}
+fn inside(r: Rect, whole: Rect) -> Rect {
+    Rect {
+        x: part(r.x - whole.x, whole.width)
+        y: part(r.y - whole.y, whole.height)
+        width: part(r.width, whole.width)
+        height: part(r.height, whole.height)
+    }
+}
+fn part(value: f64, total: f64) -> f64 { if total <= 0.0 { 0.0 } else { value / total } }

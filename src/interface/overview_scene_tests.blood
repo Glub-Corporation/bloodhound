@@ -1,0 +1,112 @@
+/// The overview and its panels in a scene, for the tests: what can be read on them, and presses by name.
+namespace overview_scene
+
+pub struct Look { w: ui.Scene<face.Msg>, s: face.State }
+/// Home with two tiles side by side, a landmark and a page without a tile, and an empty Workspace named Research.
+pub fn state() -> face.State {
+    let s = face.new_state()
+    s.is_ready = true
+    s.now = 1_798_500_000_000
+    let _ = s.trail.open_page("https://root.test/")
+    let _ = s.trail.set_info(s.trail.active.clone(), "Root", "")
+    let _ = s.trail.open_child(s.trail.active.clone(), "https://child-a.test/")
+    let _ = s.trail.set_info(s.trail.active.clone(), "Child A", "")
+    let _ = s.trail.open_tile("https://child-b.test/", .Right)
+    let _ = s.trail.set_info(s.trail.active.clone(), "Child B", "")
+    s.trail.rename_area("area-1", "Home")
+    s.trail.rename_area(s.trail.add_area(), "Research")
+    s.trail.set_active_area("area-1")
+    s
+}
+pub fn page_of(s: face.State, title: str) -> str {
+    for n in s.trail.nodes.values_view() { if n.title == title { return n.id.clone() } }
+    ""
+}
+pub fn look(move s: face.State) -> Look {
+    let w = ui.Scene.open<face.Msg>(4096, s.wide, s.high)
+    w.prefer(.Instant)
+    let l = Look { w, s }
+    l.step()
+    l
+}
+/// Window Overview, with the two tiles beside each other.
+pub fn windows(move s: face.State) -> Look {
+    s.overview = .Tiles
+    s.tiles = []
+    let x: f32 = 100.0
+    for p in s.trail.tiles.panes.values_view() {
+        s.tiles.push(face.Tile { pane: p.id.clone(), page: p.page.clone(), x, y: 41.0, w: 500.0, h: 668.0,
+            is_active: p.page == s.trail.active })
+        x += 500.0
+    }
+    s.windows.pane = s.trail.tiles.active.clone()
+    look(move s)
+}
+pub fn workspaces(move s: face.State) -> Look {
+    s.overview = .Workspaces
+    board_panel.open(mut s)
+    look(move s)
+}
+pub fn Look.step(mut l: Look) {
+    let shell = ui.FakeShell {}
+    for _ in 0..3u64 {
+        l.w.invalidate()
+        let _ = l.w.step_with(l.s, mut shell, ui.OutlineText {}, face.draw)
+        kit.follow(mut l.w, mut l.s.look)
+    }
+}
+fn part(w: ui.Scene<face.Msg>, at: u32, len: u32) -> str {
+    std.text.from_utf8_lossy(w.slab.v.decl.bytes.view_of()[at.to_u64()..at.to_u64() + len.to_u64()])
+}
+/// What is written, piece by piece.
+pub fn Look.words(l: Look) -> Vec<str> {
+    [part(l.w, l.w.slab.v.decl.text_at[i],
+        l.w.slab.v.decl.text_len[i]) for i in 0..l.w.slab.v.decl.len() if l.w.slab.v.decl.text_len[i] > 0]
+}
+pub fn Look.says(l: Look, text: str) -> bool { l.words().any({ x => x == text }) }
+/// Where a piece of text is, each time it is there.
+pub fn Look.places(l: Look, text: str) -> Vec<ui.Rect> {
+    [l.w.rect_of(l.w.slab.v.decl.id[i]) ?? ui.Rect.zero() for i in 0..l.w.slab.v.decl.len()
+        if part(l.w, l.w.slab.v.decl.text_at[i], l.w.slab.v.decl.text_len[i]) == text]
+}
+/// The names a screen reader says.
+pub fn Look.names(l: Look) -> Vec<str> { [part(l.w, m.value_at, m.value_len) for m in l.w.slab.v.decl.marks if is_name(m)] }
+fn is_name(m: ui.engine.Mark) -> bool { m.extra == ui.engine.MARK_LABEL || m.extra == ui.engine.MARK_IMAGE }
+pub fn Look.has(l: Look, name: str) -> bool { l.names().any({ x => x == name }) }
+fn Look.node(l: Look, name: str) -> Option<u64> {
+    for m in l.w.slab.v.decl.marks {
+        if is_name(m) && part(l.w, m.value_at, m.value_len) == name { return .Some(m.node.to_u64()) }
+    }
+    .None
+}
+pub fn Look.place(l: Look, name: str) -> ui.Rect {
+    let .Some(i) = l.node(name) else { return ui.Rect.zero() }
+    l.w.rect_of(l.w.slab.v.decl.id[i]) ?? ui.Rect.zero()
+}
+/// The names of the selected things.
+pub fn Look.selected(l: Look) -> Vec<str> {
+    let out: Vec<str> = []
+    for m in l.w.slab.v.decl.marks {
+        if (m.flags & ui.SELECTED) == 0 { continue }
+        for n in l.w.slab.v.decl.marks { if n.node == m.node && is_name(n) { out.push(part(l.w, n.value_at, n.value_len)) } }
+    }
+    out
+}
+/// A click in the middle of what has this name. False when nothing has.
+pub fn Look.press(mut l: Look, name: str) -> bool {
+    let r = l.place(name)
+    if r.w <= 0.0 { return false }
+    l.press_at(r.x + r.w / 2.0, r.y + r.h / 2.0)
+    true
+}
+pub fn Look.press_at(mut l: Look, x: f32, y: f32) {
+    l.w.input_with(mut l.s, .Move { x, y }, face.draw, face.on)
+    l.w.input_with(mut l.s, .Down { x, y }, face.draw, face.on)
+    l.w.input_with(mut l.s, .Up { x, y }, face.draw, face.on)
+    l.step()
+}
+pub fn Look.type_in(mut l: Look, text: str) {
+    l.w.input_with(mut l.s, .Commit { text: text.clone() }, face.draw, face.on)
+    l.step()
+}
+pub fn Look.tab(mut l: Look) { let _ = screen_tests.tab(mut l.w, mut l.s) }

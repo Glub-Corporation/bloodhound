@@ -1,0 +1,185 @@
+namespace monitors_panel.tests
+
+fn key(name: str) -> commands.Key { commands.Key { name: name.clone() } }
+fn area(x: f64, y: f64, width: f64, height: f64) -> placement.Rect { placement.Rect { x, y, width, height } }
+fn both() -> ask.Heard {
+    .Monitors([
+        monitors_panel.Monitor { index: 1, is_current: true, name: "Primary", display: placement.Display { id: 1, bounds: area(0.0, 0.0, 1920.0, 1080.0), work: area(0.0, 0.0, 1920.0, 1040.0), preview: area(120.0, 80.0, 1280.0, 820.0) } }
+        monitors_panel.Monitor { index: 2, is_current: false, name: "Studio", display: placement.Display { id: 2, bounds: area(1920.0, -360.0, 2560.0, 1440.0), work: area(1920.0, -360.0, 2560.0, 1400.0), preview: area(2040.0, -240.0, 1280.0, 820.0) } }
+    ])
+}
+fn picker() -> face.State {
+    let s = face.new_state()
+    s.is_ready = true
+    s.panel = .Monitors
+    monitors_panel.open(mut s)
+    monitors_panel.heard(mut s, both())
+    s
+}
+fn placed(step: placement.Step, size: Option<[i64; 2]>) -> ask.Heard { .Placed { step, opens: false, size } }
+fn bar() -> face.State {
+    let s = face.new_state()
+    s.is_ready = true
+    s.panel = .Placing
+    monitors_panel.open(mut s)
+    monitors_panel.heard(mut s, placed(.Start, .Some([1280, 820])))
+    s
+}
+/// What was asked of the rest of Glub.
+fn asks(s: face.State) -> Vec<ask.Ask> {
+    let out: Vec<ask.Ask> = []
+    for d in s.todo { if d is .Ask(q) { out.push(q.clone()) } }
+    out
+}
+fn place_it(step: placement.Step) -> ask.Ask { .Place { step, opens: false } }
+fn scene(s: face.State) -> ui.Scene<face.Msg> {
+    let w = ui.Scene.open<face.Msg>(512, s.wide, s.high)
+    w.prefer(.Instant)
+    w
+}
+fn click(mut w: ui.Scene<face.Msg>, mut s: face.State, x: f32, y: f32) {
+    w.input_with(mut s, .Move { x, y }, face.draw, face.on)
+    w.input_with(mut s, .Down { x, y }, face.draw, face.on)
+    w.input_with(mut s, .Up { x, y }, face.draw, face.on)
+    screen_tests.frames(mut w, mut s)
+}
+fn panel() -> ui.Id { ui.Id.root().child("glub").child("monitors").child("middle").child("panel") }
+fn map() -> ui.Id { panel().child("body").child("map") }
+fn monitor(i: u64) -> ui.Id { map().child("at$i").child("monitor") }
+fn is_near(a: f32, b: f32) -> bool { std.f32.abs(a - b) < 0.02 }
+
+test "the monitors lie as they do on the desk, and the one with the window is selected" {
+    let s = picker()
+    assert s.monitors.selected == 0
+    assert s.monitors.displays[1].name == "Studio" && !s.monitors.displays[1].is_current
+    let w = scene(s)
+    screen_tests.frames(mut w, mut s)
+    let m = screen_tests.place(w, map())
+    let one = screen_tests.place(w, monitor(0))
+    let two = screen_tests.place(w, monitor(1))
+    assert is_near(one.x - m.x, 1.0) && is_near(one.y - m.y, 87.79)
+    assert is_near(one.w, 462.86) && is_near(one.h, 260.36)
+    assert is_near(two.x - m.x, 463.86) && is_near(two.y - m.y, 1.0)
+    // The last one ends at the line around the map.
+    assert is_near(two.w, 616.14) && is_near(two.h, 347.14)
+}
+test "the letters and the arrows go around, and Enter moves the window and then sizes it" {
+    let s = picker()
+    let _ = monitors_panel.key(mut s, key("ArrowRight"))
+    assert s.monitors.selected == 1
+    let _ = monitors_panel.key(mut s, key("j"))
+    assert s.monitors.selected == 0
+    let _ = monitors_panel.key(mut s, key("k"))
+    assert s.monitors.selected == 1
+    assert !monitors_panel.key(mut s, commands.Key { name: "l", ctrl: true })
+    assert monitors_panel.key(mut s, key("Enter"))
+    // The place to go back to is noted before the window moves.
+    assert asks(s) == [place_it(.Start), .ToMonitor(2)]
+    // Once is enough.
+    let _ = monitors_panel.key(mut s, key("Enter"))
+    assert asks(s).len() == 2
+    monitors_panel.heard(mut s, placed(.Start, .Some([1280, 820])))
+    assert s.panel == .Monitors
+    monitors_panel.heard(mut s, .OnMonitor(true))
+    assert asks(s) == [place_it(.Start), .ToMonitor(2), place_it(.Look)]
+    monitors_panel.heard(mut s, placed(.Look, .Some([1100, 700])))
+    assert s.panel == .Placing
+    assert s.monitors.size == .Some([1100, 700])
+    let _ = monitors_panel.key(mut s, key("Enter"))
+    assert asks(s) == [place_it(.Start), .ToMonitor(2), place_it(.Look), place_it(.Keep)]
+}
+test "a number moves to that monitor at once, and one without a monitor does nothing" {
+    let s = picker()
+    assert !monitors_panel.key(mut s, key("3"))
+    assert monitors_panel.key(mut s, key("2"))
+    assert asks(s) == [place_it(.Start), .ToMonitor(2)]
+}
+test "a move that did not work asks for the monitors again" {
+    let s = picker()
+    let _ = monitors_panel.key(mut s, key("2"))
+    s.monitors.selected = 1
+    monitors_panel.heard(mut s, .OnMonitor(false))
+    assert asks(s) == [place_it(.Start), .ToMonitor(2), .Monitors]
+    monitors_panel.heard(mut s, both())
+    assert s.panel == .Monitors && s.monitors.selected == 0
+    assert monitors_panel.key(mut s, key("1"))
+    assert asks(s).len() == 5
+}
+test "a click on a monitor moves there, also under the ring of the selected one" {
+    for i in 0..2u64 {
+        let s = picker()
+        let w = scene(s)
+        screen_tests.frames(mut w, mut s)
+        let r = screen_tests.place(w, monitor(i))
+        click(mut w, mut s, r.x + r.w / 2.0, r.y + r.h / 2.0)
+        assert asks(s) == [place_it(.Start), .ToMonitor(i + 1)]
+    }
+}
+test "the map fits a small window" {
+    let s = picker()
+    s.wide = 920.0
+    s.high = 620.0
+    let w = scene(s)
+    screen_tests.frames(mut w, mut s)
+    let all = screen_tests.place(w, panel())
+    let m = screen_tests.place(w, map())
+    assert all.y >= 23.9 && all.y + all.h <= s.high - 23.9
+    assert m.x >= all.x && m.x + m.w <= all.x + all.w && m.y + m.h <= all.y + all.h - 50.0
+}
+test "nothing is drawn before the monitors are known" {
+    let s = face.new_state()
+    s.is_ready = true
+    s.panel = .Monitors
+    monitors_panel.open(mut s)
+    let w = scene(s)
+    screen_tests.frames(mut w, mut s)
+    assert w.rect_of(panel()) is .None
+    assert !monitors_panel.key(mut s, key("Enter"))
+}
+
+test "the bar moves with the letters and the arrows, and sizes with Shift" {
+    let s = bar()
+    assert s.monitors.size == .Some([1280, 820])
+    let _ = monitors_panel.key(mut s, key("h"))
+    let _ = monitors_panel.key(mut s, commands.Key { name: "ArrowDown", is_repeat: true })
+    let _ = monitors_panel.key(mut s, commands.Key { name: "L", shift: true })
+    assert asks(s) == [place_it(.Move(.Left)), place_it(.Move(.Down)), place_it(.Size(.Right))]
+    monitors_panel.heard(mut s, placed(.Size(.Right), .Some([1240, 800])))
+    assert s.monitors.size == .Some([1240, 800])
+    // Without an answer the last size stays.
+    monitors_panel.heard(mut s, placed(.Size(.Right), .None))
+    assert s.monitors.size == .Some([1240, 800])
+}
+test "it centers and fills once for each press" {
+    let s = bar()
+    let _ = monitors_panel.key(mut s, key("c"))
+    let _ = monitors_panel.key(mut s, key("f"))
+    let _ = monitors_panel.key(mut s, commands.Key { name: "f", is_repeat: true })
+    assert asks(s) == [place_it(.Center), place_it(.Fill)]
+}
+test "it keeps with Enter, but not with the one that chose the monitor" {
+    let s = bar()
+    let _ = monitors_panel.key(mut s, commands.Key { name: "Enter", is_repeat: true })
+    assert asks(s).is_empty()
+    let _ = monitors_panel.key(mut s, key("Enter"))
+    assert asks(s) == [place_it(.Keep)]
+}
+test "Escape puts the window back, and Tab goes nowhere" {
+    let s = bar()
+    assert monitors_panel.key(mut s, key("Tab"))
+    assert !monitors_panel.key(mut s, commands.Key { name: "h", alt: true })
+    assert asks(s).is_empty()
+    let _ = monitors_panel.key(mut s, key("Escape"))
+    assert asks(s) == [place_it(.Undo)]
+}
+test "a click beside the bar keeps the window, and one on it does nothing" {
+    let s = bar()
+    let w = scene(s)
+    screen_tests.frames(mut w, mut s)
+    let r = screen_tests.place(w, ui.Id.root().child("glub").child("placing").child("bottom").child("bar"))
+    assert r.w > 0.0 && is_near(r.y + r.h, s.high - 16.0)
+    click(mut w, mut s, r.x + 30.0, r.y + 10.0)
+    assert asks(s).is_empty()
+    click(mut w, mut s, 200.0, 200.0)
+    assert asks(s) == [place_it(.Keep)]
+}

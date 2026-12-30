@@ -1,0 +1,319 @@
+/// What pages say, which of them live, and what has to be put right after a change.
+namespace desk
+
+/// This many pages without a tile stay alive, so that going back to one does not load it again.
+const MAX_KEPT: u64 = 6
+/// How long a link that opened behind the page is told of.
+const CAPTURED_MS: i64 = 1800
+
+// ---------- what pages say ----------
+
+fn on_event(mut s: face.State, page: str, e: page_events.Event, can_back: bool, can_forward: bool) {
+    let tile = tile_size(s, page)
+    let now = s.now
+    let url = ""
+    // The view of a page that is gone can still have something to say.
+    if !s.pages.modify(page, { mut p =>
+        p.look.can_back = can_back
+        p.look.can_forward = can_forward
+        p.look.on(e)
+        p.status.on(e, tile, now)
+        p.matches.on(e, now)
+        p.picture.on(e, now)
+        url = p.look.url.clone()
+    }) { return }
+    match e {
+        .Pressed => {
+            s.is_answering = false
+            // The click gave it the keyboard.
+            s.desk.lets_go = true
+            press_tile(mut s, s.trail.tiles.pane_of(page))
+        }
+        // A field in the page has the caret only when the page has the keyboard.
+        .DomReady | .LoadStopped => if s.focus_page == page && s.page() == page && s.top() == .None {
+            s.focus_page = ""
+            s.context = .Normal
+            give_to(mut s, page)
+        }
+        _ => {}
+    }
+    for o in s.desk.watch.on(s.trail, page, url, e) { obey(mut s, o) }
+}
+/// Without the scaling of the monitor, which the host puts in with every event that has a place.
+fn tile_size(s: face.State, page: str) -> page_status.Tile {
+    for t in s.tiles {
+        if t.page != page { continue }
+        return page_status.Tile { width: (t.w - 14.0).to_f64(), height: (t.h - 14.0).to_f64(), scale: s.desk.scale }
+    }
+    page_status.Tile { width: s.wide.to_f64(), height: s.high.to_f64(), scale: s.desk.scale }
+}
+
+fn obey(mut s: face.State, o: page_events.Outcome) {
+    match o {
+        .SetAddress { page, url } => {
+            s.trail.set_url(page, url)
+            s.save()
+        }
+        .AddVisit { page, from, url, how } => add_visit(mut s, page, from, url, how)
+        .SetTitle { page, title } => if s.trail.set_info(page, title, "") { s.save() }
+        // The history is one file, and the next visit writes it anyway.
+        .NameVisit { page, title, url } => if !s.is_away() { saved.name_visit(mut s.visits, page, url, title) }
+        .SetIcon { page, icon } => if s.trail.set_info(page, "", icon) { s.save() }
+        .SetTyping(on) => {
+            if on && s.context == .Normal { s.context = .Insert } else if !on && s.context == .Insert { s.context = .Normal }
+        }
+        .Open { parent, url } => {
+            let page = s.trail.open_child(parent, url)
+            s.save()
+            follow_link(mut s, page)
+        }
+        .Show { page } => {
+            s.trail.set_active_page(page)
+            s.save()
+            follow_link(mut s, page)
+        }
+        .SetSound { page, is_playing } => {
+            if is_playing {
+                let paused = paused_at(s, page)
+                s.sounds.insert(page.clone(), face.Sound { is_playing: true, at: s.now, paused_at: paused })
+            } else { hold_sound(mut s, page, false) }
+        }
+        .FillWindow { tile } => {
+            s.trail.focus_pane(tile)
+            s.save()
+            s.full = tile.clone()
+            s.overview = .Closed
+            s.context = .Normal
+        }
+        .LeaveWindow { tile } => if s.full == tile { s.full = "" }
+        .CloseTile { tile } => {
+            let had_keyboard = s.trail.tiles.active == tile
+            s.trail.close_pane(tile, true)
+            s.save()
+            if had_keyboard { follow_link(mut s, s.page()) }
+        }
+        .MakeEmpty { page } => {
+            s.trail.reset_to_start(page)
+            s.save()
+        }
+        .GoBackTo { parent, forget, had_keyboard } => {
+            if had_keyboard { s.trail.set_active_page(parent) }
+            s.trail.forget_page(forget)
+            s.save()
+            if had_keyboard { s.focus_page = parent.clone() }
+        }
+    }
+}
+/// The page takes the place of the one with the link, and its keyboard too. Not that of a dialog.
+fn follow_link(mut s: face.State, page: str) {
+    if !(s.context is .Normal | .Insert) { return }
+    s.context = .Normal
+    s.focus_page = page.clone()
+}
+/// Private mode and the tour leave no traces.
+fn add_visit(mut s: face.State, page: str, from: str, url: str, how: visits.How) {
+    if s.is_away() { return }
+    let .Some(n) = s.trail.page(page) else { return }
+    let v = visits.Visit { id: "", page: page.clone(), area: s.trail.area_of(page), from: from.clone(), url: url.clone(), canonical: ""
+        title: n.title.clone(), favicon: n.favicon.clone(), at: s.now, how }
+    if saved.record(mut s.visits, move v) { s.todo.push(.SaveHistory) }
+}
+
+// ---------- which pages live ----------
+
+/// The pages that need a view, which is every page in a tile and a few that were in use before. A tile without a page
+/// needs none.
+pub fn alive(s: face.State) -> Vec<str> {
+    let out: Vec<str> = []
+    for id in drawn(s) { if !is_start(s, id) { out.push(id.clone()) } }
+    out
+}
+/// Under this name the host keeps the view of a page. The numbers of pages start again in private mode and in the tour, so
+/// the same page can stand for another view.
+pub fn view_name(s: face.State, page: str) -> str { "${space(s)}:$page" }
+/// Every page that is kept, in a tile, or in use. The later ones are drawn over the earlier ones.
+fn drawn(s: face.State) -> Vec<str> {
+    let out: Vec<str> = []
+    for id in s.kept { if s.trail.page(id).is_some() && !out.contains(id) { out.push(id.clone()) } }
+    for id in s.trail.tiles.order {
+        let .Some(c) = s.trail.tiles.columns.get_view_str(id) else { continue }
+        for p in c.panes { add_once(mut out, s, s.trail.tiles.page_in(p)) }
+    }
+    add_once(mut out, s, s.page())
+    out
+}
+fn add_once(mut all: Vec<str>, s: face.State, id: str) {
+    if id != "" && s.trail.page(id).is_some() && !all.contains(id) { all.push(id.clone()) }
+}
+fn keep_pages(mut s: face.State) {
+    let active = s.page()
+    if active != "" && !s.kept.contains(active) { s.kept.push(active.clone()) }
+    let count: u64 = 0
+    for id in s.kept { if s.trail.page(id).is_some() && !is_protected(s, id, active) { count += 1 } }
+    let too_many = count - std.num.min(count, MAX_KEPT)
+    let left: Vec<str> = []
+    for id in s.kept {
+        if s.trail.page(id).is_none() { continue }
+        if !is_protected(s, id, active) && too_many > 0 {
+            too_many -= 1
+            continue
+        }
+        left.push(id.clone())
+    }
+    s.kept = left
+}
+fn is_protected(s: face.State, id: str, active: str) -> bool { id == active || s.trail.tiles.pane_of(id) != "" }
+
+/// Makes `s.pages` the ones that need a view, and sends each to the address it was given.
+fn keep_views(mut s: face.State) {
+    let all = alive(s)
+    s.pages.retain { id, _ => all.contains(id) }
+    s.sounds.retain { id, _ => all.contains(id) }
+    s.desk.sent.retain { id, _ => all.contains(id) }
+    s.desk.policies.retain { id, _ => all.contains(id) }
+    s.desk.players.retain { id, _ => all.contains(id) }
+    for id in all {
+        let .Some(n) = s.trail.page(id) else { continue }
+        let url = n.url.clone()
+        let is_new = !s.pages.contains_str(id)
+        if is_new {
+            // The host opens the view with this address.
+            s.pages.insert(id.clone(), face.Page { look: page_status.View { url: url.clone(), is_loading: true }
+                status: page_status.new_status(true, s.now) })
+        }
+        // A page often reports the address that it has here already. Only a new one is somewhere to go.
+        if !(s.desk.sent.get_cloned_str(id) == .Some(url.clone())) {
+            s.desk.sent.insert(id.clone(), url.clone())
+            let must_go = false
+            let _ = s.pages.modify(id) { mut p =>
+                must_go = p.look.must_go(url)
+                if must_go { p.look.url = url.clone() }
+            }
+            if must_go { s.order(id, .Go(url)) }
+        }
+        tell_view(mut s, id)
+    }
+}
+/// How links behave in a page, and whether it is muted. The host starts every view without either.
+fn tell_view(mut s: face.State, id: str) {
+    let .Some(n) = s.trail.page(id) else { return }
+    let policy = page_scripts.Policy { opens_beside: !n.keeps_links, excluded: s.trail.excluded.clone() }
+    if !(s.desk.policies.get_cloned_str(id) == .Some(policy.clone())) {
+        s.desk.policies.insert(id.clone(), policy.clone())
+        s.order(id, .Follow(policy))
+    }
+    let is_muted = s.muted.ids.contains_str(id)
+    let must_say = false
+    let _ = s.pages.modify(id) { mut p => must_say = p.status.set_muted(is_muted) }
+    if must_say { s.order(id, .Mute(is_muted)) }
+}
+
+// ---------- after every change ----------
+
+/// Call this after every message and every key, before anything is drawn or done.
+pub fn settle(mut s: face.State) {
+    if !s.is_ready { return }
+    follow_tour(mut s)
+    welcome(mut s)
+    let is_away = s.is_away()
+    if s.desk.was_away && !is_away && (s.notice == moves.PRIVATE_LINK || s.notice == moves.TOUR_LINK) { s.notice = "" }
+    s.desk.was_away = is_away
+    if s.desk.links_waited && !is_held(s) { open_waiting(mut s) }
+
+    mend_overview(mut s)
+    if s.full != "" && s.trail.tiles.page_in(s.full) == "" { s.full = "" }
+    if s.searched != "" && !is_searching(s) { s.searched = "" }
+    if s.context != .Hints && s.desk.lettered != "" { clear_letters(mut s) }
+    s.offset = placement.view(s.trail, s.overview == .Tiles, if s.overview == .Tiles { 0 } else { s.offset }, s.full).offset
+
+    muted.follow(mut s.muted, s.trail, space(s))
+    keep_pages(mut s)
+    keep_views(mut s)
+    follow_fields(mut s)
+    follow_site(mut s)
+    s.strip = tour_panel.strip_high(s)
+    lay_out(mut s)
+
+    give_waiting(mut s)
+    // A panel that opened by itself, over a page that has the keyboard.
+    if s.wanted.is_some() && !s.todo.any({ d => d is .Focus(_) }) { s.todo.push(.Focus("")) }
+}
+/// Pages of private mode, and of each time the tour is laid out, count up from the same numbers.
+fn space(s: face.State) -> str {
+    if s.is_private() { return s.private.clone() }
+    if s.tour is .Some(t) { "tour-${t.scene}" } else { muted.NORMAL.clone() }
+}
+/// The page that was asked for gets the keyboard as soon as it is there.
+fn give_waiting(mut s: face.State) {
+    let page = s.page()
+    if s.focus_page == "" || s.context != .Normal || s.focus_page != page { return }
+    if !is_start(s, page) && !s.pages.contains_str(page) { return }
+    s.focus_page = ""
+    // Leaving Window Overview finishes the tour, and its last card has the keyboard then. A dialog keeps it when a link
+    // from another app opens a page behind it.
+    if s.top() == .None && !s.is_answering { to_page(mut s) }
+}
+/// The selected tile, Workspace and row of the Stash can be gone.
+fn mend_overview(mut s: face.State) {
+    if s.windows.is_editing != "" && s.windows.is_editing != s.trail.active_area { s.windows.is_editing = "" }
+    if s.overview == .Tiles && s.trail.tiles.page_in(s.windows.pane) == "" {
+        let active = s.trail.tiles.active.clone()
+        s.windows.pane = if active != "" { active } else { moves.first_pane(s.trail.tiles) }
+    }
+    if s.overview != .Workspaces { return }
+    if !s.trail.area_ids.contains(s.board.chosen) { s.board.chosen = s.trail.active_area.clone() }
+    if !s.board.is_on_stash { return }
+    let rows = s.trail.stash_rows(s.board.group)
+    if rows.is_empty() {
+        s.board.is_on_stash = false
+        s.board.stash = ""
+    } else if !rows.any({ r => r.id() == s.board.stash }) { s.board.stash = rows[0].id() }
+}
+/// A site panel shows what the page in use may use.
+fn follow_site(mut s: face.State) {
+    let page = s.page()
+    let at = if s.trail.page(page) is .Some(n) { "$page ${n.url} ${n.is_start}" } else { "" }
+    if at == s.desk.watched_at { return }
+    s.desk.watched_at = at
+    site_panel.watch(mut s)
+}
+
+// ---------- the fields in tiles ----------
+
+/// A field for an address gets the keyboard when it appears. When it loses it, letters are commands again.
+fn follow_fields(mut s: face.State) {
+    if s.desk.was_typing && !s.is_typing { start_panel.leave(mut s) }
+    let owner = field_owner(s)
+    let shown = [id.clone() for id in drawn(s) if is_start(s, id)]
+    if owner != "" && !shown.contains(owner) { shown.push(owner.clone()) }
+    let is_new = owner != "" && !s.desk.fields.contains(owner)
+    s.desk.fields = shown
+    if s.top() == .None && !s.is_answering && s.overview == .Closed {
+        if is_new && s.context is .Normal | .Insert {
+            s.context = .Insert
+            // What was typed over a page before is forgotten. In a tile without a page it stays.
+            if owner == NO_PAGE || owner == s.searched { start_panel.open(mut s) }
+            give_to_field(mut s, if owner == NO_PAGE { FIRST_FIELD } else { FIELD })
+            s.index.refresh(s.trail, s.visits)
+        } else if s.is_typing && !s.desk.was_typing && owner != "" { start_typing(mut s) }
+        else if !s.is_typing && s.desk.was_typing && owner != "" && s.wanted.is_none() { stop_typing(mut s) }
+    }
+    s.desk.was_typing = s.is_typing
+}
+/// The field for an address in a tile has the keyboard, or the line under it that offers to import bookmarks.
+pub fn start_typing(mut s: face.State) { if s.top() == .None && s.context == .Normal { s.context = .Insert } }
+/// It does not have it any more. A panel that covers it gives it back later.
+pub fn stop_typing(mut s: face.State) {
+    if s.top() != .None || s.context != .Insert { return }
+    s.context = .Normal
+    // After Escape the scene still has it in the field.
+    if s.is_typing { let_go(mut s) }
+}
+/// The keys of what is open without being a panel: the find bar, the field in a tile, and the strip of the tour. Ask it
+/// after the controls and before `keyed`.
+pub fn bar_key(mut s: face.State, k: commands.Key) -> bool {
+    if s.top() != .None || s.is_answering { return false }
+    if s.context == .Find { return bars_panel.key(mut s, k) }
+    if s.is_typing && field_owner(s) != "" { return start_panel.key(mut s, k) }
+    s.tour.is_some() && tour_panel.strip_key(mut s, k)
+}

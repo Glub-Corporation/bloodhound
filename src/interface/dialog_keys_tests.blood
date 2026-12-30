@@ -1,0 +1,294 @@
+namespace dialog_keys.tests
+
+/// Two panels with all kinds of controls. What is pressed comes as `Tile` with its name.
+struct App { s: face.State, pressed: Vec<str> = [], is_on: bool = false, choice: u64 = 0, long: u64 = 0, typed: str = "", is_lively: bool = true }
+
+fn draw(a: App, mut v: ui.View<face.Msg>) {
+    let s = a.s
+    let l = s.look
+    v.stack("glub", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        kit.button(mut v, "behind", "Behind", .Answer, l, .Tile("Behind"))
+        match s.panel {
+            .Settings => settings(mut v, a)
+            .Name => name(mut v, a)
+            .Address | .Placing => question(mut v, a)
+            _ => {}
+        }
+        if s.stopping.is_some() { question(mut v, a) }
+    }
+}
+fn question(mut v: ui.View<face.Msg>, a: App) {
+    let l = a.s.look
+    kit.backdrop(mut v, "q", l, .Close) { mut v =>
+        kit.dialog(mut v, "p", "A question", "icon:x", .Fixed { pt: 300.0 }, 0.0, l) { mut v =>
+            if a.is_lively {
+                kit.button(mut v, "first", "First", .Answer, l, .Tile("First"))
+                kit.button(mut v, "never", "Never", .Answer, l, .Tile("Never"), false)
+                kit.button(mut v, "last", "Last", .Main, l, .Tile("Last"))
+            }
+        }
+    }
+}
+fn name(mut v: ui.View<face.Msg>, a: App) {
+    let l = a.s.look
+    kit.backdrop(mut v, "n", l, .Close) { mut v =>
+        kit.dialog(mut v, "p", "A name", "icon:x", .Fixed { pt: 300.0 }, 0.0, l) { mut v =>
+            kit.field(mut v, "name", "Name", a.typed, .Boxed, l) { move text => .Tile("name:$text") }
+        }
+    }
+}
+fn settings(mut v: ui.View<face.Msg>, a: App) {
+    let s = a.s
+    let l = s.look
+    kit.backdrop(mut v, "s", l, .Close) { mut v =>
+        kit.dialog(mut v, "p", "Settings", "icon:x", .Fixed { pt: 500.0 }, 0.0, l) { mut v =>
+            kit.button(mut v, "go", "Go", .Soft, l, .Tile("Go"))
+            kit.check(mut v, "on", a.is_on, "On", "", 500.0, l, .Tile("On"))
+            face.choice(mut v, s, "choice", "Choice", ["Ask", "Allow"], a.choice, { i => .Tile("choice:$i") })
+            kit.field(mut v, "name", "Name", a.typed, .Boxed, l) { move text => .Tile("name:$text") }
+            kit.scroll(mut v, "list", l, ui.Insets.zero(), 0.0, .Fixed { pt: 100.0 }) { mut v =>
+                for i in 0..5u64 {
+                    kit.row(mut v, "row$i", "Row $i", .Pick, false, l, .Tile("Row $i")) { mut v => kit.row_words(mut v, "w", "Row $i", "", 300.0, l) }
+                }
+                kit.button(mut v, "low", "Low", .Soft, l, .Tile("Low"))
+                face.choice(mut v, s, "long", "Long", ["Ant", "Bee", "Bat", "Cat"], a.long, { i => .Tile("long:$i") })
+                for i in 0..2u64 {
+                    kit.button(mut v, "card$i", "Card $i", .Soft, l, .Tile("Card $i"))
+                    if i > 0 { kit.no_stop(mut v) }
+                }
+                kit.button(mut v, "last", "Last", .Soft, l, .Tile("Last"))
+            }
+        }
+    }
+}
+fn on(mut a: App, move msg: face.Msg, move cmds: ui.Cmds<face.Msg>) -> ui.Cmds<face.Msg> {
+    if msg is .Tile(what) {
+        let at = what.find(":") ?? what.len()
+        let of = what[0..at].clone()
+        let to = if at < what.len() { what[at + 1..].clone() } else { "" }
+        match of {
+            "On" => { a.is_on = !a.is_on }
+            "choice" => { a.choice = std.text.parse_u64(to) ?? 9 }
+            "long" => { a.long = std.text.parse_u64(to) ?? 9 }
+            "name" => { a.typed = to }
+            _ => {}
+        }
+        a.pressed.push(what.clone())
+    }
+    face.on(mut a.s, move msg, move cmds)
+}
+
+fn app(p: face.Panel, wanted: str = "") -> App {
+    let a = App { s: face.new_state() }
+    a.s.is_ready = true
+    a.s.panel = p
+    a.s.focus(wanted)
+    a
+}
+fn scene() -> ui.Scene<face.Msg> {
+    let w = ui.Scene.open<face.Msg>(512, 1280.0, 820.0)
+    w.prefer(.Instant)
+    w
+}
+fn step(mut w: ui.Scene<face.Msg>, mut a: App) {
+    let shell = ui.FakeShell {}
+    for _ in 0..3u64 {
+        let _ = w.step_with(a, mut shell, ui.OutlineText {}, draw)
+        kit.follow(mut w, mut a.s.look)
+        for i in dialog_keys.settle(mut w, mut a.s) { w.input_with(mut a, i, draw, on) }
+    }
+}
+fn open(p: face.Panel, wanted: str = "") -> (ui.Scene<face.Msg>, App) {
+    let a = app(p, wanted)
+    let w = scene()
+    step(mut w, mut a)
+    (w, a)
+}
+/// What the caller does with a key.
+fn turn(mut w: ui.Scene<face.Msg>, mut a: App, k: commands.Key) -> bool {
+    let t = dialog_keys.press(mut w, mut a.s, k)
+    if !t.then.is_empty() && w.wants_frame_now() {
+        let shell = ui.FakeShell {}
+        let _ = w.step_with(a, mut shell, ui.OutlineText {}, draw)
+    }
+    for i in t.then { w.input_with(mut a, i, draw, on) }
+    // The character of a key that nothing used.
+    if !t.is_used && a.s.is_typing && dialog_keys.is_character(k.name) && !k.ctrl { w.input_with(mut a, .Commit { text: k.name.clone() }, draw, on) }
+    step(mut w, mut a)
+    t.is_used
+}
+fn hit(mut w: ui.Scene<face.Msg>, mut a: App, name: str) -> bool { turn(mut w, mut a, commands.Key { name: name.clone() }) }
+fn last(a: App) -> str { if a.pressed.is_empty() { "" } else { a.pressed[a.pressed.len() - 1].clone() } }
+fn names(all: Vec<dialog_keys.Control>) -> str { std.text.join([c.name.clone() for c in all], " ") }
+fn find(w: ui.Scene<face.Msg>, a: App, name: str) -> dialog_keys.Control {
+    for c in dialog_keys.controls(w, a.s) { if c.name == name { return c.clone() } }
+    dialog_keys.Control { id: ui.Id.none(), name: "", kind: .Button, area: labels.Area { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }, is_stop: false, is_seen: false }
+}
+
+test "the controls are those of the panel on top, in the order of Tab, with what they are" {
+    let (w, a) = open(.Settings)
+    let all = dialog_keys.controls(w, a.s)
+    assert names(all) == "Go On Choice Name Low Long Card 0 Card 1 Last"
+    assert [c.kind for c in all] == [.Button, .Checkbox, .List, .Field, .Button, .List, .Button, .Button, .Button]
+    assert [c.is_stop for c in all] == [true, true, true, true, true, true, true, false, true]
+    assert find(w, a, "Go").is_seen && !find(w, a, "Last").is_seen
+    // The letter of a check box is for the box, however wide its row is.
+    assert find(w, a, "On").area.w <= 16.0 && find(w, a, "On").area.h <= 16.0
+    a.s.stopping = .Some(face.Stopping { count: 1, is_closing: true })
+    w.invalidate()
+    step(mut w, mut a)
+    assert names(dialog_keys.controls(w, a.s)) == "First Last"
+    a.s.stopping = .None
+    a.s.panel = .None
+    w.invalidate()
+    step(mut w, mut a)
+    assert names(dialog_keys.controls(w, a.s)) == "Behind"
+}
+
+test "a panel gets the keyboard, and Tab goes round in it both ways" {
+    let (w, a) = open(.Address)
+    assert a.s.focused == "First"
+    assert hit(mut w, mut a, "Tab") && a.s.focused == "Last"
+    assert hit(mut w, mut a, "Tab") && a.s.focused == "First"
+    assert turn(mut w, mut a, commands.Key { name: "Tab", shift: true }) && a.s.focused == "Last"
+    // This panel has these keys for itself.
+    assert !hit(mut w, mut a, "k") && !hit(mut w, mut a, "f")
+    assert a.s.focused == "Last" && !a.s.letters.is_shown()
+    assert hit(mut w, mut a, "Enter") && a.pressed.is_empty()
+    // On this one, Enter opens what is typed: it is not a button's.
+    assert a.s.focused == "Last" && hit(mut w, mut a, "Escape")
+}
+
+test "a name gets the keyboard, and a panel without controls keeps it" {
+    let (w, a) = open(.Settings, "Name")
+    assert a.s.focused == "Name" && a.s.is_typing && a.s.wanted.is_none()
+    a.s.focus("Low")
+    w.invalidate()
+    step(mut w, mut a)
+    assert a.s.focused == "Low" && !a.s.is_typing && find(w, a, "Low").is_seen
+    a.s.focus("Nothing of the kind")
+    w.invalidate()
+    step(mut w, mut a)
+    // It may still be on its way.
+    assert a.s.wanted.is_some()
+    a.s.now += 400
+    w.invalidate()
+    step(mut w, mut a)
+    assert a.s.focused == "" && w.focused().is_none()
+    a.is_lively = false
+    a.s.panel = .Address
+    a.s.focus("")
+    w.invalidate()
+    step(mut w, mut a)
+    assert a.s.focused == "" && hit(mut w, mut a, "Tab") && a.s.focused == ""
+}
+
+test "the arrows move, Enter presses, and H and L change a list" {
+    let (w, a) = open(.Settings)
+    assert hit(mut w, mut a, "ArrowDown") && a.s.focused == "On"
+    assert hit(mut w, mut a, "Enter") && a.is_on
+    assert hit(mut w, mut a, " ") && !a.is_on
+    assert turn(mut w, mut a, commands.Key { name: "Enter", is_repeat: true }) && !a.is_on
+    assert hit(mut w, mut a, "j") && a.s.focused == "Choice"
+    assert hit(mut w, mut a, "ArrowRight") && a.choice == 1
+    assert hit(mut w, mut a, "h") && a.choice == 0
+    assert hit(mut w, mut a, "h") && a.choice == 0
+    assert hit(mut w, mut a, "l") && a.choice == 1
+    assert hit(mut w, mut a, "l") && a.choice == 1 && a.s.focused == "Choice"
+    assert hit(mut w, mut a, "ArrowDown") && a.s.focused == "Name" && a.s.is_typing
+    // Letters belong to the field.
+    for k in ["k", "h", "f"] { assert !hit(mut w, mut a, k) }
+    assert a.typed == "khf" && a.s.focused == "Name" && !a.s.letters.is_shown()
+    assert hit(mut w, mut a, "ArrowUp") && a.s.focused == "Choice"
+    assert hit(mut w, mut a, "k") && hit(mut w, mut a, "K") && a.s.focused == "Go"
+    assert hit(mut w, mut a, "ArrowUp") && a.s.focused == "Go"
+    assert hit(mut w, mut a, "Enter") && last(a) == "Go"
+}
+
+test "a control that is scrolled away is scrolled to, and Tab goes past the others of its group" {
+    let (w, a) = open(.Settings, "Name")
+    for name in ["Low", "Long", "Card 0", "Last", "Go"] {
+        assert hit(mut w, mut a, "Tab")
+        assert a.s.focused == name && find(w, a, name).is_seen
+    }
+    assert turn(mut w, mut a, commands.Key { name: "Tab", shift: true }) && a.s.focused == "Last"
+    assert hit(mut w, mut a, "Enter") && last(a) == "Last"
+}
+
+test "F puts letters on what can be seen, and Escape takes only those away" {
+    let (w, a) = open(.Settings)
+    assert hit(mut w, mut a, "f") && a.s.letters.names == ["A", "S", "D", "F"]
+    let go = find(w, a, "Go").area
+    assert a.s.letters_at[a.s.letters.on[0]].x == go.x - 6.0 && a.s.letters_at[a.s.letters.on[0]].y == go.y - 8.0
+    assert hit(mut w, mut a, "Escape") && !a.s.letters.is_shown() && a.s.letters_at.is_empty()
+    assert a.pressed.is_empty()
+    assert hit(mut w, mut a, "f") && hit(mut w, mut a, "s")
+    assert a.is_on && a.s.focused == "On" && !a.s.letters.is_shown()
+    assert hit(mut w, mut a, "f") && hit(mut w, mut a, "d") && a.s.focused == "Choice" && a.s.list == ""
+    assert hit(mut w, mut a, "f") && hit(mut w, mut a, "F") && a.s.focused == "Name" && a.typed == ""
+    // Another key takes them away and does what it does.
+    assert hit(mut w, mut a, "ArrowUp") && hit(mut w, mut a, "f")
+    assert hit(mut w, mut a, "ArrowUp") && !a.s.letters.is_shown() && a.s.focused == "On"
+}
+
+test "the letters go when the panel changes, and with let_go" {
+    let (w, a) = open(.Settings)
+    assert hit(mut w, mut a, "f") && a.s.letters.is_shown()
+    a.s.panel = .Name
+    a.s.focus("")
+    w.invalidate()
+    step(mut w, mut a)
+    assert !a.s.letters.is_shown() && a.s.focused == "Name"
+    a.s.panel = .Settings
+    a.s.focus("")
+    w.invalidate()
+    step(mut w, mut a)
+    assert hit(mut w, mut a, "f") && a.s.letters.is_shown()
+    dialog_keys.let_go(mut a.s)
+    assert !a.s.letters.is_shown() && a.s.letters_at.is_empty()
+}
+
+test "an open list has all keys" {
+    let (w, a) = open(.Settings, "Long")
+    assert hit(mut w, mut a, "Enter") && a.s.list == "Long" && a.s.list_at == 0
+    assert hit(mut w, mut a, "ArrowDown") && a.s.list_at == 1
+    assert hit(mut w, mut a, "End") && a.s.list_at == 3
+    assert hit(mut w, mut a, "ArrowDown") && a.s.list_at == 3
+    assert hit(mut w, mut a, "b") && a.s.list_at == 1
+    assert hit(mut w, mut a, "b") && a.s.list_at == 2
+    assert hit(mut w, mut a, "Escape") && a.s.list == "" && a.long == 0 && a.s.focused == "Long"
+    assert hit(mut w, mut a, " ") && a.s.list == "Long"
+    assert hit(mut w, mut a, "c") && hit(mut w, mut a, "Enter") && a.long == 3 && a.s.list == ""
+    assert hit(mut w, mut a, "f") && a.s.letters.is_shown()
+}
+
+test "a text field is typed in, and has the keys that change text" {
+    let (w, a) = open(.Name)
+    assert a.s.is_typing && a.s.focused == "Name"
+    for k in ["p", "o", "n", "d", " ", "é"] { assert !hit(mut w, mut a, k) }
+    assert a.typed == "pond é"
+    assert hit(mut w, mut a, "Backspace") && a.typed == "pond "
+    assert hit(mut w, mut a, "Home") && hit(mut w, mut a, "Delete") && a.typed == "ond "
+    assert hit(mut w, mut a, "ArrowRight") && !hit(mut w, mut a, "x") && a.typed == "oxnd "
+    assert turn(mut w, mut a, commands.Key { name: "a", ctrl: true }) && !hit(mut w, mut a, "y") && a.typed == "y"
+    assert turn(mut w, mut a, commands.Key { name: "z", ctrl: true }) && a.typed == "oxnd "
+    // These are for the rest of Glub, unless the panel wants them.
+    assert !turn(mut w, mut a, commands.Key { name: "k", ctrl: true })
+    assert hit(mut w, mut a, "Escape")
+}
+
+test "a key shows where the keyboard is after a click" {
+    let (w, a) = open(.Settings)
+    let r = find(w, a, "On").area
+    for i in [ui.Input.Move { x: r.x + 9.0, y: r.y + 9.0 }, .Down { x: r.x + 9.0, y: r.y + 9.0 }, .Up { x: r.x + 9.0, y: r.y + 9.0 }] { w.input_with(mut a, i, draw, on) }
+    step(mut w, mut a)
+    assert a.is_on && a.s.focused == "On" && a.s.look.seen.focus.is_none()
+    assert !hit(mut w, mut a, "Shift") && a.s.look.seen.focus.is_none()
+    assert hit(mut w, mut a, "j") && a.s.look.seen.focus == find(w, a, "Choice").id
+}
+
+test "while the window is moved no key goes to a control" {
+    let (w, a) = open(.Placing)
+    let before = a.s.focused.clone()
+    assert hit(mut w, mut a, "Tab") && a.s.focused == before
+}

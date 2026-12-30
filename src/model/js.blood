@@ -1,0 +1,54 @@
+/// JSON of the files that Glub keeps, of the engine and of GitHub. Reading it never fails: what is missing or of
+/// another kind reads as empty, 0, false or null.
+namespace js
+
+pub fn parse(s: str) -> std.json.Value { std.json.Value.parse(s) ?? .Null }
+pub fn quote(s: str) -> str { std.json.encode(s) }
+pub fn list(items: Vec<str>) -> str { "[${std.text.join(items, ",")}]" }
+
+pub fn str(v: std.json.Value, key: str) -> str {
+    if v.get_view(key) is .Some(x) { x.as_str() ?? "" } else { "" }
+}
+/// A text, or None when there is none.
+pub fn text(v: std.json.Value, key: str) -> Option<str> {
+    if v.get_view(key) is .Some(x) { x.as_str() } else { .None }
+}
+pub fn num(v: std.json.Value, key: str) -> u64 {
+    if v.get_view(key) is .Some(x) { x.as_u64() ?? 0 } else { 0 }
+}
+pub fn int(v: std.json.Value, key: str) -> i64 {
+    if v.get_view(key) is .Some(x) { x.as_i64() ?? 0 } else { 0 }
+}
+pub fn float(v: std.json.Value, key: str, or: f64) -> f64 {
+    if v.get_view(key) is .Some(x) { x.as_f64() ?? or } else { or }
+}
+pub fn is(v: std.json.Value, key: str, want: bool) -> bool {
+    if v.get_view(key) is .Some(x) { (x.as_bool() ?? !want) == want } else { false }
+}
+/// A part of it as JSON text, `null` when it is not there.
+pub fn raw(v: std.json.Value, key: str) -> str {
+    if v.get_view(key) is .Some(x) { x.encode() } else { "null" }
+}
+pub fn get(v: std.json.Value, key: str) -> std.json.Value {
+    if v.get_view(key) is .Some(x) { x.to_owned() } else { .Null }
+}
+
+/// An object being written: `js.object().str("name", "Glub").num("view", 3).end()`.
+pub struct Object { priv text: str }
+pub fn object() -> Object { Object { text: "" } }
+pub fn Object.raw(move o: Object, key: str, value: str) -> Object {
+    let text = o.text
+    if !text.is_empty() { text.push(",") }
+    text.push("\"$key\":$value")
+    Object { text }
+}
+pub fn Object.str(move o: Object, key: str, value: str) -> Object { o.raw(key, quote(value)) }
+pub fn Object.num(move o: Object, key: str, value: u64) -> Object { o.raw(key, "$value") }
+pub fn Object.int(move o: Object, key: str, value: i64) -> Object { o.raw(key, "$value") }
+pub fn Object.flag(move o: Object, key: str, value: bool) -> Object { o.raw(key, "$value") }
+pub fn Object.end(move o: Object) -> str {
+    let s = "{"
+    s.push(o.text)
+    s.push("}")
+    s
+}

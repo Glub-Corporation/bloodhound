@@ -1,0 +1,165 @@
+/// Saved passwords and clearing browsing data. The engine keeps the passwords and fills them in; Glub only
+/// says whether it may save new ones. What the user clears is the profile of normal pages, never the interface's.
+namespace privacy
+
+/// Closing a page while the engine still asks "Save your password?" about it crashes the engine, and with it
+/// every page. A hidden page takes its question away, but not at once: 100 ms was too short, 250 ms was enough.
+const QUESTION_LEAVES: u64 = 1000
+pub const TIMER: u64 = 71
+
+const ALL_SITE: u64 = 0x80
+const DISK_CACHE: u64 = 0x100
+const PASSWORDS: u64 = 0x800
+
+pub struct State {
+    /// Saving has been on at some point since the start, so a page can have a question open.
+    asked: bool
+    /// Closed pages that the engine is not done with.
+    leaving: Vec<Leaving>
+    /// The window is hidden and about to be destroyed, since then.
+    ending: Option<u64>
+}
+@derive(Copy)
+pub struct Leaving { since: u64, v: view.View, finder: u64 }
+pub fn new_state() -> State { State { asked: false, leaving: [], ending: .None } }
+
+/// The first engine that has the password switch.
+const FIRST_WITH_PASSWORDS: u64 = 114
+/// From the version of an engine, like `143.0.3650.96 beta`.
+fn has_passwords(version: str) -> bool {
+    let parts = version.split(".")
+    (std.text.parse_u64(parts[0]) ?? 0) >= FIRST_WITH_PASSWORDS
+}
+
+/// The password switch of a surface's profile, or 0 when the engine is too old to have one.
+fn switch_of(wv: u64) -> u64 needs { std.Unsafe, win.Win } {
+    let profile = profile_of(wv)
+    let p = com.query(profile, slot.PROFILE6_ID)
+    com.release(profile)
+    p
+}
+pub fn profile_of(wv: u64) -> u64 needs { std.Unsafe, win.Win } {
+    let wv13 = com.query(wv, slot.WV13_ID)
+    let profile = com.object(wv13, slot.WV13_PROFILE)
+    com.release(wv13)
+    profile
+}
+
+/// Every page surface passes here before it loads anything.
+pub fn prepare(a: glub.App, wv: u64, private: bool) needs { std.Unsafe, win.Win } {
+    let on = !private && glub.files_of(a).saves_passwords()
+    if on { note_asked(a) }
+    let p = switch_of(wv)
+    let _ = com.set(p, slot.PROFILE6_SET_IS_PASSWORD_AUTOSAVE_ENABLED, on)
+    com.release(p)
+}
+fn note_asked(a: glub.App) { glub.edit(a) { mut c => c.closing_pages.asked = true } }
+
+pub fn password_settings(a: glub.App) -> settings_panel.Passwords needs { std.Unsafe, win.Win } {
+    // There may be no page to ask, only the engine.
+    let is_available = has_passwords(com.text(glub.env(a), slot.ENV_BROWSER_VERSION_STRING))
+    settings_panel.Passwords { is_available, is_saving: is_available && glub.files_of(a).saves_passwords() }
+}
+
+/// The setting is written first: a switch that shows "off" must still be off after a restart.
+pub fn set_password_saving(a: glub.App, on: bool) -> bool needs { std.Unsafe, win.Win } {
+    let s = glub.files_of(a)
+    let old = s.saves_passwords()
+    if !s.save_password_setting(on) { return false }
+    // One page is enough, they share the profile. With none open, the next one picks the setting up.
+    let .Some(v) = any_page(a) else { return true }
+    if on { note_asked(a) }
+    let p = switch_of(v.wv)
+    let set = com.set(p, slot.PROFILE6_SET_IS_PASSWORD_AUTOSAVE_ENABLED, on) >= 0 && com.flag(p, slot.PROFILE6_IS_PASSWORD_AUTOSAVE_ENABLED) == on
+    com.release(p)
+    if !set { let _ = s.save_password_setting(old) }
+    set
+}
+pub fn any_page(a: glub.App) -> Option<view.View> {
+    for id in view.ids(a) { if id != glub.SHELL && view.private_of(a, id).is_none() { return view.find(a, id) } }
+    .None
+}
+
+/// Closed means silent, even while the page is still there.
+pub fn hide(a: glub.App, v: view.View) needs { std.Unsafe, win.Win } {
+    view.show(a, v, false)
+    page.mute(v, true)
+}
+/// End a page that is already off the screen. Never at once: a page that has only just been made crashes the
+/// engine in the same way as one with a question.
+pub fn leave(a: glub.App, v: view.View, finder: u64) needs { win.Win } {
+    let now = win.Win.now()
+    glub.edit(a) { mut c => c.closing_pages.leaving.push(Leaving { since: now, v, finder }) }
+    start_timer(a)
+}
+fn start_timer(a: glub.App) needs { win.Win } { let _ = win.Win.set_timer(a.hwnd, TIMER, QUESTION_LEAVES.to_u32() + 20, 0) }
+/// The same for the whole window. Returns false when it can go right away.
+pub fn hide_window_first(a: glub.App) -> bool needs { std.Unsafe, win.Win } {
+    let asked = glub.peek(a) { c => c.closing_pages.asked }
+    if !asked { return false }
+    for id in view.ids(a) { if id != glub.SHELL { if view.find(a, id) is .Some(v) { hide(a, v) } } }
+    let now = win.Win.now()
+    glub.edit(a) { mut c => c.closing_pages.ending = .Some(now) }
+    let _ = win.Win.show_window(a.hwnd, 0)
+    start_timer(a)
+    true
+}
+pub fn on_timer(a: glub.App) needs { std.Unsafe, win.Win } {
+    let now = win.Win.now()
+    for l in take_leaving(a) {
+        if now - l.since >= QUESTION_LEAVES { end(a, l) } else { glub.edit(a) { mut c => c.closing_pages.leaving.push(l) } }
+    }
+    let ending = glub.peek(a) { c => c.closing_pages.ending }
+    let none_left = glub.peek(a) { c => c.closing_pages.leaving.is_empty() }
+    if ending is .Some(t) {
+        if now - t >= QUESTION_LEAVES {
+            glub.edit(a) { mut c => c.closing_pages.ending = .None }
+            let _ = win.Win.destroy_window(a.hwnd)
+        }
+    } else if none_left { let _ = win.Win.kill_timer(a.hwnd, TIMER) }
+}
+fn take_leaving(a: glub.App) -> Vec<Leaving> { glub.edit(a) { mut c => std.mem.replace(mut c.closing_pages.leaving, []) } }
+fn end(a: glub.App, l: Leaving) needs { std.Unsafe, win.Win } {
+    let _ = com.call(l.v.ctrl, slot.CTRL_CLOSE)
+    glub.edit(a) { mut c =>
+        for o in [l.finder, l.v.visual, l.v.wv, l.v.ctrl, l.v.comp] { c.let_go.push(o) }
+    }
+}
+/// The window is gone, and with it all that could be asked.
+pub fn end_all(a: glub.App) needs { std.Unsafe, win.Win } { for l in take_leaving(a) { end(a, l) } }
+
+/// Clears these kinds of data, and tells the interface how that went.
+pub fn clear(a: glub.App, what: ask.Kinds) needs { std.Unsafe, win.Win } {
+    if !what.sites && !what.cache && !what.passwords {
+        glub.tell(a, .Cleared { what, ok: false })
+        return
+    }
+    // A hidden surface of its own: there may be no normal page open, and closing the page that asked would lose
+    // the engine's answer.
+    glub.create_view(a, glub.next_popup(a), .None, .Clear { what })
+}
+pub fn clear_in(a: glub.App, v: view.View, what: ask.Kinds) needs { std.Unsafe, win.Win } {
+    let kinds = (if what.sites { ALL_SITE } else { 0 }) | (if what.cache { DISK_CACHE } else { 0 }) | (if what.passwords { PASSWORDS } else { 0 })
+    // When the engine refuses, it lets go of the callback, and that counts as no.
+    let _ = start_clearing(a, v.wv, kinds, .Ended(.Cleared { what, id: v.id }))
+}
+
+/// What the engine kept for the interface of older versions.
+pub fn old_profile(data: str) -> str { files.join(data, "engine\\EBWebView\\WV2Profile_shell") }
+/// Versions up to 0.4 let the engine keep every address typed into Glub, private ones too. Call this before the engine
+/// starts. The form history is all in these files, and the rest of the profile stays.
+pub fn delete_typed_addresses(data: str) needs { win.Win } {
+    let dir = old_profile(data)
+    // One that cannot be deleted now is there again at the next start.
+    for f in files.list(dir) { if f.name.starts_with("Web Data") { let _ = try files.remove(files.join(dir, f.name)) } }
+}
+fn start_clearing(a: glub.App, wv: u64, kinds: u64, move then: glub.Then) -> i32 needs { std.Unsafe, win.Win } {
+    let profile = profile_of(wv)
+    let profile2 = com.query(profile, slot.PROFILE2_ID)
+    let done = com.handler(a, slot.ID_CLEAR_BROWSING_DATA_COMPLETED_HANDLER, move then)
+    let hr = com.call2(profile2, slot.PROFILE2_CLEAR_BROWSING_DATA, kinds, done)
+    com.release(done)
+    com.release(profile2)
+    com.release(profile)
+    hr
+}

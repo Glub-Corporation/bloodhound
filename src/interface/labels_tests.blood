@@ -1,0 +1,112 @@
+namespace labels
+
+fn key(name: str) -> commands.Key { commands.Key { name: name.clone() } }
+fn shifted(name: str) -> commands.Key { commands.Key { name: name.clone(), shift: true } }
+fn held(name: str) -> commands.Key { commands.Key { name: name.clone(), is_repeat: true } }
+/// Go, On, Choice and Name.
+fn controls() -> Vec<Control> { [Control { kind: .Button }, Control { kind: .Checkbox }, Control { kind: .List }, Control { kind: .Field }] }
+fn press(mut l: Labels, name: str, focused: u64) -> Act { act(mut l, key(name), controls(), .Some(focused), false) }
+
+test "tab goes round in both directions" {
+    let two: Vec<Control> = [Control { kind: .Button }, Control { kind: .Button }]
+    assert first(two, .None) == .Focus(0)
+    assert first(two, .Some(1)) == .Focus(1)
+    assert first([], .None) == .FocusDialog
+    assert tab(key("Tab"), two, .Some(0)) == .Focus(1)
+    assert tab(key("Tab"), two, .Some(1)) == .Focus(0)
+    assert tab(shifted("Tab"), two, .Some(0)) == .Focus(1)
+    assert tab(shifted("Tab"), two, .None) == .Focus(1)
+    assert tab(key("Tab"), two, .None) == .Focus(0)
+    assert tab(key("Tab"), [], .None) == .FocusDialog
+    assert tab(key("Escape"), two, .Some(0)) == .Pass
+}
+
+test "of a group only one is a stop" {
+    let group: Vec<Control> = [Control { kind: .Button }, Control { kind: .Button, is_stop: false }, Control { kind: .Button }]
+    assert tab(key("Tab"), group, .Some(0)) == .Focus(2)
+    // From one that is no stop, Tab starts at the beginning.
+    assert tab(key("Tab"), group, .Some(1)) == .Focus(0)
+    let l = Labels {}
+    assert act(mut l, key("j"), group, .Some(0), false) == .Focus(2)
+    assert act(mut l, key("k"), group, .Some(1), false) == .Focus(0)
+}
+
+test "moves with the arrows, presses with enter and changes a list" {
+    let l = Labels {}
+    assert press(mut l, "ArrowDown", 0) == .Focus(1)
+    assert press(mut l, "Enter", 1) == .Press(1)
+    assert press(mut l, "j", 1) == .Focus(2)
+    assert press(mut l, "ArrowRight", 2) == .Choose { list: 2, by: 1 }
+    assert press(mut l, "h", 2) == .Choose { list: 2, by: -1 }
+    assert press(mut l, "Enter", 2) == .OpenList(2)
+    assert press(mut l, "ArrowDown", 2) == .Focus(3)
+    // Letters belong to the field, and so do the arrows along it.
+    for k in ["k", "h", "f", "ArrowLeft", "Enter", "Escape"] { assert press(mut l, k, 3) == .Pass }
+    assert press(mut l, "ArrowUp", 3) == .Focus(2)
+    // It stops at both ends.
+    assert press(mut l, "ArrowDown", 3) == .Focus(3)
+    assert press(mut l, "K", 0) == .Focus(0)
+    // The button's own Enter.
+    assert press(mut l, "Enter", 0) == .Pass
+    assert act(mut l, held("Enter"), controls(), .Some(1), false) == .Taken
+}
+
+test "shortcuts, open lists and texts keep their keys" {
+    let l = Labels {}
+    let k = commands.Key { name: "j", ctrl: true }
+    assert act(mut l, k, controls(), .Some(0), false) == .Pass
+    assert press(mut l, "Escape", 0) == .Pass
+    assert act(mut l, key("Escape"), controls(), .Some(2), true) == .ForList
+    let text: Vec<Control> = [Control { kind: .Text }, Control { kind: .Button }]
+    assert act(mut l, key("ArrowDown"), text, .Some(0), false) == .Pass
+    assert act(mut l, key("Tab"), text, .Some(0), false) == .Focus(1)
+}
+
+test "f puts letters on the controls, and escape takes only those away" {
+    let l = Labels {}
+    assert press(mut l, "f", 0) == .ShowLabels
+    assert act(mut l, held("f"), controls(), .Some(0), false) == .Taken
+    // Everything is on screen except the list.
+    l.show([0, 1, 3])
+    assert l.names == ["A", "S", "D"]
+    assert press(mut l, "Escape", 0) == .Taken
+    assert !l.is_shown()
+    assert press(mut l, "Escape", 0) == .Pass
+
+    l.show([0, 1, 3])
+    assert press(mut l, "a", 0) == .Press(0)
+    l.show([0, 1, 3])
+    assert press(mut l, "d", 0) == .Focus(3)
+    assert !l.is_shown()
+    // F is a letter like the others while they show, and this one leads nowhere.
+    l.show([0, 1, 3])
+    assert press(mut l, "f", 0) == .Taken
+    assert l.is_shown()
+    // Any other key takes them away and does what it always does.
+    assert press(mut l, "Shift", 0) == .Pass
+    assert l.is_shown()
+    assert press(mut l, "ArrowDown", 0) == .Focus(1)
+    assert !l.is_shown()
+}
+
+test "two letters when there are many" {
+    let many = given(27)
+    assert given(26)[25] == "M"
+    assert many[0] == "AA"
+    assert many[25] == "AM"
+    assert many[26] == "SA"
+    assert given(0).is_empty()
+
+    let buttons: Vec<Control> = Vec.filled(27, Control { kind: .Button })
+    let l = Labels {}
+    l.show([ i for i in 0..27u64 ])
+    assert act(mut l, key("s"), buttons, .None, false) == .Taken
+    assert l.is_faded(0) && !l.is_faded(26)
+    assert act(mut l, key("s"), buttons, .None, false) == .Taken
+    assert l.typed == "S"
+    assert act(mut l, key("Backspace"), buttons, .None, false) == .Taken
+    assert !l.is_faded(0)
+    let _ = act(mut l, key("s"), buttons, .None, false)
+    assert act(mut l, key("a"), buttons, .None, false) == .Press(26)
+}
+

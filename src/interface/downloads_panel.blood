@@ -1,0 +1,393 @@
+/// Downloads: the list, the card in the corner, and the question before Glub stops them.
+namespace downloads_panel
+
+pub struct State {
+    is_searching: bool = false
+    query: str = ""
+    /// The id of the marked download.
+    mark: str = ""
+    /// A program that the user is asked about before it is opened.
+    program: Option<download_text.File> = .None
+    /// What did not work.
+    notice: str = ""
+    card: Card = Card {}
+}
+/// The card in the corner. It outlives the list.
+struct Card {
+    /// What it told last.
+    news: Option<download_text.News> = .None
+    /// What it told when it was put away. When the download stops or starts again, that is news.
+    away: Option<download_text.News> = .None
+    /// Goes up with every news, so that a clock from before does not put away what came after it.
+    turn: u64 = 0
+}
+@derive(Eq)
+pub enum Msg {
+    Mark(str)
+    Act { id: str, what: download_text.Action }
+    GoToPage(str)
+    Search(str)
+    /// The answer about a program.
+    OpenProgram(bool)
+    /// The buttons of the card.
+    OnCard(download_text.Action)
+    PutCardAway
+    OpenList
+    CardIsOver(u64)
+    /// The answer to the question before downloads are stopped.
+    Stop(bool)
+}
+const SEARCH: str = "Search downloads"
+const DO_NOT_OPEN: str = "Do not open"
+
+// ---------- what happens ----------
+
+/// A fresh one, for when it opens: the mark on the first row, no search, no old message.
+pub fn open(mut s: face.State) {
+    s.downloads = State { card: std.mem.replace(mut s.downloads.card, Card {}) }
+    settle(mut s)
+    // Its keys are for the marked file, so none of its buttons has the keyboard.
+    desk.focus_panel(mut s)
+}
+pub fn on(mut s: face.State, move m: Msg) {
+    match move m {
+        .Mark(id) => { s.downloads.mark = id }
+        .Act { id, what } => act(mut s, id, what)
+        .GoToPage(id) => go(mut s, id)
+        .Search(text) => {
+            s.downloads.query = text
+            s.downloads.mark = ""
+        }
+        .OpenProgram(is_yes) => answer_program(mut s, is_yes)
+        .OnCard(what) => if on_card(s) is .Some(f) { tell(mut s, f.id, what) }
+        .PutCardAway => put_card_away(mut s)
+        .OpenList => {
+            if on_card(s) is .Some(f) && !download_text.is_active(f) { put_card_away(mut s) }
+            desk.open(mut s, .Downloads)
+        }
+        .CardIsOver(turn) => if turn == s.downloads.card.turn { put_card_away(mut s) }
+        .Stop(is_yes) => desk.stop_downloads(mut s, is_yes)
+    }
+    settle(mut s)
+}
+pub fn heard(mut s: face.State, move h: ask.Heard) {
+    match move h {
+        .Download(f) => download_text.update(mut s.files, move f)
+        .DownloadGone(id) => download_text.remove(mut s.files, id)
+        .Downloads(all) => download_text.add_older(mut s.files, move all)
+        .DownloadRefused(what) => s.downloads.notice = download_text.failure(what)
+        _ => return
+    }
+    settle(mut s)
+}
+/// Call this too when private mode starts or ends, because it has a list of its own.
+pub fn settle(mut s: face.State) {
+    // The first row is only the marked one until another download starts above it.
+    let rows = shown(s)
+    s.downloads.mark = if download_text.marked(rows, s.downloads.mark) is .Some(i) { rows[i].id.clone() } else { "" }
+
+    let all = mine(s)
+    let now: Option<download_text.News> = .None
+    let stays: Option<i64> = .None
+    if download_text.newest(all) is .Some(i) {
+        now = .Some(download_text.news(all[i]))
+        stays = download_text.stays(all[i])
+    }
+    if now == s.downloads.card.news { return }
+    let turn = s.downloads.card.turn + 1
+    s.downloads.card.news = now
+    s.downloads.card.turn = turn
+    if stays is .Some(ms) { s.after(ms, .Downloads(.CardIsOver(turn))) }
+}
+
+/// The downloads of this mode, in the order they are shown.
+fn mine(s: face.State) -> Vec<download_text.File> { download_text.list(s.files, s.is_private()) }
+fn shown(s: face.State) -> Vec<download_text.File> { download_text.find(mine(s), s.downloads.query) }
+fn file(s: face.State, id: str) -> Option<download_text.File> {
+    for f in s.files { if f.id == id { return .Some(f.clone()) } }
+    .None
+}
+fn marked(s: face.State) -> Option<download_text.File> { file(s, s.downloads.mark) }
+fn on_card(s: face.State) -> Option<download_text.File> {
+    let all = mine(s)
+    let at = download_text.newest(all) ?? return .None
+    if s.downloads.card.away == .Some(download_text.news(all[at])) { .None } else { .Some(all[at].clone()) }
+}
+fn put_card_away(mut s: face.State) { if on_card(s) is .Some(f) { s.downloads.card.away = .Some(download_text.news(f)) } }
+
+fn act(mut s: face.State, id: str, what: download_text.Action) {
+    s.downloads.mark = id.clone()
+    s.downloads.notice = ""
+    let .Some(f) = file(s, id) else { return }
+    // Opening it can change the PC, so the user is asked first.
+    if what == .Open && f.is_program {
+        s.downloads.program = .Some(f)
+        s.focus(DO_NOT_OPEN)
+        return
+    }
+    if what == .Remove { s.downloads.mark = download_text.after_removal(shown(s), id) }
+    tell(mut s, id, what)
+}
+fn tell(mut s: face.State, id: str, what: download_text.Action) { s.ask(.ForDownload { id: id.clone(), what }) }
+fn go(mut s: face.State, id: str) { if file(s, id) is .Some(f) { desk.go_to_download(mut s, f) } }
+fn answer_program(mut s: face.State, is_yes: bool) {
+    let .Some(f) = std.mem.replace(mut s.downloads.program, .None) else { return }
+    desk.focus_panel(mut s)
+    if is_yes { act(mut s, f.id, .OpenProgram) }
+}
+
+// ---------- keys ----------
+
+/// For this panel, ask this before the keys that every dialog has: J, K, F and the arrows are for the list here.
+pub fn key_first(mut s: face.State, k: commands.Key) -> bool {
+    s.stopping.is_none() && s.downloads.program.is_none() && own_key(mut s, k)
+}
+/// The keys of its own, after those that every dialog has. False when it has no use for this one. The question before
+/// downloads are stopped lies over it.
+pub fn key(mut s: face.State, k: commands.Key) -> bool {
+    if s.stopping.is_some() { return question_key(mut s, k) }
+    if s.downloads.program.is_none() { return own_key(mut s, k) }
+    if k.name != "Escape" { return false }
+    answer_program(mut s, false)
+    true
+}
+fn own_key(mut s: face.State, k: commands.Key) -> bool {
+    let is_shortcut = k.ctrl || k.alt || k.meta
+    match k.name {
+        "Tab" => return false
+        "Escape" => {
+            if s.downloads.is_searching { stop_searching(mut s) } else { desk.close(mut s) }
+            return true
+        }
+        "ArrowDown" => return move_mark(mut s, true)
+        "ArrowUp" => return move_mark(mut s, false)
+        "Enter" if s.is_typing => return k.is_repeat || run_key(mut s, "Enter")
+        _ => {}
+    }
+    if is_shortcut || s.is_typing { return false }
+    // These press the button that has the keyboard.
+    if k.name == " " || k.name == "Enter" && !s.look.seen.focus.is_none() { return false }
+    let name = if k.name.len() == 1 { k.name.lower() } else { k.name.clone() }
+    match name {
+        "d" => desk.close(mut s)
+        "f" => {
+            s.downloads.is_searching = true
+            s.focus(SEARCH)
+        }
+        "j" => { let _ = move_mark(mut s, true) }
+        "k" => { let _ = move_mark(mut s, false) }
+        // Holding a key must not cancel one file after another.
+        _ => if !k.is_repeat { let _ = run_key(mut s, name) }
+    }
+    true
+}
+fn stop_searching(mut s: face.State) {
+    s.downloads.is_searching = false
+    s.downloads.query = ""
+    settle(mut s)
+    desk.focus_panel(mut s)
+}
+fn move_mark(mut s: face.State, is_down: bool) -> bool {
+    let rows = shown(s)
+    let .Some(at) = download_text.marked(rows, s.downloads.mark) else { return true }
+    if (if is_down { at + 1 == rows.len() } else { at == 0 }) { return true }
+    s.downloads.mark = rows[if is_down { at + 1 } else { at - 1 }].id.clone()
+    s.downloads.notice = ""
+    true
+}
+/// Always true, so that a key without a use here does nothing else either.
+fn run_key(mut s: face.State, name: str) -> bool {
+    if name == "c" {
+        s.ask(.ForgetDownloads { is_private: s.is_private() })
+        return true
+    }
+    let .Some(f) = marked(s) else { return true }
+    if name == "g" && f.page != "" { go(mut s, f.id) }
+    if download_text.key_action(f, name) is .Some(what) { act(mut s, f.id, what) }
+    settle(mut s)
+    true
+}
+
+// ---------- the list ----------
+
+pub fn draw(mut v: ui.View<face.Msg>, s: face.State) {
+    let l = s.look
+    let all = mine(s)
+    let rows = shown(s)
+    let wide = std.num.min(832.0, s.wide - 48.0)
+    let title = kit.Panel { title: "Downloads", icon: "icon:download", w: .Fixed { pt: wide }, radius: kit.RADIUS_LG
+        max_h: std.num.min(736.0, s.high - 48.0), bare: true
+        about: if s.is_private() { "Private: leaving private mode forgets this list. The files stay." }
+            else { "Files you saved, in your Downloads folder" } }
+    let active = download_text.active_count(all)
+    let notice = if s.downloads.notice != "" { s.downloads.notice.clone() }
+    else { download_text.stop_notice(active, s.is_private()) }
+    let mark = marked(s)
+    kit.backdrop(mut v, "downloads", l, .Close) { mut v =>
+        kit.panel(mut v, "panel", title, l) { mut v =>
+            kit.top_bar(mut v, title.w, l) { mut v =>
+                v.col("in", ui.Box {}) { mut v =>
+                    kit.title_row(mut v, title, l)
+                    if s.downloads.is_searching { search(mut v, s) }
+                }
+            }
+            let ground = v.style(kit.body_style(l))
+            let pad = ui.Insets { left: 20.0, top: 9.6, right: 20.0, bottom: 20.0 }
+            v.col("body", ui.Box { h: .Fill, style: ground }) { mut v =>
+                kit.scroll(mut v, "list", l, pad, 0.0, .Fill) { mut v =>
+                    if rows.is_empty() {
+                        kit.empty(mut v, "empty", "icon:download",
+                            if all.is_empty() { "No downloads yet" } else { "No matching downloads" },
+                            if all.is_empty() { "Files you download will appear here." } else { "" }, l)
+                    } else {
+                        let room = wide - 42.0 - kit.bar_room(v, l)
+                        kit.joined(mut v, "files", l, 32.0, 7.2, { mut v =>
+                            for f in rows { row(mut v, f, f.id == s.downloads.mark, room, l) }
+                        }, 162.4)
+                    }
+                }
+                if notice != "" {
+                    v.col("notice", ui.Box { pad: ui.Insets { left: 20.0, top: 0.0, right: 20.0, bottom: 9.6 } }) { mut v =>
+                        kit.status(mut v, "text", notice, wide - 42.0, l)
+                    }
+                }
+            }
+            kit.key_hints(mut v, download_text.footer(all, mark, s.downloads.is_searching), l)
+        }
+    }
+    if s.downloads.program is .Some(f) { program(mut v, s, f) }
+}
+fn search(mut v: ui.View<face.Msg>, s: face.State) {
+    v.col("search", ui.Box { pad: ui.Insets { left: 16.0, top: 5.6, right: 16.0, bottom: 8.0 } }) { mut v =>
+        kit.field(mut v, "field", "Search files or websites", s.downloads.query, .Line, s.look,
+            { move text => .Downloads(.Search(text)) }, "icon:search", "Esc", SEARCH)
+    }
+}
+fn icon_of(f: download_text.File, done: str) -> str {
+    if f.status == .Completed { return done.clone() }
+    if download_text.has_problem(f) { "icon:triangle-alert" } else { "icon:download" }
+}
+fn ink_of(f: download_text.File, l: theme.Look) -> u32 {
+    match f.status { .Completed => l.good, .Interrupted => l.mark, .Refused => l.danger, _ => l.accent }
+}
+fn row(mut v: ui.View<face.Msg>, f: download_text.File, is_marked: bool, room: f32, l: theme.Look) {
+    let is_active = download_text.is_active(f)
+    let about = "${download_text.site(f)} · ${download_text.status_text(f)}"
+    let buttons = buttons_of(f)
+    let words = room - 25.6 - 39.2 - 12.8 - 12.8 - buttons.len().to_f32() * 38.4 + 4.8
+    kit.row(mut v, f.id, "${f.name}, $about", .Joined, is_marked, l, .Downloads(.Mark(f.id.clone()))) { mut v =>
+        kit.round_icon(mut v, "icon", icon_of(f, "icon:circle-check"), ink_of(f, l), is_marked, l)
+        v.col("words", ui.Box {}) { mut v =>
+            kit.row_words(mut v, "name", f.name, about, words, l)
+            if is_active {
+                v.spacer("gap", .Fixed { pt: 0.0 }, .Fixed { pt: 7.7 })
+                kit.progress(mut v, "share", (download_text.percent(f) ?? 10).to_f32() / 100.0, l.accent, l)
+            }
+        }
+        v.row("buttons", ui.Box { w: .Hug, gap: 4.8 }) { mut v =>
+            for b in buttons { kit.icon_button(mut v, b.icon, b.name, b.icon, l, .Downloads(b.msg.clone())) }
+        }
+    }
+    // J, K and the arrows go to the rows. Tab goes to their buttons.
+    kit.no_stop(mut v)
+}
+struct Button { name: str, icon: str, msg: Msg }
+fn button(name: str, icon: str, move msg: Msg) -> Button { Button { name: name.clone(), icon: icon.clone(), msg } }
+/// What stops it or keeps it going.
+fn first_button(f: download_text.File, make: |download_text.Action| -> Msg) -> Vec<Button> {
+    if f.status == .Running { return [button("Pause download", "icon:pause", make(.Pause))] }
+    let .Some(what) = download_text.continue_action(f) else { return [] }
+    let icon = match what { .Retry => "icon:rotate-ccw", .Decide => "icon:shield-question-mark", _ => "icon:play" }
+    [button(download_text.continue_label(what), icon, make(what))]
+}
+fn buttons_of(f: download_text.File) -> Vec<Button> {
+    let out = first_button(f) { what => .Act { id: f.id.clone(), what } }
+    if f.status == .Completed {
+        out.push(button("Open downloaded file", "icon:external-link", .Act { id: f.id.clone(), what: .Open }))
+        out.push(button("Show downloaded file in folder", "icon:folder-open", .Act { id: f.id.clone(), what: .Show }))
+    }
+    if f.page != "" { out.push(button("Return to source page", "icon:corner-up-left", .GoToPage(f.id.clone()))) }
+    let is_active = download_text.is_active(f)
+    out.push(button(if is_active { "Cancel download" } else { "Take off the list" }, "icon:x",
+        .Act { id: f.id.clone(), what: if is_active { .Cancel } else { .Remove } }))
+    out
+}
+fn program(mut v: ui.View<face.Msg>, s: face.State, f: download_text.File) {
+    kit.question(mut v, "program", kit.Question {
+        name: "Open a program", title: "This file can change your PC", safe: DO_NOT_OPEN.clone(), yes: "Open it anyway"
+        text: [kit.Part { text: f.name.clone(), is_strong: true }
+            kit.Part { text: " is a program or script from " }
+            kit.Part { text: download_text.sender(f), is_strong: true },
+            kit.Part { text: ". Open it only if you wanted it and trust that site." }]
+    }, s.look, s.wide, .Nothing, .Downloads(.OpenProgram(false)), .Downloads(.OpenProgram(true)))
+}
+
+// ---------- the card in the corner ----------
+
+pub fn draw_tray(mut v: ui.View<face.Msg>, s: face.State) {
+    let .Some(f) = on_card(s) else { return }
+    let l = s.look
+    let is_active = download_text.is_active(f)
+    // Little room beside it in a small window.
+    let away: f32 = if s.wide <= 640.0 { 12.0 } else { 24.0 }
+    let wide = if s.wide <= 640.0 { s.wide - 24.0 } else { std.num.min(416.0, s.wide - 48.0) }
+    let buttons = first_button(f) { what => .OnCard(what) }
+    buttons.push(if is_active { button("Cancel download", "icon:x", .OnCard(.Cancel)) }
+        else { button("Dismiss download", "icon:x", .PutCardAway) })
+    let left = wide - 2.0 - 12.0 - buttons.len().to_f32() * 38.4 + 4.8
+    kit.at_edge(mut v, "tray", .BottomRight, away) { mut v =>
+        kit.floating(mut v, "card", .Tray, .Fixed { pt: wide }, l) { mut v =>
+            if is_active { kit.tray_progress(mut v, (download_text.percent(f) ?? 16).to_f32() / 100.0, wide, l.accent) }
+            card(mut v, f, download_text.card_text(mine(s), f), left, l)
+            v.row("buttons", ui.Box { w: .Hug, gap: 4.8 }) { mut v =>
+                for b in buttons { kit.icon_button(mut v, b.icon, b.name, b.icon, l, .Downloads(b.msg.clone())) }
+            }
+        }
+        v.describe_label("Download tray")
+    }
+}
+fn card(mut v: ui.View<face.Msg>, f: download_text.File, about: str, wide: f32, l: theme.Look) {
+    let room = wide - 28.8 - 37.6 - 25.6 - 25.6
+    let bold = kit.words(l.text, kit.NORMAL, 19.5, ui.FACE_BOLD)
+    let name = kit.cut(mut v, f.name, bold.font, room)
+    v.row("open", ui.Box { w: .Fixed { pt: wide }, min_h: 68.7, gap: 12.8, align: .Center
+        pad: ui.Insets.xy(14.4, 12.8) }) { mut v =>
+        kit.ring(mut v, l, kit.RADIUS_LG, -6.0)
+        kit.tray_icon(mut v, "icon", icon_of(f, "icon:check"), ink_of(f, l), false, l)
+        v.col("words", ui.Box { gap: 2.4 }) { mut v =>
+            v.text("name", name, v.style(bold))
+            kit.block(mut v, "about", about, kit.words(l.muted, kit.SMALL, 18.0), room)
+        }
+        kit.key(mut v, "key", "D", l)
+    }
+    v.on_click(.Downloads(.OpenList))
+    v.describe_label("Open Downloads")
+}
+
+// ---------- before downloads are stopped ----------
+
+/// Asks before `count` downloads are stopped, by closing Glub or by leaving private mode. The answer goes to
+/// `desk.stop_downloads`.
+pub fn ask_stop(mut s: face.State, count: u64, is_closing: bool) {
+    s.stopping = .Some(face.Stopping { count, is_closing })
+    s.focus(stay(is_closing))
+}
+fn stay(is_closing: bool) -> str { if is_closing { "Keep Glub open" } else { "Stay in private mode" } }
+/// The keys of the question, after those that every dialog has.
+pub fn question_key(mut s: face.State, k: commands.Key) -> bool {
+    if k.name != "Escape" { return false }
+    desk.stop_downloads(mut s, false)
+    true
+}
+pub fn draw_question(mut v: ui.View<face.Msg>, s: face.State) {
+    let .Some(q) = s.stopping else { return }
+    let them = if q.count > 1 { "them" } else { "it" }
+    let text = if q.is_closing { "Closing Glub stops $them. Next time you can start $them again from Downloads." }
+    else { "Leaving private mode stops $them and forgets the list. Finished files stay in your Downloads folder." }
+    kit.question(mut v, "stop", kit.Question {
+        name: "Downloads are not finished"
+        title: if q.count > 1 { "${q.count} downloads are not finished" } else { "A download is not finished" }
+        text: [kit.Part { text }], safe: stay(q.is_closing)
+        yes: if q.is_closing { "Stop and close" } else { "Stop and leave" }
+    }, s.look, s.wide, .Nothing, .Downloads(.Stop(false)), .Downloads(.Stop(true)))
+}

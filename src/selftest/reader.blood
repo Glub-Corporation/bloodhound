@@ -1,0 +1,438 @@
+/// `reader`: the reader view, with real keys, on an article full of clutter, a page without one, a hostile one and
+/// a very long one.
+namespace glub.selftest
+
+
+const LIGHT: u64 = 1
+const DARK: u64 = 2
+
+fn Test.in_front(t: Test, p: view.View) -> view.View { reader.in_front(t.a, p) }
+fn Test.is_shown(t: Test, p: view.View) -> bool { view.is_visible(t.a, p.id) }
+/// Press R and wait for the reader to cover the page completely.
+fn Test.open_reader(t: Test, p: view.View) -> Option<view.View> needs { std.Unsafe, win.Win, Os } {
+    t.hold([VK_SHIFT], 0x52)
+    let ok = t.wait(10_000) { => !t.is_shown(p) && t.in_front(p).id != p.id }
+    t.idle(400)
+    if ok { Option<view.View>.Some(t.in_front(p)) } else { .None }
+}
+fn Test.is_back(t: Test, p: view.View) -> bool needs { std.Unsafe, win.Win, Os } { t.wait(5000) { => t.is_shown(p) && t.in_front(p).id == p.id } }
+/// Run in the reader's or page's isolated world, as the interface does.
+fn Test.run_in(t: Test, v: view.View, script: str) -> str needs { std.Unsafe, win.Win, Os } {
+    let slot = new_slot()
+    page.exec(t.a, v, script, .Test { slot })
+    match t.answer_in(slot) {
+        .Value(v) => v.encode()
+        .Failed(why) => why.clone()
+    }
+}
+fn profile_of(v: view.View) -> u64 needs { std.Unsafe, win.Win } {
+    let wv13 = com.query(v.wv, slot.WV13_ID)
+    let p = com.object(wv13, slot.WV13_PROFILE)
+    com.release(wv13)
+    p
+}
+fn Test.color_scheme(t: Test, v: view.View, scheme: u64) needs { std.Unsafe, win.Win, Os } {
+    let p = profile_of(v)
+    let _ = com.call1(p, slot.PROFILE_SET_PREFERRED_COLOR_SCHEME, scheme)
+    com.release(p)
+    t.idle(500)
+}
+/// Let the mouse rest there. The engine does not repeat a link it just told.
+fn Test.rest(t: Test, v: view.View, p: win.Point) needs { std.Unsafe, win.Win, Os } {
+    view.edit(t.a, v.id) { mut s => s.page.pointer = p }
+    let _ = com.call4(v.comp, slot.COMP_SEND_MOUSE_INPUT, 0x200, 0, 0, win.packed(p))
+    t.idle(700)
+}
+/// The address of a link that a tile shows, whole, also where the tile is too narrow for all of it. "" when none does.
+fn Test.link(t: Test) -> str {
+    let all = t.words()
+    t.state { s =>
+        let found = ""
+        for x in s.tiles {
+            let .Some(p) = s.pages.get_view_str(x.page) else { continue }
+            let .Some(l) = p.status.shown_link(s.now) else { continue }
+            // Of the site the end always stays, and what has no site is cut at its end.
+            let sure = if l.address.site == "" { short(l.address.rest, 8) } else {
+                l.address.site[l.address.site.floor_char_boundary(l.address.site.len() - std.num.min(l.address.site.len(), 8))..].clone()
+            }
+            if found == "" && all.contains(sure) { found = "${l.address.scheme}${l.address.site}${l.address.rest}" }
+        }
+        found
+    }
+}
+/// What stands beside the words to find.
+fn Test.count(t: Test) -> str {
+    layer.peek(t.a) { l =>
+        if part_named(l.scene, "Find in page") is .Some(i) {
+            let box = l.scene.slab.v.decl.parent[i].to_u64()
+            words_in(l.scene, l.scene.slab.v.decl.end[i].to_u64(), l.scene.slab.v.decl.end[box].to_u64()).trim().clone()
+        } else { "closed" }
+    }
+}
+fn Test.counts(t: Test, text: str) -> bool needs { std.Unsafe, win.Win, Os } { t.wait(3000) { => t.count() == text } }
+fn zoom_of(v: view.View) -> i32 needs { std.Unsafe, win.Win } { (com.float(v.ctrl, slot.CTRL_ZOOM_FACTOR) * 10.0 + 0.5).to_i32() }
+
+/// A picture that is easy to recognise: 640 by 260, a sky over a pond.
+fn photo() -> Vec<u8> {
+    let size: u32 = 640 * 260 * 3
+    let f: Vec<u8> = [0x42, 0x4D]
+    for n in [54 + size, 0, 54, 40, 640, 260, 1 | (24 << 16), 0, size, 0, 0, 0, 0] { for s in [0u32, 8, 16, 24] { f.push(((n >> s) & 0xff).to_u8()) } }
+    for y in 0..260u32 {
+        for x in 0..640u32 {
+            if y < 110 {
+                f.push((150 - y / 2).to_u8())
+                f.push(110)
+                f.push((40 + (x / 16 + y / 8) % 2 * 14).to_u8())
+            } else {
+                f.push(220)
+                f.push((180 + y / 6).to_u8())
+                f.push((120 + y / 3).to_u8())
+            }
+        }
+    }
+    f
+}
+
+pub fn Test.reader(mut t: Test) needs { std.Unsafe, win.Win, Os } {
+    let _ = t.until_shell()
+    let _ = t.skip_welcome()
+    t.offer("/reader-photo.png", photo(), "")
+    t.offer("/reader-photo.png?late", photo(), "")
+    let p = t.open("/reader-article")
+    let slot = new_slot()
+    page.exec_isolated(t.a, p, "for (;;);", 300, .Test { slot })
+    let said = t.answer_in(slot)
+    let stopped = if said is .Failed(why) { why.clone() } else { "" }
+    t.check("a search that takes too long is stopped", reader.ran_too_long(stopped), stopped)
+    t.color_scheme(p, LIGHT)
+    let _ = t.until(p, "document.images[0].naturalWidth===640")
+    t.shot("reader-1-page")
+    if !t.reads_and_leaves(p) { return }
+    if !t.dark_and_back(p) { return }
+    t.reader_links(p)
+
+    // --- no article ---
+    let none = t.open("/reader-none")
+    let _ = t.eval(none, "__changes.length=0")
+    t.hold([VK_SHIFT], 0x52)
+    let told = t.until_shows("No article found on this page.")
+    t.shot("reader-13-none")
+    t.check("a page without an article says so and stays", told && t.is_shown(none) && t.text(none, "__changes.join()") == "" && focused(t) == none.id, t.notice())
+
+    t.hostile_article()
+    t.long_articles()
+    t.private_reader()
+    t.color_scheme(t.open("/target?done"), 0)
+}
+
+const COMMENT_STATE: str = "JSON.stringify([scrollY,document.querySelector('#comment').value,history.length,innerWidth,innerHeight])"
+const LOOK: str = "(()=>{const s=getComputedStyle(document.documentElement);return s.getPropertyValue('--size')+' '+s.getPropertyValue('--width')})()"
+
+/// An article with clutter, and a half-filled form.
+fn Test.reads_and_leaves(mut t: Test, p: view.View) -> bool needs { std.Unsafe, win.Win, Os } {
+    let _ = t.eval(p, "document.querySelector('#comment').scrollIntoView({behavior:'instant',block:'center'})")
+    let at = t.point(p, "(()=>{const r=document.querySelector('#comment').getBoundingClientRect();return [r.left+40,r.top+20+scrollY]})()")
+    t.click_page(p, at[0], at[1])
+    t.type_text("Half a thought")
+    t.key(0x1B)
+    let before = t.eval(p, COMMENT_STATE)
+    let _ = t.eval(p, "__changes.length=0")
+    let opened = t.open_reader(p)
+    let .Some(r) = opened else {
+        t.check("R opens the reader", false, t.notice())
+        return false
+    }
+    t.shot("reader-2-light")
+    let text = t.text(r, "document.querySelector('article').innerText")
+    t.check("R shows the article", text.contains("Why ponds go quiet") && text.contains("The last paragraph"), text)
+    let clutter: Vec<str> = ["Subscribe now", "cookies", "Trending", "Half a thought", "Menu"]
+    t.check("without the clutter", !text.is_empty() && !clutter.any({ w => text.contains(w) }), text)
+    t.check("the reader has the keyboard", focused(t) == r.id && is_normal(t), "${focused(t)} ${t.scene_line()}")
+    let measure = t.point(r, "(()=>{const p=document.querySelector('article p:not([class])');const s=getComputedStyle(p);return [p.getBoundingClientRect().width/parseFloat(s.fontSize),parseFloat(s.fontSize)]})()")
+    t.check("lines are short and the text is large", measure[0] <= 34.5 && measure[1] >= 20.0, "${measure[0]} ${measure[1]}")
+    let pages = view.ids(t.a).len()
+    let refused = t.refuses_link(r)
+    t.idle(500)
+    t.check("a link dropped on the reader does nothing", refused && view.ids(t.a).len() == pages && t.in_front(p).id == r.id, "$refused $pages")
+
+    t.reader_keys(p, r)
+    t.reader_look(p, r)
+
+    // --- the address, and leaving ---
+    t.hold([VK_CONTROL], 0x4C)
+    let _ = t.until_panel(.Address) && t.until_typing()
+    let address = t.value()
+    t.key(0x1B)
+    t.idle(400)
+    t.check("the address is the page's own", address == t.url("/reader-article"), address)
+    let _ = t.eval(r, "scrollTo({top:700,behavior:'instant'})")
+    t.idle(400)
+    t.hold([VK_SHIFT], 0x52)
+    let ok = t.is_back(p)
+    t.idle(400)
+    t.shot("reader-6-back-on-page")
+    let after = t.eval(p, COMMENT_STATE)
+    t.check("R again brings the page back as it was", ok && after == before && view.find(t.a, r.id).is_none(), "$before $after")
+    let changes = t.text(p, "__changes.join()")
+    let hits = t.pages_hit("/reader-article").len()
+    t.check("the page was never changed or loaded again", changes == "" && hits == 1, "$changes $hits")
+    t.key(0x4A)
+    t.idle(500)
+    t.check("and has the keyboard", t.eval(p, COMMENT_STATE) != before, "${focused(t)}")
+    true
+}
+
+fn Test.reader_keys(mut t: Test, p: view.View, r: view.View) needs { std.Unsafe, win.Win, Os } {
+    t.key(0x4A)
+    t.key(0x4A)
+    t.idle(500)
+    let y = t.number(r, "scrollY")
+    t.check("j scrolls the reader", y > 100.0, "$y")
+    t.hold([VK_SHIFT], 0x47)
+    t.idle(900)
+    let all_there = t.wait(6000) { => t.eval(r, "[...document.images].filter(i=>i.naturalWidth==640).length") == "2" }
+    t.check("pictures are kept, also one the page loads late", all_there, t.eval(r, "JSON.stringify([...document.images].map(i=>[i.src.slice(0,60),i.naturalWidth]))"))
+    let asked = [h.clone() for h in t.pages_hit("/reader-photo.png") if h.contains("glub")]
+    t.check("nobody is told about the reader", asked.is_empty(), std.text.join(asked, " / "))
+    t.shot("reader-3-end")
+    t.key(0x47)
+    t.key(0x47)
+    let _ = t.wait(3000) { => t.eval(r, "scrollY") == "0" }
+    let _ = t.run_in(r, "addEventListener('copy',e=>{globalThis.__copied=String(getSelection());e.preventDefault()});dispatchEvent(new Event('copy',{cancelable:true}))")
+    // Only when our listener is there to catch it: the clipboard belongs to whoever uses this PC.
+    if t.run_in(r, "globalThis.__copied") == "\"\"" {
+        let _ = t.run_in(r, "getSelection().selectAllChildren(document.querySelector('h1'))")
+        t.hold([VK_CONTROL], 0x43)
+        let copied = t.run_in(r, "__copied")
+        t.check("Ctrl+C copies from the reader", copied == "\"Why ponds go quiet\"", copied)
+        let _ = t.run_in(r, "getSelection().removeAllRanges()")
+    } else { t.check("the copy test can catch the copy", false, "") }
+    t.hold([VK_SHIFT], 0xBB)
+    let larger = zoom_of(r)
+    let of_page = zoom_of(p)
+    t.key(0xBB)
+    t.check("+ and = zoom the reader and leave the page alone", larger == 11 && of_page == 10 && zoom_of(r) == 10, "$larger $of_page ${zoom_of(r)}")
+    t.hold([VK_CONTROL], 0x46)
+    let _ = t.until_on("Find in page")
+    t.type_text("dragonflies")
+    t.key(0x0D)
+    let found = t.wait(3000) { => t.number(r, "scrollY") > 0.0 }
+    t.shot("reader-4-find")
+    t.check("find goes to the word", found, t.eval(r, "scrollY"))
+    t.check("and counts in the article, not in the page under it", t.counts("1 of 1"), t.count())
+    t.key(0x1B)
+    t.idle(400)
+    t.check("Escape closes find and leaves the reader open", t.in_front(p).id == r.id, "")
+}
+
+fn Test.reader_look(mut t: Test, p: view.View, r: view.View) needs { std.Unsafe, win.Win, Os } {
+    t.key(0xBE)
+    t.key(0xBE)
+    t.hold([VK_SHIFT], 0xBC)
+    let now = t.text(r, LOOK)
+    t.shot("reader-5-larger")
+    t.check(". and < make the text larger and the lines shorter", now == "25px 29em", now)
+    let saved = t.saved("reader-v1.json")
+    t.check("and that is remembered", saved.contains("\"size\":4") && saved.contains("\"width\":1"), saved)
+
+    // --- where a link goes ---
+    let links: Vec<str> = []
+    for link in ["a[href*=\"read=1\"]", "a[href^=\"#\"]"] {
+        let at = t.point(r, "(()=>{const l=document.querySelector('$link');l.scrollIntoView({behavior:'instant',block:'center'});const b=l.getClientRects()[0];return [b.left+b.width/2,b.top+b.height/2]})()")
+        t.rest(r, win.Point { x: at[0].to_i32(), y: at[1].to_i32() })
+        links.push(t.link())
+    }
+    t.check("the reader shows where a link goes, and nothing for a note", links[0].contains("b.localhost") && links[1].is_empty(), seen(links))
+
+    // --- a note and back ---
+    let _ = t.eval(r, "scrollTo({top:0,behavior:'instant'})")
+    let _ = t.run_in(r, "document.querySelector('a[href^=\"#\"]').click()")
+    t.idle(400)
+    let noted = t.number(r, "scrollY")
+    t.key(0x48)
+    t.idle(600)
+    let back = t.number(r, "scrollY")
+    t.check("a note jumps down, and h jumps back", noted > 100.0 && back < noted && t.in_front(p).id == r.id, "$noted $back")
+}
+
+/// Dark, the place kept, and the ways out.
+fn Test.dark_and_back(mut t: Test, p: view.View) -> bool needs { std.Unsafe, win.Win, Os } {
+    t.color_scheme(p, DARK)
+    let opened = t.open_reader(p)
+    let .Some(r) = opened else {
+        t.check("R opens the reader again", false, "")
+        return false
+    }
+    let y = t.number(r, "scrollY")
+    t.check("the same article opens where the user was, with the same look", std.f64.abs(y - 700.0) < 60.0 && t.text(r, LOOK) == "25px 29em", "$y ${t.eval(r, LOOK)}")
+    t.shot("reader-7-dark-place")
+    t.key(0xBC)
+    t.key(0xBC)
+    t.hold([VK_SHIFT], 0xBE)
+    t.key(0x47)
+    t.key(0x47)
+    t.idle(900)
+    t.shot("reader-8-dark")
+    let area = t.rect(r)
+    let background = t.pixel(area.left + 30, area.bottom - 60)
+    let is_dark = true
+    for s in [16u32, 8, 0] { if ((background >> s) & 255).to_i32() - ((0x2A303Cu32 >> s) & 255).to_i32() > 2 || ((0x2A303Cu32 >> s) & 255).to_i32() - ((background >> s) & 255).to_i32() > 2 { is_dark = false } }
+    t.check("the reader is dark when pages are", is_dark, "$background")
+    let place = t.eval(p, "[history.length,scrollY]")
+    t.key(0x48)
+    t.check("h leaves the reader before it leaves the page", t.is_back(p) && t.eval(p, "[history.length,scrollY]") == place, place)
+    if t.open_reader(p).is_some() { t.key(0x1B) }
+    t.check("Escape leaves the reader", t.is_back(p), "")
+    if t.open_reader(p).is_some() { t.key(0x52) }
+    t.check("r leaves the reader and does not reload the page", t.is_back(p) && t.pages_hit("/reader-article").len() == 1, "${t.pages_hit("/reader-article").len()}")
+    true
+}
+
+const SPOT: str = "(()=>{const b=[...document.querySelectorAll('a')].find(a=>a.href.includes('read=2')).getClientRects()[0];return [b.left+b.width/2,b.top+b.height/2+scrollY]})()"
+fn Test.reader_links(mut t: Test, p: view.View) needs { std.Unsafe, win.Win, Os } {
+    t.hold([VK_SHIFT], 0x52)
+    let _ = t.wait(8000) { => !t.is_shown(p) }
+    t.idle(500)
+    let r = t.in_front(p)
+    let _ = t.eval(r, "scrollTo({top:0,behavior:'instant'})")
+    let before = t.eval(r, LOOK)
+    t.key(0xBE)
+    let after = t.eval(r, LOOK)
+    t.key(0xBC)
+    t.check("it opens again, ready for keys", r.id != p.id && before != after, "${r.id} $before $after")
+    let _ = t.eval(r, "scrollTo({top:0,behavior:'instant'})")
+    t.idle(300)
+    t.key(0x46)
+    t.idle(400)
+    t.shot("reader-10-hints")
+    t.key(0x41)
+    t.key(0x4C)
+    t.idle(1500)
+    t.shot("reader-11-beside")
+    let right = if t.page("/target?read=1") is .Some(v) { t.rect(v) } else { win.EMPTY }
+    t.check("F and a direction open a link beside the reader", right.left >= t.rect(r).right && view.is_visible(t.a, r.id) && !t.is_shown(p), "${show_rect(right)} ${show_rect(t.rect(r))}")
+    glub.focus(t.a, r.id)
+    t.hold([VK_ALT], 0x48) // Alt+H, back to the reader's tile
+    t.idle(300)
+    let at = t.point(r, SPOT)
+    t.click_page(r, at[0], at[1])
+    let branch = t.expect_page("/target?read=2")
+    let hits = t.pages_hit("/target?read=2")
+    t.check("a clicked link branches from the page, with one request and its referrer", branch.id != p.id && hits.len() == 1 && hits[0].contains("Referer: http://a.localhost"), std.text.join(hits, " / "))
+    t.shot("reader-12-branch")
+
+    let q = t.open("/reader-article?in-place")
+    page.set_policy(t.a, q, page_scripts.Policy { opens_beside: false })
+    let opened = t.open_reader(q)
+    if opened is .Some(shown) {
+        let spot = t.point(shown, SPOT)
+        t.click_page(shown, spot[0], spot[1])
+    }
+    let there = t.wait(5000) { => if t.page("/target?read=2") is .Some(v) { v.id == q.id } else { false } }
+    let n = t.pages_hit("/target?read=2").len()
+    t.idle(500)
+    t.key(0x48)
+    let home = t.wait(5000) { => if t.page("/reader-article?in-place") is .Some(v) { v.id == q.id } else { false } }
+    t.check("where links stay in place, the page goes there and h comes back to it", there && home && n == 2, "$there $home $n")
+}
+
+fn Test.hostile_article(mut t: Test) needs { std.Unsafe, win.Win, Os } {
+    let p = t.open("/reader-hostile")
+    let runs = t.wait(5000) { => t.pages_hit("/pwned?a.localhost").len() > 1 }
+    t.check("the hostile page does run its scripts in its own tile", runs, std.text.join(t.pages_hit("/pwned"), " / "))
+    let opened = t.open_reader(p)
+    let .Some(r) = opened else {
+        t.check("the hostile article opens", false, t.notice())
+        return
+    }
+    t.shot("reader-14-hostile")
+    // What is there, apart from what page.js puts there itself.
+    let bad = t.text(r, "(()=>{const bad=[];for(const e of document.querySelector('article').querySelectorAll('*')){if(/^(script|iframe|frame|object|embed|form|input|button|textarea|select|style|link|meta|base|svg|template|noscript|annotation-xml|audio|video)$$/i.test(e.localName))bad.push(e.localName);for(const a of e.attributes){if(!['id','class','dir','href','src','alt','width','height','loading','decoding','data-jump','colspan','rowspan','start','open'].includes(a.name))bad.push(e.localName+' '+a.name);if(['href','src'].includes(a.name)&&!/^(https?:|#|data:image)/.test(a.value))bad.push(a.value)}}return 'bad: '+bad.join(' ; ')})()")
+    let text = t.text(r, "document.querySelector('article').innerText")
+    t.check("nothing dangerous reaches the reader", bad == "bad: " && text.contains("Honest text one") && text.contains("Honest text two"), "$bad $text")
+
+    // The second lock: even with the cleaning out of the way, data for page.js cannot make anything else.
+    let _ = t.run_in(r, "document.querySelector('article').replaceChildren();__glubRead(JSON.stringify({body:[['script',{},'fetch(1)'],['iframe',{src:'https://x.test'}],['form',{},['input',{}]],['a',{href:'javascript:alert(1)',onclick:'x'},'link'],['img',{src:'javascript:1',onerror:'x'}],['p',{id:'x',style:'x',onclick:'x'},'<img src=x onerror=alert(1)>']],title:'<b>t</b>',site:'s'}),{},0)")
+    let made = t.text(r, "document.querySelector('article').innerHTML")
+    let forbidden: Vec<str> = ["<script", "<iframe", "<form", "javascript:", "onclick", "onerror=\""]
+    t.check("the builder makes only what is on its list", !forbidden.any({ w => made.contains(w) }) && made.contains("&lt;img src=x"), made)
+
+    // The third: markup forced straight into the page still cannot run, load or send anything.
+    let to = t.url("/pwned")
+    let _ = t.eval(r, "document.body.insertAdjacentHTML('beforeend','<img src=x: onerror=\"fetch(`$to?forced`)\"><iframe src=\"$to?forced-frame\"></iframe><style>body{background:url($to?forced-style)!important;outline:9px solid red}</style><a id=js href=\"javascript:fetch(`$to?forced-link`)\">x</a>');const s=document.createElement('script');s.textContent='fetch(`$to?forced-script`)';document.body.append(s);document.querySelector('#js').click()")
+    t.idle(1200)
+    let hits = [h.clone() for h in t.pages_hit("/pwned") if h.contains("forced") || first_line(h).contains("glub")]
+    t.check("and markup forced into it runs nothing and asks for nothing", hits.is_empty(), std.text.join(hits, " / "))
+    let channel = t.text(r, "[typeof glubHost,typeof __glubRead].join()")
+    let settings = com.object(r.wv, slot.WV_SETTINGS)
+    let messages = com.flag(settings, slot.SET_IS_WEB_MESSAGE_ENABLED)
+    com.release(settings)
+    t.check("no channel to Glub is in reach of the article", channel == "undefined,undefined" && settings != 0 && !messages, "$channel $messages")
+    t.hold([VK_SHIFT], 0x52)
+    let _ = t.is_back(p)
+}
+
+/// The interface must answer all the while, whether the page is read in the end or refused.
+fn Test.long_articles(mut t: Test) needs { std.Unsafe, win.Win, Os } {
+    t.long_article("/reader-long?20000", true)
+    t.long_article("/reader-long?120000", false)
+}
+fn Test.long_article(mut t: Test, path: str, is_read: bool) needs { std.Unsafe, win.Win, Os } {
+    let p = t.open(path)
+    t.idle(1500)
+    t.hold([VK_SHIFT], 0x52)
+    let start = win.Win.now()
+    let slowest: u64 = 0
+    let told = false
+    while win.Win.now() - start < 12_000 && t.is_shown(p) && !told {
+        let ask = win.Win.now()
+        // The interface has the same thread as the window, so nothing else can hold it up.
+        let _ = t.turn()
+        slowest = std.num.max(slowest, win.Win.now() - ask)
+        told = t.shows("too long for the reader")
+    }
+    say("      $path: ${win.Win.now() - start} ms, the interface answered within $slowest ms")
+    t.idle(300)
+    t.shot(if is_read { "reader-15-long" } else { "reader-16-too-long" })
+    t.check(if is_read { "a very long article opens, and Glub never freezes" } else { "a page beyond that is refused in one line" }, !t.is_shown(p) == is_read && told != is_read && slowest < 700, "${t.is_shown(p)} $told $slowest")
+    if is_read {
+        t.hold([VK_SHIFT], 0x52)
+        let _ = t.is_back(p)
+    }
+}
+
+fn Test.private_reader(mut t: Test) needs { std.Unsafe, win.Win, Os } {
+    let look = t.saved("reader-v1.json")
+    t.hold([VK_CONTROL, VK_SHIFT], 0x4E)
+    t.idle(1500)
+    let p = t.open("/reader-article?secret")
+    t.color_scheme(p, DARK)
+    let opened = t.open_reader(p)
+    let .Some(r) = opened else {
+        t.check("the reader opens in private mode", false, "")
+        return
+    }
+    t.key(0xBE)
+    let size = "getComputedStyle(document.documentElement).getPropertyValue('--size')"
+    let now = t.text(r, size)
+    t.shot("reader-17-private")
+    let profile = profile_of(r)
+    let is_private = com.flag(profile, slot.PROFILE_IS_IN_PRIVATE_MODE_ENABLED)
+    com.release(profile)
+    let of_page = view.private_of(t.a, p.id)
+    t.check("in private mode the reader is private too", is_private && of_page.is_some() && view.private_of(t.a, r.id) == of_page, "$is_private")
+    t.hold([VK_SHIFT], 0x52)
+    let _ = t.is_back(p)
+    let second = t.open_reader(p)
+    let again = if second is .Some(s) { t.text(s, size) } else { "" }
+    t.check("a text size chosen there lasts while it is open", now == "22px" && again == now, "$now $again")
+    glub.focus(t.a, glub.SHELL)
+    t.idle(300)
+    t.hold([VK_CONTROL, VK_SHIFT], 0x4E)
+    t.idle(2500)
+    let left: u64 = 0
+    for id in view.ids(t.a) { if view.private_of(t.a, id).is_some() { left += 1 } }
+    let is_clean = true
+    for f in ["workspace-v1.json", "activity-v1.json", "reader-v1.json"] { if t.saved(f).contains("secret") { is_clean = false } }
+    t.check("and leaves nothing behind", left == 0 && is_clean && t.saved("reader-v1.json") == look, "$left ${t.saved("reader-v1.json")}")
+}

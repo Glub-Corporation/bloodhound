@@ -1,0 +1,158 @@
+/// Everything the user has open: Workspaces, their tiles, the pages in them, how one page led to the next, the Stash
+/// and what was closed. An id or a text that is not there is "".
+namespace trail
+
+/// A page, or a folder from the first versions of Glub, which can still be in somebody's Workspaces.
+@derive(Eq)
+pub struct Node {
+    id: str
+    title: str
+    /// Somebody typed the title, so the page does not change it.
+    has_own_title: bool = false
+    note: str = ""
+    icon: str = ""
+    parent: str = ""
+    children: Vec<str> = []
+    is_active: bool = false
+    is_collapsed: bool = false
+    created_at: i64 = 0
+    landmark: Option<Landmark> = .None
+    is_folder: bool = false
+    url: str = ""
+    favicon: str = ""
+    /// A small picture of the page, as a `data:image/` address.
+    preview: str = ""
+    keeps_links: bool = false
+    /// A tile to type in, without a page so far.
+    is_start: bool = false
+    imported: Option<Imported> = .None
+}
+@derive(Eq)
+pub struct Landmark { pinned_at: i64, tags: Vec<str> }
+/// For a page of a Workspace made from bookmarks: the import, and the address it came with.
+@derive(Eq)
+pub struct Imported { id: str, url: str }
+
+/// A Workspace. The one in use has its pages and tiles in `State`; its own `roots`, `active` and `tiles` are from when it
+/// was last left.
+@derive(Eq)
+pub struct Area {
+    id: str
+    title: str
+    icon: str = ""
+    roots: Vec<str> = []
+    active: str = ""
+    is_collapsed: bool = false
+    created_at: i64 = 0
+    tiles: Layout = Layout {}
+    /// The import that made this Workspace out of a bookmarks folder.
+    import: str = ""
+}
+
+@derive(Copy, Eq)
+pub enum Way { Left, Right, Up, Down }
+@derive(Eq)
+pub struct Pane { id: str, page: str, created_at: i64 = 0, height: f64 = 1.0 }
+@derive(Eq)
+pub struct Column { id: str, panes: Vec<str>, active: str = "", width: f64 = 1.0 }
+/// Columns of tiles. Sizes are shares: a column of 2 is twice as wide as one of 1.
+@derive(Eq)
+pub struct Layout {
+    order: Vec<str> = []
+    columns: std.Map<str, Column> = std.Map.new()
+    panes: std.Map<str, Pane> = std.Map.new()
+    active: str = ""
+    next: i64 = 1
+}
+
+@derive(Eq)
+pub struct Stashed { id: str, page: str, from: str, at: i64 }
+
+/// One tile that was closed, with the sizes it had.
+@derive(Eq)
+pub struct ClosedTile { page: str, height: f64 = 1.0, width: f64 = 1.0 }
+/// One closing: a page, a branch or a Workspace. Reopening brings all of it back in one step.
+@derive(Eq)
+pub struct Closed {
+    title: str
+    /// The page that was in use, if it went with this step.
+    active: str = ""
+    /// The pages around the closed tiles, column by column, so they can go back between them.
+    columns: Vec<Vec<str>> = []
+    tiles: Vec<ClosedTile> = []
+    /// Pages taken out of the history as well. Empty when only tiles closed.
+    nodes: Vec<Node> = []
+    /// Where the first of `nodes` hung.
+    branch: Option<Branch> = .None
+    /// The Workspace itself, when that was closed.
+    area: Option<ClosedArea> = .None
+    stashed: Vec<Stashed> = []
+}
+@derive(Eq)
+pub struct Branch { area: str, index: u64, parent: str }
+@derive(Eq)
+pub struct ClosedArea { index: u64, value: Area }
+
+/// Bookmarks in named groups of the Stash. They are only names and addresses until one is opened.
+@derive(Eq)
+pub struct Bookmark {
+    id: str
+    title: str
+    url: str
+    /// The folder inside the group's own folder, or "".
+    folder: str = ""
+    import: str = ""
+}
+@derive(Eq)
+pub struct Group { id: str, title: str, links: Vec<Bookmark> }
+@derive(Eq)
+pub struct Import { id: str, source: str, at: i64 }
+@derive(Eq)
+pub struct Shelf { next: i64 = 1, imports: Vec<Import> = [], groups: Vec<Group> = [] }
+/// What an import will bring in. The ids and the import of its links are "" until then.
+@derive(Eq)
+pub struct Plan { source: str, at: i64, groups: Vec<Group>, areas: Vec<PlannedArea> }
+@derive(Eq)
+pub struct PlannedArea { title: str, pages: Vec<PlannedPage> }
+@derive(Eq)
+pub struct PlannedPage { title: str, url: str }
+
+@derive(Eq)
+pub struct State {
+    areas: std.Map<str, Area>
+    area_ids: Vec<str>
+    active_area: str
+    next_area: i64 = 2
+    nodes: std.Map<str, Node> = std.Map.new()
+    roots: Vec<str> = []
+    active: str = ""
+    next_node: i64 = 1
+    tiles: Layout = Layout {}
+    stashed: Vec<Stashed> = []
+    /// Sites whose links always open in the same tile.
+    excluded: Vec<str> = []
+    /// None until bookmarks were brought in once.
+    shelf: Option<Shelf> = .None
+    /// What was closed, newest last.
+    closed: Vec<Closed> = []
+    /// The search engine, which words typed in a tile go to. Saved with the settings and not with the Workspaces.
+    search: search.Setting = search.default_setting()
+}
+pub fn new_state() -> State {
+    let areas: std.Map<str, Area> = std.Map.new()
+    areas.insert("area-1", Area { id: "area-1", title: "Default", created_at: 1 })
+    State { areas, area_ids: ["area-1"], active_area: "area-1" }
+}
+/// The page or folder with this id.
+pub fn State.node(s: State, id: str) -> Option<view Node> { s.nodes.get_view_str(id) }
+/// The same, but only a page.
+pub fn State.page(s: State, id: str) -> Option<view Node> {
+    let .Some(n) = s.nodes.get_view_str(id) else { return .None }
+    if n.is_folder { .None } else { .Some(n) }
+}
+/// The tiles of a Workspace, in use or not.
+pub fn State.tiles_of(s: State, area: str) -> Option<view Layout> {
+    if area == s.active_area { return .Some(s.tiles) }
+    let .Some(a) = s.areas.get_view_str(area) else { return .None }
+    .Some(a.tiles)
+}

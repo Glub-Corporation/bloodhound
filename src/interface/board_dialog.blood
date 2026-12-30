@@ -1,0 +1,67 @@
+/// Naming a Workspace, and the questions before something is deleted.
+namespace board_panel
+
+const NAME: str = "Workspace name"
+const NAME_WIDE: f32 = 576.0
+
+pub fn draw_dialog(mut v: ui.View<face.Msg>, s: face.State) {
+    if s.panel is .Name { return naming(mut v, s) }
+    let yes: Msg = if s.board.deleting != "" { .DeleteArea } else { .DeleteStash }
+    kit.question(mut v, "delete", question(s), s.look, s.wide, face.Msg.Nothing, face.Msg.Close, face.Msg.Board(yes))
+}
+
+/// The question about what is to be deleted.
+fn question(s: face.State) -> kit.Question {
+    if s.board.deleting != "" {
+        let name = if s.trail.areas.get_view_str(s.board.deleting) is .Some(a) { a.title.clone() } else { "" }
+        if s.trail.area_ids.len() < 2 {
+            return kit.Question { name: "Delete $name?", title: "$name is your only Workspace", safe: "Close"
+                text: [kit.Part { text: "Glub needs at least one Workspace. Create another one before you delete this one." }] }
+        }
+        return kit.Question { title: "Delete $name?", safe: "Keep it", yes: "Delete Workspace"
+            text: [kit.Part { text: "This closes the Workspace and every page inside it. Ctrl+Shift+T brings it back." }] }
+    }
+    for r in s.trail.stash_rows(group_of(s, s.board.deleting_stash)) {
+        if r.id() != s.board.deleting_stash { continue }
+        match r {
+            .Page(card) => return kit.Question { title: "Delete stashed ${card.title}?", safe: "Keep it",
+                yes: "Delete stashed page"
+                text: [kit.Part { text: "This removes the tile from the Stash. Its page stays in History." }] }
+            .Group { title, count, .. } => return kit.Question { title: "Delete the group $title?", safe: "Keep it",
+                yes: "Delete group"
+                text: [kit.Part { text: "This removes its ${kit.count_of(count, "bookmark")} from the Stash. Pages you opened from them stay." }] }
+            .Link { link, .. } => return kit.Question { title: "Delete the bookmark ${link.title}?", safe: "Keep it",
+                yes: "Delete bookmark"
+                text: [kit.Part { text: "This removes it from the Stash. A page you opened from it stays." }] }
+        }
+    }
+    // It is gone already.
+    kit.Question { title: "", text: [kit.Part { text: "" }], safe: "Keep it" }
+}
+// The group a bookmark is in, because only an open group has its bookmarks in the list.
+fn group_of(s: face.State, link: str) -> str {
+    let .Some(shelf) = s.trail.shelf else { return "" }
+    for g in shelf.groups { if g.links.any({ l => l.id == link }) { return g.id.clone() } }
+    ""
+}
+
+fn naming(mut v: ui.View<face.Msg>, s: face.State) {
+    let l = s.look
+    let is_rename = s.board.renaming != ""
+    let title = if is_rename { "Rename Workspace" } else { "New Workspace" }
+    let does = if is_rename { "Rename" } else { "Create" }
+    let ground = v.style(kit.body_style(l))
+    kit.backdrop_from(mut v, "name", l, face.Msg.Close, 64.0, 0.88) { mut v =>
+        kit.panel(mut v, "panel", kit.Panel { title, icon: "icon:layers", w: .Fixed { pt: NAME_WIDE }, small: true },
+            l) { mut v =>
+            v.row("in", ui.Box { style: ground, gap: 12.0, align: .Center, pad: ui.Insets.all(20.0) }) { mut v =>
+                v.col("field", ui.Box { w: .Fill }) { mut v =>
+                    kit.field(mut v, "name", "Games, Research, Shopping...", s.board.name, .Alone, l,
+                        { move text => .Board(.Typed(text)) }, "", "", NAME)
+                }
+                kit.button(mut v, "done", does, .Soft, l, .Board(.NameDone), s.board.name.trim() != "", "", .Hug, 44.0)
+            }
+            kit.key_hints(mut v, hints.naming(is_rename), l)
+        }
+    }
+}

@@ -1,0 +1,246 @@
+/// Bookmarks brought over from another browser, and the groups they are kept in.
+namespace trail
+
+const MAX_ADDRESS: u64 = 4096
+const MAX_BOOKMARK_TITLE: u64 = 200
+const MAX_FOUND: u64 = 30
+
+/// The address if it is a web page, and "" for javascript:, file: and the like.
+pub fn web_address(text: str) -> str {
+    if address.cut(text, MAX_ADDRESS) != text { return "" }
+    let u = std.url.parse(text) ?? return ""
+    if u.scheme != "http" && u.scheme != "https" { return "" }
+    let href = u.href()
+    if href.len() <= MAX_ADDRESS { href } else { "" }
+}
+/// Control characters, and the ones that make text run the other way and look like something else.
+fn is_hidden(c: u32) -> bool {
+    c < 32 || (c >= 0x7f && c <= 0x9f) || c == 0x61c || c == 0x200e || c == 0x200f || (c >= 0x2028 && c <= 0x202e) || (c >= 0x2066 && c <= 0x2069) || c == 0xfeff
+}
+/// A title on one line and of a sensible length, or `or` when nothing is left of it.
+pub fn clean_title(text: str, or: str) -> str {
+    let line = ""
+    let is_gap = false
+    for c in address.cut(text, 4 * MAX_BOOKMARK_TITLE).chars() {
+        if is_hidden(c) || address.is_space(c) {
+            is_gap = true
+            continue
+        }
+        if is_gap && line != "" { line.push(" ") }
+        is_gap = false
+        line.push_scalar(c)
+    }
+    let title = address.cut(line, MAX_BOOKMARK_TITLE)
+    if title == "" { or.clone() } else { title }
+}
+
+pub fn State.count_bookmarks(s: State) -> u64 {
+    let n: u64 = 0
+    if s.shelf is .Some(shelf) { for g in shelf.groups { n += g.links.len() } }
+    n
+}
+/// The address each imported bookmark came with, also when its page has since moved on.
+pub fn State.imported_addresses(s: State) -> std.Set<str> {
+    let out: std.Set<str> = std.Set.new()
+    if s.shelf is .Some(shelf) { for g in shelf.groups { for l in g.links { let _ = out.insert(address.identity(l.url)) } } }
+    for n in s.nodes.values_view() { if n.imported is .Some(i) { let _ = out.insert(address.identity(i.url)) } }
+    out
+}
+pub fn State.find_bookmark(s: State, id: str) -> Option<Bookmark> {
+    let .Some(shelf) = s.shelf else { return .None }
+    for g in shelf.groups { for l in g.links { if l.id == id { return .Some(l.clone()) } } }
+    .None
+}
+
+@derive(Eq)
+pub struct FoundBookmark { group: str, group_title: str, link: Bookmark }
+/// Bookmarks with these words in their name, address or folder. Names that start with them come first.
+pub fn State.search_bookmarks(s: State, typed: str) -> Vec<FoundBookmark> {
+    let words = words_of(typed.lower())
+    let out: Vec<FoundBookmark> = []
+    let .Some(shelf) = s.shelf else { return out }
+    if words.is_empty() { return out }
+    let ranks: [Vec<FoundBookmark>; 3] = [[], [], []]
+    for g in shelf.groups {
+        for l in g.links {
+            let title = l.title.lower()
+            if !has_all("$title ${l.url} ${g.title} ${l.folder}".lower(), words) { continue }
+            let rank: u64 = if title.starts_with(words[0]) { 0 } else if has_all(title, words) { 1 } else { 2 }
+            if ranks[rank].len() < MAX_FOUND { ranks[rank].push(FoundBookmark { group: g.id.clone(), group_title: g.title.clone(), link: l.clone() }) }
+        }
+    }
+    for r in ranks { for f in r { if out.len() < MAX_FOUND { out.push(f.clone()) } } }
+    out
+}
+fn words_of(text: str) -> Vec<str> {
+    let spaced = ""
+    for c in text.chars() { spaced.push_scalar(if address.is_space(c) { 32 } else { c }) }
+    [w.clone() for w in spaced.split(" ") if w != ""]
+}
+fn has_all(text: str, words: Vec<str>) -> bool {
+    for w in words { if !text.contains(w) { return false } }
+    true
+}
+
+@derive(Eq)
+pub struct ImportLeft { id: str, source: str, at: i64, count: u64 }
+/// What each import brought that is still here, newest first.
+pub fn State.list_imports(s: State) -> Vec<ImportLeft> {
+    let out: Vec<ImportLeft> = []
+    let .Some(shelf) = s.shelf else { return out }
+    for i in shelf.imports {
+        let count: u64 = 0
+        for g in shelf.groups { for l in g.links { if l.import == i.id { count += 1 } } }
+        for n in s.nodes.values_view() { if n.imported is .Some(from) { if from.id == i.id { count += 1 } } }
+        if count > 0 { out.push(ImportLeft { id: i.id.clone(), source: i.source.clone(), at: i.at, count }) }
+    }
+    out.reverse()
+    out
+}
+
+/// Puts the chosen bookmarks away. The Workspace on screen stays as it is, and nothing loads. Gives the id of the import.
+pub fn State.import_bookmarks(mut s: State, plan: Plan) -> str {
+    if plan.groups.is_empty() && plan.areas.is_empty() { return "" }
+    let shelf = std.mem.replace(mut s.shelf, .None) ?? Shelf {}
+    let import = "import-${shelf.next}"
+    shelf.next += 1
+    for g in plan.groups {
+        let i = shelf.groups.find_index({ own => own.title.lower() == g.title.lower() }) ?? shelf.groups.len()
+        if i == shelf.groups.len() {
+            shelf.groups.push(Group { id: "group-${shelf.next}", title: g.title.clone(), links: [] })
+            shelf.next += 1
+        }
+        for l in g.links {
+            shelf.groups[i].links.push(Bookmark { id: "bookmark-${shelf.next}", import: import.clone(), ..l.clone() })
+            shelf.next += 1
+        }
+    }
+    shelf.imports.push(Import { id: import.clone(), source: plan.source.clone(), at: plan.at })
+    s.shelf = .Some(shelf)
+    for a in plan.areas { import_area(mut s, a, import) }
+    import
+}
+fn import_area(mut s: State, a: PlannedArea, import: str) {
+    let roots: Vec<str> = []
+    let tiles = Layout {}
+    for i in 0..a.pages.len() {
+        let id = "trail-${s.next_node}"
+        let url = a.pages[i].url.clone()
+        s.nodes.insert(id.clone(), Node { id: id.clone(), title: a.pages[i].title.clone(), url: url.clone(), created_at: s.next_node, imported: .Some(Imported { id: import.clone(), url }) })
+        s.next_node += 1
+        // Two columns, then a second page in the right one and in the left one.
+        if i == 3 { tiles.active = pane_at(tiles, 0, 0) }
+        tiles.add(id, if i < 2 { .Right } else { .Down })
+        roots.push(id)
+    }
+    tiles.active = pane_at(tiles, 0, 0)
+    let id = "area-${s.next_area}"
+    let active = if roots.is_empty() { "" } else { roots[0].clone() }
+    s.areas.insert(id.clone(), Area { id: id.clone(), title: a.title.clone(), roots, active, created_at: s.next_area, tiles, import: import.clone() })
+    s.next_area += 1
+    s.area_ids.push(id)
+}
+/// Opens a copy: a bookmark that left its group when used would be hard to find again.
+pub fn State.open_bookmark(mut s: State, id: str, area: str) -> str {
+    let .Some(b) = s.find_bookmark(id) else { return "" }
+    if !s.areas.contains_str(area) { return "" }
+    s.set_active_area(area)
+    let page = s.open_tile(b.url, .Right)
+    let _ = s.nodes.modify(page) { mut n => n.title = b.title.clone() }
+    page
+}
+
+/// Removes one bookmark, or a whole group. A group without bookmarks goes as well.
+pub fn State.delete_bookmarks(mut s: State, id: str) {
+    let shelf = std.mem.replace(mut s.shelf, .None) ?? return
+    shelf.groups.retain { g => g.id != id }
+    for g in mut shelf.groups { g.links.retain { l => l.id != id } }
+    shelf.groups.retain { g => !g.links.is_empty() }
+    s.shelf = .Some(shelf)
+}
+/// Takes one import back. Pages opened from it stay, and so does an imported page that was given a note, marked, stashed
+/// or used to go to another site.
+pub fn State.remove_import(mut s: State, id: str) {
+    let shelf = std.mem.replace(mut s.shelf, .None) ?? return
+    let count = shelf.imports.len()
+    shelf.imports.retain { i => i.id != id }
+    let is_known = shelf.imports.len() < count
+    if is_known {
+        for g in mut shelf.groups { g.links.retain { l => l.import != id } }
+        shelf.groups.retain { g => !g.links.is_empty() }
+    }
+    s.shelf = .Some(shelf)
+    if !is_known { return }
+
+    let stays: std.Set<str> = std.Set.new()
+    for n in s.nodes.values_view() { if !is_untouched(n, id) { let _ = stays.insert(n.id.clone()) } }
+    for e in s.stashed { let _ = stays.insert(e.page.clone()) }
+    keep_only(mut s, stays)
+
+    let left: Vec<str> = []
+    for area in s.area_ids {
+        if s.areas.get_view_str(area) is .Some(a) { if a.import != id || !a.roots.is_empty() { left.push(area.clone()) } }
+    }
+    if left.is_empty() { left.push(s.area_ids[0].clone()) }
+    s.areas.retain { area, _ => left.contains(area) }
+    s.area_ids = left
+    repair_areas(mut s.areas, s.nodes)
+    s.tiles.repair(s.nodes)
+    if !s.areas.contains_str(s.active_area) {
+        s.active_area = s.area_ids[0].clone()
+        s.active = ""
+        if s.areas.get_view_str(s.active_area) is .Some(a) { s.tiles = a.tiles.clone() }
+    }
+    if s.nodes.contains_str(s.active) { activate(mut s, s.active.clone()) } else { activate_tile(mut s) }
+}
+fn repair_areas(mut areas: std.Map<str, Area>, nodes: std.Map<str, Node>) { areas.for_each_mut { _, mut a => a.tiles.repair(nodes) } }
+fn is_untouched(n: Node, import: str) -> bool {
+    let .Some(from) = n.imported else { return false }
+    from.id == import && n.note == "" && n.landmark.is_none() && address.site_of(n.url) == address.site_of(from.url)
+}
+
+/// What was saved, without anything that does not look like it was written by this version.
+pub fn read_shelf(v: std.json.Value) -> Option<Shelf> {
+    let groups = js.get(v, "groups")
+    let imports = js.get(v, "imports")
+    if !groups.is_array() || !imports.is_array() { return .None }
+    let seen: std.Set<str> = std.Set.new()
+    let out = Shelf {}
+    for n in 0..imports.len() {
+        let i = imports.at(n) ?? .Null
+        let id = read_id(i, mut seen) ?? continue
+        let at = js.get(i, "importedAt").as_f64() ?? continue
+        out.imports.push(Import { id, source: clean_title(js.str(i, "source"), "Bookmarks"), at: at.to_i64() })
+    }
+    for n in 0..groups.len() {
+        let g = groups.at(n) ?? .Null
+        let id = read_id(g, mut seen) ?? continue
+        let saved = js.get(g, "links")
+        if !saved.is_array() { continue }
+        let links: Vec<Bookmark> = []
+        for m in 0..saved.len() {
+            let l = saved.at(m) ?? .Null
+            let url = web_address(js.str(l, "url"))
+            if url == "" { continue }
+            let own = read_id(l, mut seen) ?? continue
+            links.push(Bookmark { id: own, title: clean_title(js.str(l, "title"), address.site_of(url)), url, folder: clean_title(js.str(l, "folder"), ""), import: js.str(l, "importId") })
+        }
+        if !links.is_empty() { out.groups.push(Group { id, title: clean_title(js.str(g, "title"), "Bookmarks"), links }) }
+    }
+    out.next = std.num.max(js.int(v, "nextNumber"), 1)
+    for id in seen.items_view() { out.next = std.num.max(out.next, number_of(id) + 1) }
+    .Some(out)
+}
+/// An id that was not there before.
+fn read_id(v: std.json.Value, mut seen: std.Set<str>) -> Option<str> {
+    let id = js.text(v, "id")?
+    if seen.insert(id.clone()) { .Some(id) } else { .None }
+}
+/// 12 for `bookmark-12`, and 0 for an id without a number.
+fn number_of(id: str) -> i64 {
+    let parts = id.split("-")
+    if parts.len() < 2 { return 0 }
+    let n = std.num.parse_u64(parts[parts.len() - 1]) ?? return 0
+    // Counting on from a larger one would not be exact in a saved file.
+    if n < 9007199254740991 { n.to_i64() } else { 0 }
+}

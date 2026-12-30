@@ -1,0 +1,409 @@
+/// What every command does, and how panels, tiles and pages follow each other. It draws nothing.
+///
+/// This file has the keys and the panels. `desk_commands`: what a command does. `desk_pages`: what pages say, and which of
+/// them live. `desk_letters`: letters on a page, and sound. `desk_overview`: Window Overview, Workspaces and the Stash.
+/// `desk_start`: loading, saving, private mode, the tour, and what happens by itself. `desk_motion`: where the tiles are
+/// while they move.
+namespace desk
+
+const REOPEN: str = "Ctrl+Shift+T"
+/// How long the corner says how to get back what was just closed.
+const CLOSED_MS: i64 = 5000
+const FIELD: str = "Search or enter address"
+const FIRST_FIELD: str = "Start URL or search"
+const FIND_FIELD: str = "Find in page"
+
+/// What `desk` remembers between two turns.
+pub struct State {
+    /// The address that each page had when its view was last looked after.
+    sent: std.Map<str, str> = std.Map.new()
+    /// How links behave, as each view was last told.
+    policies: std.Map<str, page_scripts.Policy> = std.Map.new()
+    /// Only the active page can open a page, so there is one for all.
+    watch: page_events.Watch = page_events.Watch {}
+
+    stage: Stage = Stage {}
+
+    /// The interface has the keyboard, but none of its controls. Whoever steps the scene has to take it from them.
+    lets_go: bool = false
+    /// A field had the keyboard in the last turn.
+    was_typing: bool = false
+    /// The tiles that had a field for an address in the last turn.
+    fields: Vec<str> = []
+    /// The page whose site was looked up last, with its address.
+    watched_at: str = ""
+
+    /// The page that the letters are on, or were asked of.
+    lettered: str = ""
+    letters_look: i64 = 0
+    players: std.Map<str, Player> = std.Map.new()
+    players_asked: u64 = 0
+
+    /// Links from other apps that were not opened so far.
+    links: Vec<str> = []
+    links_waited: bool = false
+    /// The user said that the downloads of private mode may stop.
+    may_stop: bool = false
+    /// So that two private modes in the same moment are still two.
+    privates: u64 = 0
+    scenes: u64 = 0
+    /// Private mode or the tour was on in the last turn.
+    was_away: bool = false
+    /// The list of monitors is for opening the picker, and not for the open one.
+    monitor_asked: bool = false
+    /// How many of the screen's own pixels a point has. The host keeps it right.
+    scale: f64 = 1.0
+    /// The number that the host gave the view of each page. Downloads say with it where they came from.
+    views: std.Map<str, u64> = std.Map.new()
+}
+struct Player { n: u64, task: page_scripts.Task }
+const NO_PAGE: str = "-"
+
+// ---------- the keyboard ----------
+
+/// Only the last wish counts.
+fn give_to(mut s: face.State, page: str) {
+    s.todo.retain { d => !(d is .Focus(_)) }
+    if page != "" { s.wanted = .None }
+    s.todo.push(.Focus(page.clone()))
+    // Only one of them has the keyboard, so a control does not keep it while a page has it.
+    s.desk.lets_go = page != ""
+}
+/// Takes the keyboard from the page and from every control. Keys go to the interface then, and are commands.
+pub fn let_go(mut s: face.State) {
+    give_to(mut s, "")
+    s.wanted = .None
+    s.desk.lets_go = true
+}
+pub fn give_to_field(mut s: face.State, name: str) {
+    give_to(mut s, "")
+    s.focus(name)
+}
+/// Gives the keyboard to the panel in front itself, and to none of its controls. Its own keys work then.
+pub fn focus_panel(mut s: face.State) { let_go(mut s) }
+/// Gives the keyboard back to what had it before a panel took it.
+pub fn give_back(mut s: face.State) {
+    if s.top() != .None {
+        focus_panel(mut s)
+        return
+    }
+    match s.context {
+        .Normal => to_page(mut s)
+        .Insert => {
+            let field = field_name(s)
+            if field == "" { to_page(mut s) } else { give_to_field(mut s, field) }
+        }
+        .Find => give_to_field(mut s, FIND_FIELD)
+        _ => let_go(mut s)
+    }
+}
+/// The page in use, if there is something to press keys in. In a tile without a page, letters are commands.
+pub fn to_page(mut s: face.State) {
+    let page = s.page()
+    if page == "" || is_start(s, page) { let_go(mut s) } else { give_to(mut s, page) }
+}
+fn is_start(s: face.State, page: str) -> bool { if s.trail.page(page) is .Some(n) { n.is_start } else { false } }
+/// The field for an address that shows in the tile in use, or in an empty window. "" when there is none.
+fn field_name(s: face.State) -> str {
+    let owner = field_owner(s)
+    if owner == "" { "" } else if owner == NO_PAGE { FIRST_FIELD } else { FIELD }
+}
+fn field_owner(s: face.State) -> str {
+    let page = s.page()
+    if page == "" { return if shows_first_field(s) { NO_PAGE } else { "" } }
+    if s.overview != .Closed { return "" }
+    if is_start(s, page) || s.searched == page { page } else { "" }
+}
+/// Not behind the welcome: the field would take the keyboard from it.
+pub fn shows_first_field(s: face.State) -> bool {
+    s.is_ready && s.page() == "" && s.overview == .Closed && s.panel != .Welcome && !waits_for_welcome(s)
+}
+
+/// Which keys the host has to take from a page right now.
+pub fn mode(s: face.State) -> keys.Mode {
+    let top = s.top()
+    if top == .Control { return if s.is_typing { .Passthrough } else { .CenterNavigator } }
+    // Escape has to reach a field with suggestions, and closes them there.
+    if top != .None || s.is_answering || (s.is_typing && start_panel.is_open(s)) { return .Passthrough }
+    match s.context {
+        // The field of an empty window takes letters as well.
+        .Normal => if s.is_typing { .Insert } else { .Normal }
+        .Insert => .Insert
+        .Hints => .Hints
+        .CenterNavigator => .CenterNavigator
+        .TileDirection => .TileDirection
+        .TileOverview => .TileOverview
+        .MindMap => .MindMap
+        .Find | .Help | .History => .Passthrough
+    }
+}
+pub fn where_of(s: face.State) -> commands.Where {
+    let top = s.top()
+    let closing: Option<commands.Command> = .None
+    if top == .Help { closing = .Some(.ToggleHelp) }
+    if top == .History { closing = .Some(.ToggleHistory) }
+    commands.Where {
+        context: s.context
+        is_held: (top != .None && top != .Control) || s.is_answering
+        closing
+        is_typing: s.is_typing
+        has_page: s.page() != ""
+    }
+}
+/// A key that no control and no dialog used. True when Glub used it, so that nothing else may.
+pub fn keyed(mut s: face.State, k: commands.Key, is_from_page: bool) -> bool {
+    if !s.requests.is_empty() && keys.permission_shortcut(k) {
+        site_panel.take_keyboard(mut s)
+        return true
+    }
+    // A key of the page, but the strip of the tour is the next thing that Tab goes to.
+    if is_from_page && k.name == "Tab" && bar_key(mut s, k) { return true }
+    let at = where_of(s)
+    let is_taken = is_from_page || keys.shortcut(k, mode(s))
+    let press = if is_taken { s.keys.taken(k, at) } else { s.keys.unused(k, at) }
+    if press is .ForNavigator {
+        if is_from_page && control_panel.key(mut s, k) { return true }
+        press = s.keys.unused(k, at)
+    }
+    let .Run(c) = press else { return is_taken || s.keys.waiting != "" }
+    // The tour already shows each key, in the same corner. Asked before, because the command may end it.
+    let is_tour = s.tour.is_some()
+    if !carry_out(mut s, c) { return is_taken }
+    if !is_tour && commands.hud(c) is .Some(h) { s.show_key(h.action, h.combo, h.shown_for) }
+    true
+}
+
+// ---------- panels ----------
+
+/// For what goes away again and leaves the keys as they were. From one such surface to the next, the way back stays the
+/// one to where it began.
+fn enter(mut s: face.State, c: commands.Context) {
+    if !(s.context is .CenterNavigator | .Find | .Help | .History) { s.back_to = s.context }
+    if c != .CenterNavigator && s.panel == .Control { s.panel = .None }
+    s.context = c
+    give_to(mut s, "")
+}
+fn restore(mut s: face.State) {
+    s.context = s.back_to
+    give_back(mut s)
+}
+/// Before something opens in its place, which has to find the keys as they were before it.
+fn leave_control(mut s: face.State) {
+    if s.panel != .Control { return }
+    s.panel = .None
+    s.context = s.back_to
+}
+
+/// Opens a panel in the place of the one that is open, and gives it the keyboard.
+pub fn open(mut s: face.State, p: face.Panel) {
+    // A theme that was only tried goes back.
+    if s.panel == .Themes && p != .Themes { themes_panel.leave(mut s) }
+    match p {
+        .None => {
+            close(mut s)
+            return
+        }
+        .Help => {
+            // The keys that work here, and not those of the list of keys itself.
+            if s.context == .Help { s.context = .Normal }
+            enter(mut s, .Help)
+        }
+        .History => enter(mut s, .History)
+        .Monitors | .Placing => enter(mut s, .Help)
+        .Control => enter(mut s, .CenterNavigator)
+        .Settings | .Address => leave_control(mut s)
+        _ => {}
+    }
+    s.panel = p
+    // At its first control, unless the panel wants another one.
+    give_to_field(mut s, "")
+    match p {
+        .Address => start_panel.open(mut s)
+        .Control => control_panel.open(mut s)
+        .Downloads => downloads_panel.open(mut s)
+        .Finder => finder_panel.open(mut s)
+        .Help => help_panel.open(mut s)
+        .History => history_panel.open(mut s)
+        .Import => import_panel.open(mut s)
+        .Monitors | .Placing => monitors_panel.open(mut s)
+        .Settings => settings_panel.open(mut s)
+        .Site => site_panel.open(mut s)
+        .Themes => themes_panel.open(mut s)
+        .Name | .Question => board_panel.open(mut s)
+        .Welcome | .TourEnd => tour_panel.open(mut s)
+        // They open by themselves.
+        .None | .StopDownloads | .Update => {}
+    }
+}
+/// Closes the panel in front and gives the keyboard back to what was used before it.
+pub fn close(mut s: face.State) {
+    match s.top() {
+        .None => if s.context == .Find { close_find(mut s) } else { give_back(mut s) }
+        .StopDownloads => stop_downloads(mut s, false)
+        // Only its own answers close it.
+        .Update => {}
+        .Help | .History | .Monitors | .Placing | .Control => {
+            s.panel = .None
+            restore(mut s)
+        }
+        .Welcome => finish_welcome(mut s)
+        .TourEnd => leave_tour(mut s)
+        _ => close_plain(mut s)
+    }
+}
+/// For the ones that leave the keys as they are.
+fn close_plain(mut s: face.State) {
+    s.panel = if s.context == .CenterNavigator { .Control } else { .None }
+    s.board.name = ""
+    s.board.renaming = ""
+    s.board.stash_to_open = ""
+    s.board.deleting = ""
+    s.board.deleting_stash = ""
+    give_back(mut s)
+}
+fn toggle(mut s: face.State, p: face.Panel) { if s.panel == p { close(mut s) } else { open(mut s, p) } }
+/// The window was moved or sized, or put back.
+pub fn placed(mut s: face.State) {
+    if s.panel != .Placing && s.panel != .Monitors { return }
+    s.panel = .None
+    restore(mut s)
+}
+
+/// Escape takes back one step.
+fn take_back(mut s: face.State) {
+    if s.top() != .None || s.context == .Find {
+        close(mut s)
+        return
+    }
+    if is_searching(s) {
+        s.searched = ""
+        s.context = .Normal
+        to_page(mut s)
+        return
+    }
+    // Before anything the page is shown in, such as full screen.
+    if s.context == .Hints {
+        leave_letters(mut s)
+        return
+    }
+    if s.context == .TileDirection {
+        drop_waiting(mut s)
+        s.is_choosing_side = false
+        s.context = .Normal
+        return
+    }
+    if s.windows.is_editing != "" {
+        flush(mut s)
+        s.windows.is_editing = ""
+        s.context = .TileOverview
+        return
+    }
+    if s.full != "" {
+        s.full = ""
+        return
+    }
+    if s.overview != .Closed {
+        step_out(mut s)
+        return
+    }
+    let page = s.page()
+    if s.context == .Normal && s.pages.get_view_str(page) is .Some(p) { if p.look.is_loading { s.order(page, .Stop) } }
+    s.order(page, .CloseReader)
+    s.context = .Normal
+}
+fn is_searching(s: face.State) -> bool {
+    s.searched != "" && s.searched == s.page() && !is_start(s, s.searched) && s.overview == .Closed
+}
+
+// ---------- find ----------
+
+/// The next place with this text. The one before it with `is_back`.
+pub fn find(mut s: face.State, text: str, is_back: bool) {
+    if text != "" { s.order(s.page(), .Find { text: text.clone(), is_back }) }
+}
+pub fn close_find(mut s: face.State) {
+    s.order(s.page(), .StopFind)
+    s.bars.query = ""
+    restore(mut s)
+}
+
+// ---------- messages ----------
+
+/// Everything that is not for one panel.
+pub fn on(mut s: face.State, move m: face.Msg) {
+    match move m {
+        .Close => close(mut s)
+        .Run(c) => run(mut s, c)
+        .Heard(h) => heard(mut s, move h)
+        .Event { page, e, can_back, can_forward } => on_event(mut s, page, e, can_back, can_forward)
+        .Popup { from, url } => {
+            let next = s.desk.watch.on_new_window(s.trail, from, url)
+            if next is .Some(o) { obey(mut s, o) }
+        }
+        .Said { page, said } => on_said(mut s, page, said)
+        .Tile(pane) => press_tile(mut s, pane)
+        _ => {}
+    }
+}
+/// The mouse went down in a tile.
+fn press_tile(mut s: face.State, pane: str) {
+    let page = s.trail.tiles.page_in(pane)
+    if page == "" { return }
+    let was_active = page == s.page()
+    if s.overview == .Tiles { s.windows.pane = pane.clone() }
+    if !was_active || s.trail.tiles.active != pane {
+        s.trail.focus_pane(pane)
+        s.save()
+    }
+    // A field keeps its letters: it takes the keyboard itself.
+    if was_active && !is_start(s, page) && s.top() == .None { s.context = .Normal }
+}
+
+fn heard(mut s: face.State, move h: ask.Heard) {
+    match h {
+        .Workspaces { text, is_lost } => on_workspaces(mut s, text, is_lost)
+        .History(v) => if !s.is_away() { s.visits = v.clone() }
+        .HistoryForgotten(ok) => {
+            on_cleared(mut s, ok)
+            settings_panel.heard(mut s, h)
+        }
+        .LinksCame => if s.is_ready { s.ask(.Links) }
+        .Links(all) => take_links(mut s, all.clone())
+        .Player { page, n, said } => on_player(mut s, page, n, said)
+        .Picture { page, n, picture } => on_picture(mut s, page, n, picture)
+        .Reader(r) => {
+            let text = r.notice()
+            if text == "" { s.notice = "" } else { s.say(text, page_status.READER_NOTICE_MS) }
+        }
+        .Downloads(_) | .Download(_) | .DownloadGone(_) | .DownloadRefused(_) => downloads_panel.heard(mut s, h)
+        .CloseHeld(count) => downloads_panel.ask_stop(mut s, count, true)
+        .Update(_) | .UpdateDone => update_panel.heard(mut s, h)
+        .Monitors(all) if s.desk.monitor_asked => on_monitors(mut s, all)
+        .Placed { opens: true, size, .. } => if size.is_some() {
+            open(mut s, .Placing)
+            monitors_panel.heard(mut s, h)
+        }
+        .Monitors(_) | .OnMonitor(_) | .Placed { .. } => monitors_panel.heard(mut s, h)
+        .BookmarkSources(_) | .Bookmarks { .. } | .BookmarkFile(_) => import_panel.heard(mut s, h)
+        .Copied { .. } => themes_panel.heard(mut s, h)
+        .PermissionsChanged | .BlockingChanged | .Remembered(_) => {
+            site_panel.heard(mut s, h.clone())
+            settings_panel.heard(mut s, h)
+        }
+        .PermissionSet { .. } => if s.panel == .Settings { settings_panel.heard(mut s, h) } else { site_panel.heard(mut s, h) }
+        .Requests(_) | .Protection { .. } | .Protected { .. } => site_panel.heard(mut s, h)
+        .IsDefault(_) | .DefaultApps(_) | .Passwords(_) | .PasswordsSaved { .. } | .Cleared { .. } | .Blocking(_) | .Blocked(_) |
+        .BlockedAgain { .. } => settings_panel.heard(mut s, h)
+    }
+}
+/// With one monitor there is nothing to pick, and the keys move the window at once.
+fn on_monitors(mut s: face.State, all: Vec<monitors_panel.Monitor>) {
+    s.desk.monitor_asked = false
+    if s.panel == .Placing { return }
+    if all.len() < 2 {
+        s.ask(.Place { step: .Start, opens: true })
+        return
+    }
+    open(mut s, .Monitors)
+    monitors_panel.heard(mut s, .Monitors(all.clone()))
+}

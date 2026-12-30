@@ -1,0 +1,231 @@
+/// The Stash at the side of the Workspaces.
+namespace board_panel
+
+const PAGE_HIGH: f32 = 81.0
+const GROUP_HIGH: f32 = 38.5
+const LINK_HIGH: f32 = 53.2
+const MORE_HIGH: f32 = 17.4
+const ROW_GAP: f32 = 11.2
+
+/// One line of the list: a row, or how many are left out here.
+enum Line { Row(trail.StashRow), More(str) }
+fn Line.high(x: Line) -> f32 {
+    match x {
+        .More(_) => MORE_HIGH
+        .Row(r) => match r { .Page(_) => PAGE_HIGH, .Group { .. } => GROUP_HIGH, .Link { .. } => LINK_HIGH }
+    }
+}
+fn is_link(r: trail.StashRow) -> bool { r is .Link { .. } }
+fn lines_of(s: face.State) -> Vec<Line> {
+    let shown = trail.trim_rows(s.trail.stash_rows(s.board.group), s.board.stash)
+    let out: Vec<Line> = []
+    let was_link = false
+    for r in shown.rows {
+        let link = is_link(r)
+        if link && !was_link && shown.above > 0 { out.push(.More("${shown.above} more above")) }
+        if !link && was_link && shown.below > 0 { out.push(.More("${shown.below} more below")) }
+        out.push(.Row(r.clone()))
+        was_link = link
+    }
+    if was_link && shown.below > 0 { out.push(.More("${shown.below} more below")) }
+    out
+}
+
+fn rail(mut v: ui.View<face.Msg>, s: face.State, p: Plan) {
+    let l = s.look
+    let ground = theme.mix(l.canvas, l.deep, 0.78)
+    let is_folded = s.board.is_folded
+    let lines = if is_folded { [] } else { lines_of(s) }
+    // Under each other it is only as high as what is in it.
+    let high = p.rail_high
+    if p.is_stacked {
+        high = 60.0 + 24.0 - ROW_GAP
+        for x in lines { high += x.high() + ROW_GAP }
+        if lines.is_empty() && !is_folded { high = 60.0 + 80.0 }
+        high = std.num.clamp(high, 144.0, p.rail_high)
+    }
+    let box = v.style(ui.Style { bg: .Some(kit.color(ground)), border: .Some(kit.border(l)), border_w: 1.0,
+        radius: kit.RADIUS_LG })
+    v.col("stash", ui.Box { w: .Fixed { pt: p.rail }, h: .Fixed { pt: high }, style: box,
+        pad: ui.Insets.all(1.0) }) { mut v =>
+        let count = s.trail.stashed.len() + s.trail.count_bookmarks()
+        v.row("header", ui.Box { h: .Fixed { pt: 56.0 }, align: .Center,
+            justify: if is_folded { .Center } else { .SpaceBetween },
+            pad: ui.Insets.xy(if is_folded { 7.2 } else { 16.0 }, 0.0) }) { mut v =>
+            if !is_folded {
+                kit.caps(mut v, "name", "Stash", kit.color(l.text), 11.52, 1.5, kit.FACE_BLACK)
+                kit.caps(mut v, "count", "$count", kit.color(l.muted), 11.52, 1.5, kit.FACE_CODE)
+            }
+            fold(mut v, is_folded, l)
+        }
+        kit.line(mut v, "under", l)
+        if is_folded { return }
+        if lines.is_empty() {
+            let quiet = v.style(kit.words(l.muted, 10.88, 15.8))
+            v.col("empty", ui.Box { h: .Fill, gap: 12.0, align: .Center, justify: .Center }) { mut v =>
+                kit.symbol(mut v, "icon", "icon:archive", 22.4, l.muted)
+                v.decorative()
+                v.text("text", "Stashed tiles appear here.", quiet)
+            }
+        } else { list(mut v, s, lines, p.rail - 2.0, high - 59.0, ground) }
+    }
+    v.describe_label("Stashed tiles")
+}
+fn fold(mut v: ui.View<face.Msg>, is_folded: bool, l: theme.Look) {
+    let is_near = l.seen.focus == v.scope_id().child("fold")
+    let near = Option<ui.Color>.Some(kit.color(l.accent))
+    let box = v.style(ui.Style { border: if is_near { near } else { .Some(kit.border(l)) }, hover_border: near,
+        pressed_border: near, border_w: 1.0
+        bg: .Some(ui.Color.clear()), radius: kit.RADIUS_SM })
+    v.row("fold", ui.Box { w: .Fixed { pt: 28.8 }, h: .Fixed { pt: 28.8 }, align: .Center, justify: .Center,
+        style: box }) { mut v =>
+        kit.symbol(mut v, "icon", if is_folded { "icon:panel-left-open" } else { "icon:panel-left-close" }, 15.2,
+            if is_near { l.accent } else { l.second })
+        v.decorative()
+    }
+    v.on_click(.Board(.Fold))
+    v.describe_label(if is_folded { "Expand Stash" } else { "Collapse Stash" })
+}
+
+// Only the rows in sight are drawn, and the selected one, which has to be found to scroll to it.
+fn list(mut v: ui.View<face.Msg>, s: face.State, lines: Vec<Line>, wide: f32, high: f32, ground: u32) {
+    let area = kit.area_of(s.look.seen, v.scope_id().child("list").child("area"))
+    let room = wide - 24.0 - if area.most > 0.5 { kit.BAR_ROOM } else { 0.0 }
+    kit.scroll(mut v, "list", s.look, ui.Insets.all(12.0), 0.0, .Fixed { pt: high }) { mut v =>
+        let y: f32 = 0.0
+        let skipped: f32 = 0.0
+        for i in 0..lines.len() {
+            let h = lines[i].high() + ROW_GAP
+            let is_picked = if lines[i] is .Row(r) { s.board.is_on_stash && r.id() == s.board.stash } else { false }
+            if is_picked || y + h > area.at - 200.0 && y < area.at + high + 200.0 {
+                if skipped > 0.0 { v.spacer("before-$i", .Fixed { pt: 0.0 }, .Fixed { pt: skipped }) }
+                skipped = 0.0
+                match lines[i] {
+                    .More(text) => {
+                        let quiet = v.style(kit.words(s.look.muted, kit.SMALL, MORE_HIGH))
+                        v.row_ix(i, ui.Box { pad: ui.Insets { left: 14.4, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+                            v.text("more", text, quiet)
+                        }
+                    }
+                    .Row(r) => stash_row(mut v, s, r, is_picked, room, ground)
+                }
+                if i + 1 < lines.len() { v.spacer("gap-$i", .Fixed { pt: 0.0 }, .Fixed { pt: ROW_GAP }) }
+            } else { skipped += h }
+            y += h
+        }
+        if skipped > ROW_GAP { v.spacer("after", .Fixed { pt: 0.0 }, .Fixed { pt: skipped - ROW_GAP }) }
+    }
+}
+fn stash_row(mut v: ui.View<face.Msg>, s: face.State, r: trail.StashRow, is_picked: bool, room: f32, ground: u32) {
+    match r {
+        .Page(card) => stashed_page(mut v, s, card, is_picked, room, ground)
+        .Group { id, title, count, is_open } => {
+            let l = s.look
+            let name = "$title, group of ${kit.count_of(count, "bookmark")}"
+            let g = open_frame(mut v, id, name, .Group(id.clone()), is_picked, room, GROUP_HIGH, ground, l,
+                if is_open { ui.EXPANDED } else { 0 })
+            let bold = v.style(kit.words(l.text, kit.NORMAL, 18.85, ui.FACE_BOLD))
+            let mono = v.style(kit.words(l.muted, kit.SMALL, 17.4, kit.FACE_CODE))
+            let far = v.measure_text("$count", ui.Font.sized(kit.SMALL, kit.FACE_CODE))
+            let shown = kit.cut(mut v, title, ui.Font.sized(kit.NORMAL, ui.FACE_BOLD), room - 24.4 - 16.8 - 19.2 - far)
+            v.row("in", ui.Box { h: .Fill, gap: 9.6, align: .Center, pad: ui.Insets.xy(12.2, 0.0) }) { mut v =>
+                kit.symbol(mut v, "icon", if is_open { "icon:folder-open" } else { "icon:folder" }, 16.8, l.muted)
+                v.decorative()
+                v.text("title", shown, bold)
+                v.spacer("between", .Fill, .Fixed { pt: 0.0 })
+                v.text("count", "$count", mono)
+            }
+            v.end(move g)
+        }
+        .Link { link, .. } => {
+            let l = s.look
+            let around = v.open_col("link-${link.id}", ui.Box { pad: ui.Insets { left: 14.4, top: 0.0, right: 0.0,
+                bottom: 0.0 } })
+            let g = open_frame(mut v, link.id, "${link.title}, bookmark, ${link.url}", .Stashed(link.id.clone()), is_picked,
+                room - 14.4,
+                LINK_HIGH, ground, l)
+            v.row("in", ui.Box { h: .Fill, align: .Center, pad: ui.Insets.xy(12.2, 0.0) }) { mut v =>
+                let about = if link.folder == "" { short_address(link.url) } else { "${link.folder} · ${short_address(link.url)}" }
+                stash_words(mut v, link.title, about, "", room - 14.4 - 24.4, ground, l)
+            }
+            v.end(move g)
+            v.end(move around)
+        }
+    }
+}
+fn stashed_page(mut v: ui.View<face.Msg>, s: face.State, card: trail.StashCard, is_picked: bool, room: f32, ground: u32) {
+    let l = s.look
+    let at = stash_time(card.at)
+    let g = open_frame(mut v, card.id, "${card.title}, stashed $at, ${card.url}", .Stashed(card.id.clone()), is_picked, room,
+        PAGE_HIGH,
+        ground, l)
+    v.row("in", ui.Box { h: .Fill, gap: 12.0, align: .Center, pad: ui.Insets.xy(12.2, 0.0) }) { mut v =>
+        let site = v.style(ui.Style { bg: .Some(kit.color(l.panel)), border: .Some(kit.over(l.panel, l.second, 0.14)),
+            border_w: 1.0, radius: 10.4 })
+        v.row("site", ui.Box { w: .Fixed { pt: 36.0 }, h: .Fixed { pt: 36.0 }, align: .Center, justify: .Center,
+            style: site }) { mut v =>
+            let picture = s.picture(card.favicon)
+            if card.favicon == "" { kit.symbol(mut v, "icon", "icon:globe-2", 18.4, l.muted) }
+            else if !picture.is_none() { v.image("icon", ui.Size { w: 21.6, h: 21.6 }, picture) }
+        }
+        v.decorative()
+        stash_words(mut v, card.title, card.url, at, room - 24.4 - 48.0, ground, l)
+    }
+    v.end(move g)
+}
+// The box of a row, with the ring of the selected one.
+fn open_frame(mut v: ui.View<face.Msg>, id: str, name: str, move msg: Msg, is_picked: bool, wide: f32, high: f32,
+    ground: u32,
+    l: theme.Look, more: u8 = 0) -> ui.Group {
+    let edge = if is_picked { kit.color(l.accent) } else { kit.border(l) }
+    let box = v.style(ui.Style { border: .Some(edge), border_w: 1.0, radius: kit.RADIUS_MD
+        bg: .Some(if is_picked { kit.over(ground, l.accent, 0.12) } else { kit.over(ground, l.panel, 0.52) }) })
+    let g = v.open_stack(id, ui.Box { w: .Fixed { pt: wide }, h: .Fixed { pt: high }, style: box })
+    kit.ring(mut v, l, kit.RADIUS_MD)
+    if is_picked {
+        let at = ui.Rect.new(1.0, 1.0, wide - 2.0, high - 2.0)
+        kit.chosen(mut v, at, kit.RADIUS_MD, l, ground)
+        kit.outline(mut v, at, 3.0, 3.0, kit.RADIUS_MD, kit.color(l.accent))
+    }
+    v.on_click(.Board(move msg))
+    v.describe_label(name)
+    v.describe(more | ui.SELECTABLE | (if is_picked { ui.SELECTED } else { 0 }), "")
+    g
+}
+fn stash_words(mut v: ui.View<face.Msg>, title: str, about: str, at: str, room: f32, ground: u32, l: theme.Look) {
+    let bold = kit.words(l.text, 12.48, 18.1, ui.FACE_BOLD)
+    let quiet = kit.words(l.muted, 10.88, 15.8)
+    let first = kit.cut(mut v, title, bold.font, room)
+    let second = kit.cut(mut v, about, quiet.font, room)
+    let (s1, s2) = (v.style(bold), v.style(quiet))
+    let s3 = v.style(kit.words(theme.mix(theme.mix(ground, l.panel, 0.52), l.muted, 0.78), 10.88, 15.8))
+    v.col("words", ui.Box { w: .Hug, gap: 2.88 }) { mut v =>
+        v.text("title", first, s1)
+        v.text("about", second, s2)
+        if at != "" { v.row("at", ui.Box { pad: ui.Insets { left: 0.0, top: 1.28, right: 0.0,
+            bottom: 0.0 } }) { mut v => v.text("t", at, s3) } }
+    }
+}
+/// An address without what they all begin with.
+fn short_address(url: str) -> str {
+    let rest = url.clone()
+    for start in ["https://", "http://"] { if rest.starts_with(start) { rest = rest[start.len()..rest.len()].clone() } }
+    if rest.len() < url.len() { address.without_www(rest) } else { rest }
+}
+
+const MONTHS: [str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+/// "Dec 29, 2026, 4:56 PM", by the clock of this PC.
+fn stash_time(ms: i64) -> str {
+    // What Windows can still say the time of.
+    if ms < -62_135_596_800_000 || ms > 9_223_372_036_000 { return "Unknown time" }
+    let t = std.time.Timestamp { ns: ms * 1_000_000 }
+    let away = (try std.sys.win_zone_offset(t)).ok() ?? 0
+    written_time(std.time.at_offset(t, away))
+}
+fn written_time(at: std.time.DateTime) -> str {
+    let hour = at.time.hour.to_u64()
+    let minute = at.time.minute.to_u64()
+    let shown = if hour % 12 == 0 { 12 } else { hour % 12 }
+    let day = "${MONTHS[at.date.month.to_u64() - 1]} ${at.date.day.to_u64()}, ${at.date.year}"
+    "$day, $shown:${if minute < 10 { "0" } else { "" }}$minute ${if hour < 12 { "AM" } else { "PM" }}"
+}

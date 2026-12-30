@@ -1,0 +1,250 @@
+/// The search over pages and bookmarks, in Window Overview and Workspaces.
+namespace finder_panel
+
+pub struct State {
+    query: str = ""
+    /// What was found the last time something was typed, and the selected one.
+    results: Vec<finder.Found> = []
+    at: u64 = 0
+}
+@derive(Eq)
+pub enum Msg { Typed(str), Open(str) }
+
+const FIELD: str = "Search browsing history"
+
+/// A fresh one, for when it opens.
+pub fn open(mut s: face.State) {
+    s.finder = State {}
+    s.focus(FIELD)
+}
+pub fn on(mut s: face.State, move m: Msg) {
+    match move m {
+        .Typed(text) => {
+            s.finder = State { results: finder.search(s.trail, s.visits, text, near(s)), query: text }
+        }
+        .Open(id) => if s.trail.page(id).is_some() { desk.go_to(mut s, id) } else { desk.open_bookmark(mut s, id) }
+    }
+}
+/// What was selected before the search opened: the pages there are a little ahead.
+fn near(s: face.State) -> str {
+    if s.overview is .Workspaces { s.board.chosen.clone() } else { moves.trunk_of(s.trail, s.trail.active) }
+}
+/// The keys of its own, after those that every dialog has. False when it has no use for this one.
+pub fn key(mut s: face.State, k: commands.Key) -> bool {
+    let letter = if k.ctrl { k.name.lower() } else { "" }
+    if k.name == "ArrowDown" || letter == "n" {
+        if s.finder.at + 1 < s.finder.results.len() { s.finder.at += 1 }
+        return true
+    }
+    if k.name == "ArrowUp" || letter == "p" {
+        if s.finder.at > 0 { s.finder.at -= 1 }
+        return true
+    }
+    if k.name == "Enter" && s.finder.at < s.finder.results.len() {
+        let id = s.finder.results[s.finder.at].id.clone()
+        on(mut s, .Open(id))
+        return true
+    }
+    false
+}
+
+// ---------- the picture ----------
+
+/// Between the lines of a row, and around it.
+const APART: f32 = 2.9
+const GAP: f32 = 12.0
+const SIDE: f32 = 10.9
+const ICON: f32 = 37.6
+/// Three lines of text, and the space above and below them.
+const WORDS: f32 = 19.5 + 18.0 + 18.0 + APART * 2.0
+const PAD: f32 = 18.5
+/// In a narrow window what is known of a page is under its words.
+const NARROW: f32 = 896.0
+/// The header, the field and the keys.
+const REST: f32 = 46.0 + 1.0 + 81.2 + 51.0 + 2.0
+
+pub fn draw(mut v: ui.View<face.Msg>, s: face.State) {
+    let l = s.look
+    let edge: f32 = if s.wide <= 608.0 { 12.0 } else { 24.0 }
+    let is_small = s.wide <= 608.0
+    let wide = std.num.min(880.0, s.wide - edge * 2.0)
+    let top = if is_small { 12.0 } else { std.num.clamp(s.high * 0.1, 72.0, 128.0) }
+    let most = if is_small { s.high - 24.0 } else { std.num.min(736.0, s.high - 112.0) }
+    // The keys stay in the dialog, however many results there are.
+    let room = std.num.max(std.num.min(std.num.min(592.0, s.high - 208.0), most - REST), 80.0)
+    let panel = kit.Panel { title: "Search history", name: "Browsing history search", icon: "icon:history",
+        w: .Fixed { pt: wide }, max_h: most
+        radius: if is_small { kit.RADIUS_MD } else { 16.0 } }
+    kit.backdrop_from(mut v, "finder", l, .Close, top, 0.88) { mut v =>
+        kit.panel(mut v, "dialog", panel, l) { mut v =>
+            v.col("query", ui.Box { pad: ui.Insets { left: 16.0, top: 12.8, right: 16.0, bottom: 0.0 } }) { mut v =>
+                kit.field(mut v, "field", "Search pages, Workspaces, notes, or landmarks", s.finder.query, .Large, l,
+                    { move text => .Finder(.Typed(move text)) }, "icon:search", "", FIELD)
+            }
+            let body = v.style(kit.body_style(l))
+            v.col("results", ui.Box { style: body }) { mut v =>
+                if s.finder.results.is_empty() { nothing(mut v, s, wide - 2.0) } else { list(mut v, s, wide - 2.0, room) }
+            }
+            v.describe_label("Browsing history search results")
+            kit.key_hints(mut v, [["↑ ↓", "Move"], ["Enter", "Open"], ["Esc", "Close"]], l)
+        }
+    }
+}
+fn nothing(mut v: ui.View<face.Msg>, s: face.State, wide: f32) {
+    let (icon, title, about) = if s.finder.query.trim() == "" {
+        ("icon:search", "Search all browsing history",
+            "Find pages by title, URL, Workspace, breadcrumb, note, or landmark tag.")
+    } else { ("", "No history matches.", "Try a page title, hostname, or Workspace.") }
+    v.col("nothing", ui.Box { pad: ui.Insets.all(7.2) }) { mut v =>
+        board_panel.none(mut v, "none", icon, title, about, wide - 14.4, s.wide, s.look)
+    }
+}
+
+/// How high what is known of a page is.
+fn facts_high(f: finder.Found, is_narrow: bool) -> f32 {
+    let parts: [f32; 3] = [if f.is_landmark { 21.6 } else { 0.0 }, if f.last > 0 { 29.3 } else { 0.0 },
+        if f.count > 0 { 16.5 } else { 0.0 }]
+    let sum: f32 = 0.0
+    let most: f32 = 0.0
+    for p in parts {
+        if p > 0.0 && sum > 0.0 { sum += 4.5 }
+        sum += p
+        most = std.num.max(most, p)
+    }
+    if is_narrow { most } else { sum }
+}
+fn row_high(f: finder.Found, is_narrow: bool) -> f32 {
+    let facts = facts_high(f, is_narrow)
+    PAD + if is_narrow { WORDS + GAP + facts } else { std.num.max(WORDS, facts) }
+}
+// Only the rows in sight are drawn, and the selected one, which has to be found to scroll to it.
+fn list(mut v: ui.View<face.Msg>, s: face.State, wide: f32, room: f32) {
+    let is_narrow = s.wide <= NARROW
+    let sum: f32 = 0.0
+    for f in s.finder.results { sum += row_high(f, is_narrow) }
+    let high = std.num.min(sum + 14.4, room)
+    let area = kit.area_of(s.look.seen, v.scope_id().child("list").child("area"))
+    let inside = wide - 14.4 - if sum + 14.4 > room + 0.5 { kit.BAR_ROOM } else { 0.0 }
+    kit.scroll(mut v, "list", s.look, ui.Insets.all(7.2), 0.0, .Fixed { pt: high }) { mut v =>
+        v.stack("rows", ui.Box {}) { mut v =>
+            // The line that joins the icons is as long as the list is high.
+            let ink = kit.over(kit.floor(s.look), s.look.accent, 0.26)
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(29.6, 20.0, 1.0, high - 54.4), fill: ink, radius: 0.0,
+                border_w: 0.0,
+                border_color: ink })
+            v.col("in", ui.Box {}) { mut v =>
+                let y: f32 = 0.0
+                let skipped: f32 = 0.0
+                for i in 0..s.finder.results.len() {
+                    let h = row_high(s.finder.results[i], is_narrow)
+                    if i == s.finder.at || y + h > area.at - 200.0 && y < area.at + high + 200.0 {
+                        if skipped > 0.0 { v.spacer("before-$i", .Fixed { pt: 0.0 }, .Fixed { pt: skipped }) }
+                        skipped = 0.0
+                        v.row_ix(i, ui.Box { h: .Fixed { pt: h } }) { mut v =>
+                            found(mut v, s, s.finder.results[i], i == s.finder.at, inside, is_narrow)
+                        }
+                    } else { skipped += h }
+                    y += h
+                }
+                if skipped > 0.0 { v.spacer("after", .Fixed { pt: 0.0 }, .Fixed { pt: skipped }) }
+            }
+        }
+    }
+}
+/// One result: its icon, three lines about where it is, and what is known of it. It is as wide as what it says.
+fn found(mut v: ui.View<face.Msg>, s: face.State, f: finder.Found, is_picked: bool, room: f32, is_narrow: bool) {
+    let l = s.look
+    let ground = kit.floor(l)
+    let bold = kit.words(l.text, kit.NORMAL, 19.5, ui.FACE_BOLD)
+    let quiet = kit.words(l.muted, kit.SMALL, 18.0)
+    let known = facts(mut v, f, s.now, is_narrow)
+    // The way to the page starts with the first page of its branch.
+    let start = v.measure_text(f.group, quiet.font) + 6.4
+    let sign = v.measure_text("›", quiet.font) + 6.4
+    let way = start + sign + v.measure_text(f.trail, quiet.font)
+    let most = std.num.max(std.num.max(v.measure_text(f.title, bold.font), way), v.measure_text(f.host, quiet.font))
+    let beside = if is_narrow { 0.0 } else { GAP + known }
+    let words = std.num.min(if is_narrow { std.num.max(most, known) } else { most }, room - SIDE * 2.0 - ICON - GAP - beside)
+    let wide = SIDE * 2.0 + ICON + GAP + words + beside
+
+    let wash = v.style(ui.Style { bg: .Some(if is_picked { kit.over(ground, l.accent, 0.065) } else { ui.Color.clear() })
+        hover_bg: .Some(kit.over(ground, if is_picked { l.accent } else { l.panel3 },
+            if is_picked { 0.065 } else { 0.24 })), inherit_hover: true })
+    let (one, two) = (v.style(bold), v.style(quiet))
+    let faint = v.style(kit.words(theme.mix(ground, l.panel3, 0.58), kit.SMALL, 18.0))
+    let clipped = v.style(ui.Style { clip_children: true })
+    v.stack(kit.OPTION, ui.Box { w: .Fixed { pt: wide }, h: .Fill }) { mut v =>
+        v.row("wash", ui.Box { h: .Fill, pad: ui.Insets { left: 36.8, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+            v.rect("in", ui.Box { h: .Fill, style: wash })
+        }
+        v.row("row", ui.Box { h: .Fill, gap: GAP, align: .Center, pad: ui.Insets.xy(SIDE, 0.0) }) { mut v =>
+            icon(mut v, s, f, is_picked)
+            v.col("words", ui.Box { w: .Fixed { pt: words }, gap: APART, align: .Center }) { mut v =>
+                v.text("title", kit.cut(mut v, f.title, bold.font, words), one)
+                v.row("way", ui.Box { w: .Fixed { pt: words }, style: clipped }) { mut v =>
+                    v.row("start", ui.Box { w: .Fixed { pt: start } }) { mut v => v.text("text", f.group, two) }
+                    v.row("sign", ui.Box { w: .Fixed { pt: sign } }) { mut v => v.text("text", "›", faint) }
+                    v.text("trail", f.trail, two)
+                }
+                v.text("host", kit.cut(mut v, f.host, quiet.font, words), two)
+                if is_narrow {
+                    v.row("facts", ui.Box { h: .Fixed { pt: facts_high(f, true) }, gap: 4.5,
+                        pad: ui.Insets { left: 0.0, top: 9.1, right: 0.0,
+                        bottom: 0.0 } }) { mut v => draw_facts(mut v, f, s, ground) }
+                }
+            }
+            if !is_narrow { v.col("facts", ui.Box { w: .Fixed { pt: known }, gap: 4.5,
+                align: .End }) { mut v => draw_facts(mut v, f, s, ground) } }
+        }
+    }
+    v.on_click(.Finder(.Open(f.id.clone())))
+    v.describe_label("${f.title}, ${f.group} › ${f.trail}, ${f.host}")
+    v.describe(if is_picked { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
+}
+fn icon(mut v: ui.View<face.Msg>, s: face.State, f: finder.Found, is_picked: bool) {
+    let l = s.look
+    kit.round(mut v, "icon", is_picked, l, ICON) { mut v =>
+        let picture = s.picture(f.favicon)
+        if !picture.is_none() {
+            let shape = v.style(ui.Style { radius: 3.2 })
+            v.image_styled("site", ui.Size { w: 21.6, h: 21.6 }, picture, shape)
+        } else if f.is_landmark { kit.symbol(mut v, "landmark", "icon:diamond", 24.0, l.muted) } else {
+            let ink = v.style(kit.words(l.muted, kit.LARGE, 24.0, ui.FACE_BOLD))
+            v.text("letter", first(f.title), ink)
+        }
+    }
+    v.decorative()
+}
+fn first(title: str) -> str {
+    for u in title.trim().chars() { return std.text.from_scalar(u).upper() }
+    "?"
+}
+/// How wide what is known of a page is.
+fn facts(mut v: ui.View<face.Msg>, f: finder.Found, now: i64, is_narrow: bool) -> f32 {
+    let font = ui.Font.sized(kit.TINY, ui.FACE_REGULAR)
+    let parts: Vec<f32> = []
+    if f.is_landmark { parts.push(kit.state_width(mut v, "Landmark", .Landmark)) }
+    if f.last > 0 { parts.push(std.num.max(12.8, v.measure_text(since(f.last, now), font))) }
+    if f.count > 0 { parts.push(v.measure_text("${f.count} visits", font)) }
+    let out: f32 = 0.0
+    for p in parts { out = if is_narrow { out + p + if out > 0.0 { 4.5 } else { 0.0 } } else { std.num.max(out, p) } }
+    out
+}
+fn draw_facts(mut v: ui.View<face.Msg>, f: finder.Found, s: face.State, ground: u32) {
+    let quiet = v.style(kit.words(s.look.muted, kit.TINY, 16.5))
+    if f.is_landmark { kit.state(mut v, "landmark", "Landmark", .Landmark, s.look, ground) }
+    if f.last > 0 {
+        v.col("last", ui.Box { w: .Hug }) { mut v =>
+            kit.symbol(mut v, "clock", "icon:clock-3", 12.8, s.look.muted)
+            v.decorative()
+            v.text("since", since(f.last, s.now), quiet)
+        }
+    }
+    if f.count > 0 { v.text("count", "${f.count} visits", quiet) }
+}
+/// How long ago something was, in one word.
+pub fn since(then: i64, now: i64) -> str {
+    let minutes = std.num.max(0, (now - then) / 60_000)
+    if minutes < 1 { return "now" }
+    if minutes < 60 { "${minutes}m" } else if minutes < 1440 { "${minutes / 60}h" } else { "${minutes / 1440}d" }
+}

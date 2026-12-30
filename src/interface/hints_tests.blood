@@ -1,0 +1,43 @@
+namespace hints
+
+fn labels_of(b: Bar) -> Vec<str> { [g.label.clone() for g in b.groups] }
+
+test "the bar below the tiles" {
+    let b = windows(false, true)
+    assert b.title == "WINDOWS"
+    assert labels_of(b) == ["Window", "Manage", "Explore"]
+    assert b.groups[0].commands.len() == 3
+    assert b.groups[1].commands[3] == Command { keys: "I", does: "Site controls" }
+    assert labels_of(windows(false, false)) == ["Explore"]
+    // Editing counts first.
+    let e = windows(true, false)
+    assert e.title == "LAYOUT"
+    assert labels_of(e) == ["Select", "Arrange", "Size", "Reset", "Done"]
+    assert e.groups[1].commands[0] == Command { keys: "Shift+HJKL", does: "Swap" }
+    assert e.groups[4].commands.len() == 2
+}
+
+test "the bar below the Workspaces" {
+    let b = workspaces(false, .Workspace)
+    assert labels_of(b) == ["Move", "Open", "Manage"]
+    assert b.groups[1].commands[0] == Command { keys: "Enter | +", does: "View windows" }
+    assert b.groups[2].commands.len() == 5
+    assert workspaces(false, .Stashed).groups[1].commands[1].does == "Grab tile"
+    assert workspaces(false, .StashGroup).groups[1].commands[1].does == "Open or close group"
+    assert workspaces(false, .StashGroup).groups[2].commands.len() == 2
+    // While a tile looks for its place, nothing else can be done.
+    let m = workspaces(true, .StashGroup)
+    assert m.title == "MOVE TO WORKSPACE"
+    assert labels_of(m) == ["Move", "Place", "Cancel"]
+}
+
+test "the bar over the letters stays on its tile and in the window" {
+    let tile = labels.Area { x: 100.0, y: 50.0, w: 400.0, h: 600.0 }
+    assert letters_place(tile, 200.0, 30.0, 1000.0, true) == (200.0, 66.0)
+    assert letters_place(tile, 200.0, 30.0, 1000.0, false) == (200.0, 604.0)
+    let narrow = labels.Area { x: 0.0, y: 0.0, w: 100.0, h: 600.0 }
+    assert letters_place(narrow, 200.0, 30.0, 1000.0, true).0 == 8.0
+    let right = labels.Area { x: 950.0, y: 0.0, w: 50.0, h: 600.0 }
+    assert letters_place(right, 200.0, 30.0, 1000.0, true).0 == 792.0
+    assert letters(.Action)[1].is_current && !letters(.Action)[0].is_current
+}

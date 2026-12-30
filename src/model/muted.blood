@@ -1,0 +1,79 @@
+/// Which pages are muted. Kept in memory only, and apart for normal and private mode: their pages count up from the
+/// same numbers.
+namespace muted
+
+pub const NORMAL: str = "normal"
+
+pub struct State {
+    ids: std.Set<str> = std.Set.new()
+    /// Muted together, as the others. A page someone muted by itself is not in here, so it stays muted when these get
+    /// their sound back.
+    priv others: std.Set<str> = std.Set.new()
+    /// The normal pages are still there after private mode. A private space never comes back.
+    priv normal: std.Set<str> = std.Set.new()
+    priv space: str = NORMAL
+    /// The page in each tile, and what it had led to, as it was after the last change.
+    priv seen: std.Map<str, Seen> = std.Map.new()
+}
+struct Seen { page: str, children: Vec<str> }
+pub fn new_state() -> State { State {} }
+
+/// Call it after every change and before a new page can make a sound. `space` is `NORMAL`, or another text for each time
+/// in private mode. A followed link is a page of its own in Glub, but to the reader it is still the tile they muted.
+pub fn follow(mut m: State, s: trail.State, space: str) {
+    if space != m.space {
+        m.space = space.clone()
+        m.others = std.Set.new()
+        m.ids = if space == NORMAL { m.normal.clone() } else { std.Set.new() }
+    } else {
+        for p in s.tiles.panes.values_view() {
+            let .Some(before) = m.seen.get_view_str(p.id) else { continue }
+            if before.children.contains(p.page) { continue }
+            let .Some(n) = s.node(p.page) else { continue }
+            if n.parent != before.page { continue }
+            if m.ids.contains_str(before.page) { let _ = m.ids.insert(p.page.clone()) }
+            if m.others.contains_str(before.page) { let _ = m.others.insert(p.page.clone()) }
+        }
+        m.keep()
+    }
+    let seen: std.Map<str, Seen> = std.Map.new()
+    for p in s.tiles.panes.values_view() {
+        let children = if s.node(p.page) is .Some(n) { n.children.clone() } else { [] }
+        seen.insert(p.id.clone(), Seen { page: p.page.clone(), children })
+    }
+    m.seen = seen
+}
+fn State.keep(mut m: State) { if m.space == NORMAL { m.normal = m.ids.clone() } }
+
+/// Gives whether the page is muted now.
+pub fn toggle(mut m: State, page: str) -> bool {
+    let is_muted = !m.ids.contains_str(page)
+    if is_muted { let _ = m.ids.insert(page.clone()) } else { let _ = m.ids.shift_remove(page) }
+    let _ = m.others.shift_remove(page)
+    m.keep()
+    is_muted
+}
+@derive(Eq)
+pub struct Sound { page: str, is_playing: bool }
+@derive(Copy, Eq)
+pub struct Answer { count: u64, is_muted: bool }
+/// Mutes the pages that play, but not this one. If none does, the ones it muted get their sound back. `sounds` are all
+/// pages that are loaded, and the count is how many of them it reached.
+pub fn toggle_others(mut m: State, page: str, sounds: Vec<Sound>) -> Answer {
+    let out = Answer { count: 0, is_muted: true }
+    for x in sounds {
+        if x.page == page || !x.is_playing || !m.ids.insert(x.page.clone()) { continue }
+        let _ = m.others.insert(x.page.clone())
+        out.count += 1
+    }
+    if out.count == 0 {
+        out.is_muted = false
+        let back = m.others.clone()
+        let _ = back.shift_remove(page)
+        for x in sounds { if back.contains_str(x.page) { out.count += 1 } }
+        if !back.is_empty() { m.others = std.Set.new() }
+        m.ids.retain { id => !back.contains_str(id) }
+    }
+    m.keep()
+    out
+}

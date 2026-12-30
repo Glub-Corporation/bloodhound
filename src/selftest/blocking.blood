@@ -1,0 +1,221 @@
+/// Ad blocking with local pages and a short list of our own. The real lists are never fetched.
+namespace glub.selftest
+
+const LIST: str = "[Adblock Plus 2.0]\n! Title: Glub self-test\n||ads.localhost^\n##.ad-box\n###sponsor\nlocalhost##.own-ad\n"
+/// What the page got: [listed script, other script, generic box, box by id, box of this site, late box, ordinary box].
+const GOT: str = "[!!window.__ad,!!window.__good,...['.ad-box','#sponsor','.own-ad','.late','.plain'].map(s=>{const e=document.querySelector(s);return !!e&&getComputedStyle(e).display!=='none'})].join()"
+const BLOCKED: str = "false,true,false,false,false,false,true"
+const ALLOWED: str = "true,true,true,true,true,true,true"
+
+fn news_page(name: str, port: u32) -> str {
+    match name {
+        "ad.js" => "window.__ad=true"
+        "good.js" => "window.__good=true"
+        "frame" => "<!doctype html>A frame of this page<script src='http://ads.localhost:$port/blocking/ad.js?in-frame'></script>"
+        "ad-frame" => "<!doctype html><body style='background:#fcc'>An advert in a frame"
+        "landing" => "<!doctype html><title>Landing</title><h1>A page on a listed address</h1>"
+        _ => std.text.join([
+            "<!doctype html><title>News</title><body style='font:16px sans-serif'><h1>News</h1>",
+            "<div class=ad-box style='background:#fcc'>Generic advert</div><div id=sponsor style='background:#fcc'>Sponsor</div>",
+            "<div class=own-ad style='background:#fcc'>Advert of this site</div><div class=plain style='background:#cfc'>An ordinary box</div>",
+            "<iframe src='http://ads.localhost:$port/blocking/ad-frame'></iframe><iframe src='http://cdn.localhost:$port/blocking/frame'></iframe>",
+            "<script src='http://ads.localhost:$port/blocking/ad.js?page'></script><script src='http://cdn.localhost:$port/blocking/good.js'></script>",
+            "<script>setTimeout(()=>document.body.insertAdjacentHTML('beforeend','<div class=\"ad-box late\" style=\"background:#fcc\">Late advert</div>'),200)</script>",
+        ], "")
+    }
+}
+
+/// Opens a page of one of the sites in this tile.
+fn Test.visit(t: Test, host: str, path: str) -> view.View needs { std.Unsafe, win.Win, Os } {
+    t.hold([VK_CONTROL], 0x4C)
+    let _ = t.until_typing()
+    t.hold([VK_CONTROL], 0x41)
+    let port = std.hot.with_box<Site, u32>(t.site) { s => s.port }
+    let url = "http://$host.localhost:$port/blocking/$path"
+    t.type_text(url)
+    t.key(0x0D)
+    t.expect_page(url)
+}
+fn Test.got(t: Test, part: str) -> str needs { std.Unsafe, win.Win, Os } { if t.page(part) is .Some(v) { t.text(v, GOT) } else { "" } }
+/// The page ends up like this. It may be about to reload, so it gets time.
+fn Test.expect_got(mut t: Test, name: str, part: str, want: str) needs { std.Unsafe, win.Win, Os } {
+    let ok = t.wait(8000) { => t.got(part) == want }
+    t.check(name, ok, t.got(part))
+}
+fn Test.blocked_count(t: Test, part: str) -> str needs { std.Unsafe, win.Win, Os } {
+    if t.page(part) is .Some(v) && blocking.site_snapshot(t.a, v) is .Some(p) { "${p.blocked}" } else { "no page" }
+}
+fn Test.blocking_file(t: Test) -> str needs { std.Unsafe, win.Win } { t.saved("blocking-v1.json") }
+/// Other settings come first.
+fn Test.to_switch(t: Test) needs { std.Unsafe, win.Win, Os } { let _ = t.go_on("Block ads and trackers") }
+fn Test.dialog_says(t: Test, text: str) -> bool needs { std.Unsafe, win.Win, Os } { t.wait(8000) { => t.panel() != .None && t.panel_words().contains(text) } }
+/// The line at the bottom says this, and it is on screen.
+fn Test.notice_says(t: Test, text: str) -> bool needs { std.Unsafe, win.Win, Os } { t.wait(8000) { => t.notice().contains(text) && t.shows(t.notice()) } }
+fn Test.toggle_private(t: Test, wait: u64) needs { std.Unsafe, win.Win, Os } {
+    glub.focus(t.a, glub.SHELL)
+    t.idle(300)
+    t.hold([VK_CONTROL, VK_SHIFT], 0x4E)
+    t.idle(wait)
+}
+
+pub fn Test.blocking(mut t: Test) needs { std.Unsafe, win.Win, Os } {
+    let _ = t.until_shell()
+    let _ = t.skip_welcome()
+    t.nothing_to_block_with()
+    t.a_list_and_the_switch()
+    t.other_sites()
+    t.one_site_without()
+    t.blocking_after_a_restart()
+    t.blocking_in_private_mode()
+    t.site_panel_and_settings()
+}
+fn Test.nothing_to_block_with(mut t: Test) needs { std.Unsafe, win.Win, Os } {
+    let _ = t.visit("news", "page")
+    t.expect_got("without lists pages open and nothing is blocked", "news.localhost", ALLOWED)
+    t.hold([VK_SHIFT], 0x42)
+    let told = t.notice_says("Nothing is blocked right now")
+    t.check("B says that nothing is blocked", told, t.notice())
+    t.hold([VK_CONTROL], 0xBC)
+    let told = t.dialog_says("Nothing is blocked right now. There are no block lists on this PC.")
+    t.check("Settings says that nothing is blocked, and why", told, "")
+    t.shot("blocking-1-no-lists")
+}
+/// A list put there by hand, and the switch, by keyboard.
+fn Test.a_list_and_the_switch(mut t: Test) needs { std.Unsafe, win.Win, Os } {
+    files.make_dirs(files.join(t.dir, "filters"))
+    put_file(files.join(t.dir, "filters\\test.txt"), LIST)
+    t.to_switch()
+    t.key(0x20)
+    let off = t.dialog_says("Ads and trackers are not blocked.") && t.blocking_file().contains("\"on\":false")
+    t.check("Space switches blocking off", off, t.blocking_file())
+    t.key(0x20)
+    let on = t.dialog_says("Blocking works.") && t.blocking_file().contains("\"on\":true")
+    t.check("Space switches it on again and reads the list", on, t.blocking_file())
+    t.idle(1500)
+    t.shot("blocking-2-settings")
+    t.key(0x1B)
+    t.expect_got("the page reloads by itself, without its ads", "news.localhost", BLOCKED)
+    t.shot("blocking-3-blocked")
+    t.check("the count is the true one", t.blocked_count("news.localhost") == "3", t.blocked_count("news.localhost"))
+}
+fn Test.other_sites(mut t: Test) needs { std.Unsafe, win.Win, Os } {
+    std.hot.with_box_mut<Site, ()>(t.site) { mut s => s.hits = [] }
+    let _ = t.visit("other", "page")
+    t.expect_got("another site has no ads either", "other.localhost", BLOCKED)
+    let ads = t.pages_hit("/blocking/ad").len()
+    let good = t.pages_hit("/blocking/good.js").len()
+    let frames = t.pages_hit("/blocking/frame").len()
+    t.check("listed requests never leave, the others do", ads == 0 && good == 1 && frames == 1, "$ads $good $frames")
+    for name in ["landing", "ad-frame"] {
+        let v = t.visit("ads", name)
+        let text = t.text(v, "document.body.innerText")
+        t.check("a listed address still opens as a page ($name)", text.contains("listed address") || text.contains("advert in a frame"), text)
+    }
+}
+fn Test.one_site_without(mut t: Test) needs { std.Unsafe, win.Win, Os } {
+    let v = t.visit("news", "page")
+    t.click_page(v, 400.0, 30.0)
+    t.hold([VK_SHIFT], 0x42)
+    let told = t.notice_says("Ads are allowed on news.localhost.")
+    t.check("B says what it did", told, t.notice())
+    t.expect_got("B allows ads on this site and reloads the page", "news.localhost", ALLOWED)
+    t.idle(800)
+    t.shot("blocking-4-allowed")
+    t.check("nothing is counted there", t.blocked_count("news.localhost") == "0", t.blocked_count("news.localhost"))
+}
+fn Test.blocking_after_a_restart(mut t: Test) needs { std.Unsafe, win.Win, Os } {
+    t.idle(800)
+    let _ = t.close()
+    let _ = t.restart()
+    let _ = t.expect_page("news.localhost")
+    t.expect_got("the exception survives a restart", "news.localhost", ALLOWED)
+    let _ = t.visit("other", "page")
+    t.expect_got("and so does blocking", "other.localhost", BLOCKED)
+}
+fn Test.blocking_in_private_mode(mut t: Test) needs { std.Unsafe, win.Win, Os } {
+    t.toggle_private(1500)
+    let v = t.visit("news", "page")
+    t.check("the page is private", view.private_of(t.a, v.id).is_some(), "")
+    t.expect_got("private mode blocks, and does not use the normal exceptions", "news.localhost", BLOCKED)
+    let v = t.visit("secret", "page")
+    t.expect_got("private mode blocks on every site", "secret.localhost", BLOCKED)
+    t.click_page(v, 400.0, 30.0)
+    t.hold([VK_SHIFT], 0x42)
+    t.expect_got("B works in private mode", "secret.localhost", ALLOWED)
+    t.hold([VK_CONTROL], 0xBC)
+    let _ = t.dialog_says("Blocking works.")
+    t.idle(400)
+    t.shot("blocking-5-private-settings")
+    let text = t.panel_words()
+    t.check("Settings in private mode names no site", text.contains("Private mode") && !text.contains(".localhost"), text)
+    t.key(0x1B)
+    t.idle(300)
+    t.toggle_private(2500)
+    t.toggle_private(1500)
+    let _ = t.visit("secret", "page")
+    t.expect_got("the next private session has forgotten the exception", "secret.localhost", BLOCKED)
+    t.toggle_private(2500)
+    let read: u64 = 0
+    let traces: Vec<str> = []
+    files_naming(t.dir, "secret.localhost", mut traces, mut read)
+    t.check("no file names the private site", traces.is_empty() && read > 5, "$read ; ${std.text.join(traces, " ")}")
+}
+/// The site panel in the overview, and Settings.
+fn Test.site_panel_and_settings(mut t: Test) needs { std.Unsafe, win.Win, Os } {
+    let _ = t.expect_page("other.localhost")
+    glub.focus(t.a, glub.SHELL)
+    t.idle(300)
+    t.hold([VK_SHIFT], 0x57)
+    t.idle(1200)
+    t.key(0x49)
+    let told = t.dialog_says("3 requests blocked on this page")
+    t.idle(400)
+    t.shot("blocking-6-site-panel")
+    t.check("the site panel shows the count", told, t.panel_words())
+    t.key(0x1B)
+    t.idle(400)
+    t.key(0x1B)
+    t.idle(1200)
+    let _ = t.visit("news", "page")
+    t.hold([VK_CONTROL], 0xBC)
+    let _ = t.dialog_says("news.localhost")
+    t.to_switch()
+    t.key(0x09)
+    t.idle(300)
+    t.shot("blocking-7-exceptions")
+    t.key(0x20)
+    let told = t.dialog_says("Ads are blocked on news.localhost again.") && !t.blocking_file().contains("news")
+    t.check("an exception can be removed in Settings by keyboard", told, t.blocking_file())
+    t.expect_got("the page reloads without its ads", "news.localhost", BLOCKED)
+    t.key(0x20)
+    t.expect_got("switching off in Settings brings ads back everywhere", "news.localhost", ALLOWED)
+    t.key(0x1B)
+}
+
+/// Files under a folder that have a name in them, as either kind of text, and how many could be read.
+fn files_naming(folder: str, name: str, mut found: Vec<str>, mut read: u64) needs { std.Unsafe, win.Win } {
+    let plain = std.bytes.of_str(name)
+    let wide = std.bytes.Bytes.new()
+    for i in 0..plain.len() {
+        wide.push_byte(plain[i])
+        wide.push_byte(0)
+    }
+    for f in files.list(folder) {
+        let path = files.join(folder, f.name)
+        if f.is_dir {
+            files_naming(path, name, mut found, mut read)
+            continue
+        }
+        let .Some(bytes) = files.read(path) else { continue }
+        read += 1
+        if has_part(bytes, plain) || has_part(bytes, wide.view_of()) { found.push(path) }
+    }
+}
+fn has_part(all: [u8], part: [u8]) -> bool {
+    let i: u64 = 0
+    while i + part.len() <= all.len() {
+        if all[i] == part[0] && all[i..i + part.len()] == part { return true }
+        i += 1
+    }
+    false
+}

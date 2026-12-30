@@ -1,0 +1,59 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  BLOOD: 0.0.27
+  BLOOD_SHA256: 38552892462cdf22eb3e1cf50a91ad9946105e298c2b87b2864ae0acc6eb0051
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 30
+
+    steps:
+      - uses: actions/checkout@v4
+
+      # LLVM is on GitHub's Windows machines already.
+      - name: Install Blood
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          Invoke-WebRequest "https://raw.githubusercontent.com/anomalyco/blood/v$env:BLOOD/tools/install/install.ps1" -OutFile "$env:RUNNER_TEMP\install.ps1"
+          & "$env:RUNNER_TEMP\install.ps1" -Version $env:BLOOD -ExpectedSha256 $env:BLOOD_SHA256 -InstallRoot "$env:RUNNER_TEMP\blood" -NoPathUpdate
+          "$env:RUNNER_TEMP\blood\bin" >> $env:GITHUB_PATH
+
+      - run: tools\glub.cmd check
+
+      - run: tools\glub.cmd package
+
+      # The published file itself, on a PC that has never had Glub. The preview does not install
+      # itself: see IS_RELEASED.
+      - name: Install and remove
+        run: |
+          if (-not (Select-String -Quiet 'IS_RELEASED: bool = true' src\main.blood)) { exit 0 }
+          $setup = (Get-Item target\package\Glub-Browser-Setup-*.exe).FullName
+          $exe = "$env:LOCALAPPDATA\Programs\Glub Browser\glub-browser.exe"
+          $entry = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\GlubBrowser'
+          $menu = Join-Path ([Environment]::GetFolderPath('Programs')) 'Glub Browser.lnk'
+          $p = Start-Process $setup '--silent' -Wait -PassThru
+          if ($p.ExitCode -or -not ((Test-Path $exe) -and (Test-Path $entry) -and (Test-Path $menu))) { throw "Setup failed ($($p.ExitCode))" }
+          Start-Process $exe '--uninstall', '--silent' -Wait
+          for ($i = 0; $i -lt 60 -and ((Test-Path $exe) -or (Test-Path $entry)); $i++) { Start-Sleep -Milliseconds 500 }
+          if ((Test-Path $exe) -or (Test-Path $entry) -or (Test-Path $menu)) { throw 'Removal left something behind' }
+
+      # The files docs/RELEASING.md publishes.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: glub-browser-windows-x64
+          path: target/package/
+          if-no-files-found: error

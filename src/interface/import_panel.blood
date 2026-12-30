@@ -1,0 +1,553 @@
+/// Bringing bookmarks over from another browser: where from, which folders, and what came of it. Nothing changes before
+/// the third step.
+namespace import_panel
+
+@derive(Copy, Eq)
+enum Step { Source, Choose, Done }
+/// One profile of a browser on this PC, and the day its bookmarks last changed.
+@derive(Eq)
+pub struct Source { id: str, browser: str, profile: str, changed_on: str = "" }
+pub struct State {
+    step: Step = .Source
+    /// None until the host has looked.
+    sources: Option<Vec<Source>> = .None
+    message: str = ""
+    /// What is being read, by its name.
+    reading: str = ""
+    /// The id of the browser whose answer is waited for.
+    asked: str = ""
+    /// A bookmarks file that is there and was not looked through yet.
+    file: Option<str> = .None
+
+    name: str = ""
+    notes: Vec<str> = []
+    tree: import_model.Tree = import_model.Tree {}
+    /// Folders, by their key.
+    chosen: std.Set<u64> = std.Set.new()
+    as_areas: std.Set<u64> = std.Set.new()
+    open: std.Set<u64> = std.Set.new()
+    selected: u64 = 0
+    /// What the choice would bring in, and then what it brought in.
+    prepared: Option<import_model.Prepared> = .None
+    was_undone: bool = false
+}
+@derive(Eq)
+pub enum Msg {
+    Pick(u64)
+    PickFile
+    /// Goes through the file that was read, after a frame that says so.
+    Look
+    /// A press on a folder, and on the mark that opens it.
+    Folder(u64)
+    Mark(u64)
+    Back
+    BringIn
+    Show
+    Undo
+}
+
+const TREE: str = "Bookmark folders"
+const SHOW: str = "Show them"
+
+/// More of them would slow every key down.
+const ROWS_AROUND: u64 = 60
+
+/// A fresh one, for when it opens.
+pub fn open(mut s: face.State) {
+    s.importing = State {}
+    s.ask(.BookmarkSources)
+    s.focus("")
+}
+
+pub fn on(mut s: face.State, move m: Msg) {
+    match m {
+        .Pick(i) => pick(mut s, i)
+        // The dialog of Windows asks which one. The answer has its text.
+        .PickFile => if s.importing.reading == "" { s.ask(.BookmarkFile) }
+        .Look => if std.mem.replace(mut s.importing.file, .None) is .Some(text) { load(mut s, import_model.read_html(text), []) }
+        .Folder(key) => {
+            s.importing.selected = key
+            if s.importing.folder(key) is .Some(f) { toggle(mut s, f) }
+        }
+        .Mark(key) => {
+            s.importing.selected = key
+            if !s.importing.open.remove(key) { let _ = s.importing.open.insert(key) }
+        }
+        // The browsers are looked up again.
+        .Back => open(mut s)
+        .BringIn => bring_in(mut s)
+        .Show => desk.show_import(mut s)
+        .Undo => {
+            desk.undo_import(mut s)
+            s.importing.was_undone = true
+            choose(mut s)
+        }
+    }
+}
+
+// ---------- reading ----------
+
+fn pick(mut s: face.State, i: u64) {
+    if s.importing.reading != "" { return }
+    let .Some(all) = s.importing.sources else { return }
+    if i >= all.len() { return }
+    s.importing.message = ""
+    s.importing.reading = all[i].name()
+    s.importing.asked = all[i].id.clone()
+    s.ask(.Bookmarks(all[i].id.clone()))
+}
+fn Source.name(x: Source) -> str { if x.profile == "Default" { x.browser.clone() } else { "${x.browser} · ${x.profile}" } }
+
+/// The answer to something it asked.
+pub fn heard(mut s: face.State, move h: ask.Heard) {
+    // It was closed in the meantime.
+    if s.panel != .Import || s.importing.step != .Source { return }
+    match move h {
+        .BookmarkSources(all) => {
+            s.importing.sources = .Some(all)
+            // The browser used last comes first.
+            s.focus("")
+        }
+        .Bookmarks { source, found } => if s.importing.asked != "" && source == s.importing.asked { read(mut s, move found) }
+        .BookmarkFile(f) => {
+            if s.importing.reading != "" { return }
+            s.importing.message = ""
+            s.importing.reading = trail.clean_title(f.name, "the file")
+            if f.problem != "" { return fail_with(mut s, f.problem) }
+            s.importing.file = .Some(f.text)
+            s.after(1, .Import(.Look))
+        }
+        _ => {}
+    }
+}
+fn read(mut s: face.State, move found: import_model.Found) {
+    if found.problem != "" { return fail_with(mut s, found.problem) }
+    let browser = ""
+    if s.importing.sources is .Some(all) { for x in all { if x.id == s.importing.asked { browser = x.browser.clone() } } }
+    let notes: Vec<str> = []
+    if found.is_backup { notes.push("The newest file is damaged. These are from $browser's own older copy.") }
+    if found.is_partial { notes.push("Part of these bookmarks could not be read.") }
+    load(mut s, found.folders, notes)
+}
+fn fail_with(mut s: face.State, why: str) {
+    s.importing.message = why.clone()
+    s.importing.reading = ""
+    s.importing.asked = ""
+}
+fn load(mut s: face.State, folders: Vec<import_model.Raw>, move notes: Vec<str>) {
+    let name = s.importing.reading.clone()
+    let tree = import_model.build(folders)
+    if tree.count == 0 {
+        return fail_with(mut s, if tree.skipped > 0 { "None of the bookmarks in $name are web pages." } else { "There are no bookmarks in $name." })
+    }
+    s.importing.name = name
+    s.importing.notes = move notes
+    s.importing.tree = move tree
+    s.importing.reading = ""
+    choose(mut s)
+}
+
+// ---------- choosing ----------
+
+/// Everything is chosen, and every folder is closed.
+fn choose(mut s: face.State) {
+    s.importing.step = .Choose
+    s.importing.message = ""
+    s.importing.chosen = s.importing.all_keys()
+    s.importing.as_areas = std.Set.new()
+    s.importing.open = std.Set.new()
+    s.importing.selected = s.importing.tree.folders[0].key
+    prepare(mut s)
+    s.focus(TREE)
+}
+fn State.all_keys(st: State) -> std.Set<u64> {
+    let out: std.Set<u64> = std.Set.new()
+    for f in st.tree.folders { for k in import_model.keys_of(f) { let _ = out.insert(k) } }
+    out
+}
+fn prepare(mut s: face.State) {
+    s.importing.prepared = .Some(import_model.prepare(s.trail, s.importing.tree, s.importing.chosen, s.importing.as_areas,
+        s.importing.name, s.now))
+}
+fn State.folder(st: State, key: u64) -> Option<import_model.Folder> {
+    let way = way_to(st.tree.folders, key)
+    if way.is_empty() { .None } else { .Some(way[way.len() - 1].clone()) }
+}
+/// The folder with this key after all that it is in.
+fn way_to(folders: Vec<import_model.Folder>, key: u64) -> Vec<import_model.Folder> {
+    for f in folders {
+        if f.key == key { return [f.clone()] }
+        let inside = way_to(f.folders, key)
+        if !inside.is_empty() {
+            let out: Vec<import_model.Folder> = [f.clone()]
+            out.append_move(inside)
+            return out
+        }
+    }
+    []
+}
+fn State.rows(st: State) -> Vec<import_model.Row> { import_model.rows(st.tree.folders, st.open) }
+fn State.at(st: State, rows: Vec<import_model.Row>) -> u64 {
+    for i in 0..rows.len() { if rows[i].folder.key == st.selected { return i } }
+    0
+}
+
+fn toggle(mut s: face.State, f: import_model.Folder) {
+    let has_all = import_model.choice(f, s.importing.chosen) == .All
+    for k in import_model.keys_of(f) { let _ = if has_all { s.importing.chosen.remove(k) } else { s.importing.chosen.insert(k) } }
+    prepare(mut s)
+}
+fn toggle_all(mut s: face.State) {
+    let has_all = s.importing.tree.folders.all({ f => import_model.choice(f, s.importing.chosen) == .All })
+    s.importing.chosen = if has_all { std.Set.new() } else { s.importing.all_keys() }
+    prepare(mut s)
+}
+fn toggle_area(mut s: face.State, f: import_model.Folder) {
+    if !import_model.can_be_area(f) {
+        s.importing.message = "Only a folder of up to ${import_model.MAX_AREA_PAGES} pages can become a Workspace."
+        return
+    }
+    if !s.importing.as_areas.remove(f.key) {
+        // One folder ends up in one place.
+        for x in way_to(s.importing.tree.folders, f.key) { let _ = s.importing.as_areas.remove(x.key) }
+        for k in import_model.keys_of(f) {
+            let _ = s.importing.as_areas.remove(k)
+            let _ = s.importing.chosen.insert(k)
+        }
+        let _ = s.importing.as_areas.insert(f.key)
+    }
+    prepare(mut s)
+}
+/// Opens a folder, or goes into one that is open. The other way it closes it, or goes to the one it is in.
+fn open_folder(mut s: face.State, rows: Vec<import_model.Row>, i: u64, wants_open: bool) {
+    let f = rows[i].folder.clone()
+    if wants_open == rows[i].is_open || f.folders.is_empty() {
+        if wants_open {
+            if rows[i].is_open && i + 1 < rows.len() { s.importing.selected = rows[i + 1].folder.key }
+            return
+        }
+        let way = way_to(s.importing.tree.folders, f.key)
+        if way.len() > 1 { s.importing.selected = way[way.len() - 2].key }
+        return
+    }
+    let _ = if wants_open { s.importing.open.insert(f.key) } else { s.importing.open.remove(f.key) }
+}
+fn bring_in(mut s: face.State) {
+    let .Some(p) = s.importing.prepared.clone() else { return }
+    if p.count == 0 {
+        s.importing.message = "There is nothing new to bring in."
+        return
+    }
+    p.plan.at = s.now
+    let next = s.trail.clone()
+    let _ = next.import_bookmarks(p.plan)
+    let problem = import_model.problem(next, saved.write(next).len())
+    if problem != "" {
+        s.importing.message = problem
+        return
+    }
+    desk.import(mut s, move p.plan)
+    s.importing.step = .Done
+    s.focus(SHOW)
+}
+
+// ---------- keys ----------
+
+/// While the tree has the keyboard, ask this before the keys that every dialog has: J, K, H, L and the arrows go through
+/// the folders.
+pub fn key_first(mut s: face.State, k: commands.Key) -> bool {
+    if s.importing.step != .Choose || s.focused != TREE { return false }
+    let is_command = k.ctrl || k.alt || k.meta
+    let name = if k.name.len() == 1 { k.name.lower() } else { k.name.clone() }
+    let is_down = !is_command && (name == "ArrowDown" || name == "j")
+    let is_up = !is_command && (name == "ArrowUp" || name == "k")
+    if (is_command || k.is_repeat) && !is_down && !is_up { return false }
+    s.importing.message = ""
+    let rows = s.importing.rows()
+    let i = s.importing.at(rows)
+    let last = rows.len() - 1
+    if is_down { s.importing.selected = rows[std.num.min(i + 1, last)].folder.key; return true }
+    if is_up { s.importing.selected = rows[if i == 0 { 0 } else { i - 1 }].folder.key; return true }
+    match name {
+        "Home" => { s.importing.selected = rows[0].folder.key }
+        "End" => { s.importing.selected = rows[last].folder.key }
+        "ArrowRight" | "l" => open_folder(mut s, rows, i, true)
+        "ArrowLeft" | "h" => open_folder(mut s, rows, i, false)
+        " " => toggle(mut s, rows[i].folder)
+        "w" => toggle_area(mut s, rows[i].folder)
+        "a" => toggle_all(mut s)
+        "Enter" => bring_in(mut s)
+        "Backspace" => open(mut s)
+        _ => return false
+    }
+    true
+}
+/// The keys of its own, after those that every dialog has. False when it has no use for this one.
+pub fn key(mut s: face.State, k: commands.Key) -> bool {
+    // A held Enter must not run through the steps.
+    if k.name == "Enter" && k.is_repeat { return true }
+    if s.importing.step != .Done || s.focused == "" || k.name.lower() != "u" || k.ctrl || k.alt { return false }
+    on(mut s, .Undo)
+    true
+}
+
+// ---------- words ----------
+
+fn describe(p: trail.Plan) -> str {
+    let stashed: u64 = 0
+    for g in p.groups { stashed += g.links.len() }
+    let out: Vec<str> = []
+    if stashed > 0 { out.push("${kit.count_of(stashed, "bookmark")} in ${kit.count_of(p.groups.len(), "Stash group")}") }
+    if !p.areas.is_empty() { out.push(kit.count_of(p.areas.len(), "new Workspace")) }
+    std.text.join(out, ", and ")
+}
+fn describe_rest(repeated: u64, skipped: u64) -> str {
+    let out: Vec<str> = []
+    if repeated > 0 { out.push("${kit.grouped(repeated)} left out: here already or listed twice.") }
+    if skipped > 0 { out.push("${kit.grouped(skipped)} skipped: not web pages.") }
+    std.text.join(out, " ")
+}
+fn State.title(st: State) -> str {
+    match st.step { .Source => "Bring bookmarks over", .Choose => "Bookmarks from ${st.name}", .Done => "Bookmarks are here" }
+}
+fn State.status(st: State) -> str {
+    if st.reading != "" { return "Reading ${st.reading}…" }
+    if st.message == "" && st.step == .Choose && st.was_undone { return "Taken back. Everything is as it was before." }
+    st.message.clone()
+}
+
+// ---------- the picture ----------
+
+const PAD: f32 = 20.0
+const GAP: f32 = 14.4
+const LEAD_SIZE: f32 = 14.0
+const ROW: f32 = 34.4
+const MORE: f32 = 27.5
+
+pub fn draw(mut v: ui.View<face.Msg>, s: face.State) {
+    let l = s.look
+    let st = s.importing
+    let wide = std.num.min(704.0, s.wide - 48.0)
+    let top = std.num.min(std.num.max(s.high * 0.1, 72.0), 128.0)
+    let high = std.num.min(736.0, s.high - top - 32.0)
+    let inside = wide - 2.0
+    // What the header and the keys leave.
+    let most = high - 2.0 - 47.0 - kit.keys_high(kit.key_lines(mut v, hints_of(st.step), inside - 35.2).len())
+    let title = kit.cut(mut v, st.title(), kit.strong(l.text, kit.LARGE).font, wide - 74.0)
+    // What was chosen so far would be lost.
+    let beside: face.Msg = if st.step == .Choose { .Nothing } else { .Close }
+    kit.backdrop_from(mut v, "import", l, beside, top, 0.88) { mut v =>
+        kit.panel(mut v, "panel", kit.Panel { title, icon: "icon:bookmark", w: .Fixed { pt: wide }, max_h: high, radius: kit.RADIUS_LG }, l) { mut v =>
+            v.col("body", ui.Box { max_h: most, style: v.style(kit.body_style(l)) }) { mut v =>
+                // How high all of it is, is known from the last frame.
+                let area = kit.area_of(l.seen, v.scope_id().child("steps").child("area"))
+                let tall: ui.Sizing = if area.view + area.most > most + 0.5 { .Fixed { pt: most } } else { .Hug }
+                kit.scroll(mut v, "steps", l, ui.Insets.xy(PAD, 17.6), GAP, tall) { mut v =>
+                    let room = inside - PAD * 2.0 - if area.most > 0.5 { kit.BAR_ROOM } else { 0.0 }
+                    match st.step {
+                        .Source => draw_sources(mut v, s, room)
+                        .Choose => draw_folders(mut v, s, room, most)
+                        .Done => draw_done(mut v, s, room)
+                    }
+                }
+            }
+            kit.key_hints(mut v, hints_of(st.step), l, inside)
+        }
+        v.describe_label(st.title())
+    }
+}
+fn hints_of(step: Step) -> Vec<[str; 2]> {
+    match step {
+        .Source => [["J K", "Move"], ["Enter", "Pick"], ["Esc", "Close"]]
+        .Choose => [["J K", "Move"], ["H L", "Close or open folder"], ["Space", "Choose"], ["A", "All or none"], ["W", "Workspace"], ["Enter", "Bring in"], ["Backspace", "Back"]]
+        .Done => [["Enter", SHOW], ["U", "Undo"], ["Esc", "Close"]]
+    }
+}
+fn lead(l: theme.Look) -> ui.Style { kit.words(l.second, LEAD_SIZE, 21.0) }
+fn small(rgb: u32) -> ui.Style { kit.words(rgb, kit.NORMAL, 19.5) }
+
+/// The buttons lie on the body, which is darker than the rest of the panel.
+fn on_body(l: theme.Look) -> theme.Look { theme.Look { canvas: kit.floor(l), ..l } }
+
+fn draw_sources(mut v: ui.View<face.Msg>, s: face.State, room: f32) {
+    let l = s.look
+    kit.block(mut v, "lead", "Only bookmarks are read, and only from the one you pick. Nothing in the other browser changes.", lead(l), room)
+    v.col("sources", ui.Box { gap: 6.4 }) { mut v =>
+        if s.importing.sources is .Some(all) {
+            for i in 0..all.len() {
+                let changed = if all[i].changed_on == "" { "" } else { "Changed ${all[i].changed_on}" }
+                draw_source(mut v, "source$i", "icon:bookmark", all[i].name(), changed, room, l, .Pick(i))
+            }
+        }
+        draw_source(mut v, "file", "icon:file-text", "A bookmarks file", ".html, from any browser", room, l, .PickFile)
+    }
+    kit.block(mut v, "firefox", "For Firefox: open its bookmarks manager with Ctrl+Shift+O, then choose Import and Backup, Export Bookmarks to HTML.", small(l.muted), room)
+    draw_status(mut v, s, room)
+}
+fn draw_source(mut v: ui.View<face.Msg>, id: str, icon: str, name: str, about: str, room: f32, l: theme.Look, move msg: Msg) {
+    let ground = kit.floor(l)
+    let is_on = l.seen.focus == v.scope_id().child(id)
+    let bg = if is_on { kit.over(ground, l.accent, 0.12) } else { kit.over(ground, l.panel, 0.42) }
+    let edge = if is_on { kit.color(l.accent) } else { kit.over(ground, l.second, 0.14) }
+    let lit = if is_on { edge } else { kit.over(ground, l.second, 0.28) }
+    let box = v.style(ui.Style { bg: .Some(bg), pressed_bg: .Some(bg), hover_bg: .Some(bg), border: .Some(edge), hover_border: .Some(lit),
+        pressed_border: .Some(lit), border_w: 1.0, radius: kit.RADIUS_MD })
+    let bold = kit.words(l.text, 14.4, 21.6, ui.FACE_SEMIBOLD)
+    let quiet = v.style(small(l.muted))
+    let side = v.measure_text(about, small(l.muted).font)
+    let text = kit.cut(mut v, name, bold.font, room - 30.8 - 17.6 - 25.6 - side)
+    let strong = v.style(bold)
+    v.row(id, ui.Box { min_h: 48.0, gap: 12.8, align: .Center, pad: ui.Insets.xy(15.4, 7.4), style: box }) { mut v =>
+        kit.ring(mut v, l, kit.RADIUS_MD, 1.0)
+        v.row("icon", ui.Box { w: .Fixed { pt: 17.6 } }) { mut v => kit.symbol(mut v, "in", icon, 16.0, l.muted) }
+        v.decorative()
+        v.text_box("name", text, .Fill, .Hug, strong)
+        if about != "" { v.text("about", about, quiet) }
+    }
+    v.on_click(.Import(msg))
+    v.describe_label(if about == "" { name } else { "$name $about" })
+}
+fn draw_status(mut v: ui.View<face.Msg>, s: face.State, room: f32) {
+    v.col("status", ui.Box { min_h: 20.0 }) { mut v => kit.block(mut v, "text", s.importing.status(), small(s.look.text), room) }
+    v.describe_live_polite()
+}
+
+fn draw_folders(mut v: ui.View<face.Msg>, s: face.State, room: f32, most: f32) {
+    let l = s.look
+    let st = s.importing
+    let .Some(p) = st.prepared else { return }
+    let about = "Each folder becomes a group in the Stash. A folder of up to ${import_model.MAX_AREA_PAGES} pages can become a Workspace instead. No page loads until you open it."
+    kit.block(mut v, "lead", about, lead(l), room)
+    let ink = kit.words(l.text, kit.NORMAL, 19.5)
+    for i in 0..st.notes.len() { draw_note(mut v, "note$i", st.notes[i], ink, room, l) }
+    let rows = st.rows()
+    let at = st.at(rows)
+    let first = if at > ROWS_AROUND { at - ROWS_AROUND } else { 0 }
+    let end = std.num.min(rows.len(), at + ROWS_AROUND + 1)
+    // The tree takes what the rest leaves, and it is the part that scrolls.
+    let rest = kit.lines_of(mut v, about, lead(l).font, room).len().to_f32() * 21.0
+    for n in st.notes { rest += GAP + kit.lines_of(mut v, n, ink.font, room - 14.0).len().to_f32() * 19.5 }
+    rest += GAP * 3.0 + SUMMARY + 20.0 + 17.6 * 2.0
+    let full = (end - first).to_f32() * ROW + 13.2
+    if first > 0 { full += MORE }
+    if end < rows.len() { full += MORE }
+    let tall = std.num.max(std.num.min(full, most - rest), 144.0)
+    draw_tree(mut v, s, rows, first, end, tall, room)
+    draw_summary(mut v, s, p, room)
+    draw_status(mut v, s, room)
+}
+const SUMMARY: f32 = 42.9
+fn draw_note(mut v: ui.View<face.Msg>, id: str, text: str, ink: ui.Style, room: f32, l: theme.Look) {
+    let edge = v.style(ui.Style { bg: .Some(kit.color(l.mark)) })
+    v.row(id, ui.Box { gap: 12.0 }) { mut v =>
+        v.rect("edge", ui.Box { w: .Fixed { pt: 2.0 }, h: .Fill, style: edge })
+        kit.block(mut v, "text", text, ink, room - 14.0)
+    }
+}
+/// One control with the keyboard for all of its rows. The selected one shows where it is.
+fn draw_tree(mut v: ui.View<face.Msg>, s: face.State, rows: Vec<import_model.Row>, first: u64, end: u64, tall: f32, room: f32) {
+    let l = s.look
+    let is_on = l.seen.focus == v.scope_id().child("tree")
+    let edge = kit.over(kit.floor(l), l.second, 0.14)
+    let box = v.style(ui.Style { border: .Some(edge), pressed_border: .Some(edge), hover_border: .Some(edge), border_w: 1.0, radius: kit.RADIUS_MD })
+    v.col("tree", ui.Box { h: .Fixed { pt: tall }, style: box, pad: ui.Insets.all(1.0) }) { mut v =>
+        kit.scroll(mut v, "rows", l, ui.Insets.all(5.6), 0.0, .Fixed { pt: tall - 2.0 }) { mut v =>
+            let wide = room - 13.2 - if (tall - 13.2) + 0.5 < (end - first).to_f32() * ROW { kit.BAR_ROOM } else { 0.0 }
+            if first > 0 { draw_more(mut v, "above", "$first more above", l) }
+            for i in first..end { draw_row(mut v, s, rows[i], is_on, wide) }
+            if end < rows.len() { draw_more(mut v, "below", "${rows.len() - end} more below", l) }
+        }
+    }
+    v.on_click(.Nothing)
+    v.describe_label(TREE)
+}
+fn draw_more(mut v: ui.View<face.Msg>, id: str, text: str, l: theme.Look) {
+    let ink = v.style(small(l.muted))
+    v.row(id, ui.Box { pad: ui.Insets.xy(12.0, 4.0) }) { mut v => v.text("text", text, ink) }
+}
+fn draw_row(mut v: ui.View<face.Msg>, s: face.State, r: import_model.Row, has_keyboard: bool, wide: f32) {
+    let l = s.look
+    let f = r.folder
+    let is_selected = f.key == s.importing.selected
+    let is_area = s.importing.as_areas.contains(f.key)
+    let choice = import_model.choice(f, s.importing.chosen)
+    let wash = if is_selected && has_keyboard { kit.over(kit.floor(l), l.accent, 0.12) } else { ui.Color.clear() }
+    let edge = if is_selected { kit.color(l.accent) } else { ui.Color.clear() }
+    let row = v.style(ui.Style { bg: .Some(wash), hover_bg: .Some(wash), pressed_bg: .Some(wash), radius: kit.RADIUS_SM
+        border: .Some(edge), hover_border: .Some(edge), pressed_border: .Some(edge), border_w: if is_selected { 2.0 } else { 0.0 } })
+    let name = kit.words(l.text, LEAD_SIZE, 21.0)
+    let quiet = kit.words(l.muted, kit.NORMAL, 19.5, kit.FACE_CODE)
+    let left = 9.6 + std.num.min(r.depth, 8).to_f32() * 20.0
+    let count = "${f.count}"
+    let taken = left + 12.0 + (16.8 + 8.8) * 2.0 + 8.8 + v.measure_text(count, quiet.font) + if is_area { AREA_ROOM } else { 0.0 }
+    let title = kit.cut(mut v, f.title, name.font, wide - taken)
+    let ink = v.style(name)
+    let number = v.style(quiet)
+    v.row("row${f.key}", ui.Box { min_h: ROW, gap: 8.8, align: .Center, style: row, pad: ui.Insets { left, top: 3.2, right: 12.0, bottom: 3.2 } }) { mut v =>
+        v.row("mark", ui.Box { w: .Fixed { pt: 16.8 }, h: .Fixed { pt: 16.8 }, align: .Center, justify: .Center }) { mut v =>
+            if !f.folders.is_empty() { kit.symbol(mut v, "in", if r.is_open { "icon:chevron-down" } else { "icon:chevron-right" }, 13.6, l.muted) }
+        }
+        v.on_click(.Import(.Mark(f.key)))
+        v.decorative()
+        draw_check(mut v, choice, l)
+        v.text("name", title, ink)
+        if is_area { draw_badge(mut v, l) }
+        v.spacer("between", .Fill, .Fixed { pt: 0.0 })
+        v.text("count", count, number)
+    }
+    v.on_click(.Import(.Folder(f.key)))
+    v.describe_label("${f.title}, ${kit.count_of(f.count, "bookmark")}${if is_area { ", as a Workspace" } else { "" }}")
+    v.describe_switch(choice == .All)
+    let marks = ui.SELECTABLE | if is_selected { ui.SELECTED } else { 0u8 } | if r.is_open { ui.EXPANDED } else { 0u8 }
+    v.describe(marks, if choice == .Some { "some" } else { "" })
+}
+fn draw_check(mut v: ui.View<face.Msg>, choice: import_model.Choice, l: theme.Look) {
+    let fill = Option<ui.Color>.Some(kit.color(l.accent))
+    let box = v.style(if choice == .None { ui.Style { border: .Some(kit.color(l.muted)), border_w: 1.0, radius: 4.8 } } else { ui.Style { bg: fill, radius: 4.8 } })
+    v.row("check", ui.Box { w: .Fixed { pt: 16.8 }, h: .Fixed { pt: 16.8 }, align: .Center, justify: .Center, style: box }) { mut v =>
+        if choice != .None { kit.symbol(mut v, "in", if choice == .All { "icon:check" } else { "icon:minus" }, 13.6, l.canvas) }
+    }
+    v.decorative()
+}
+const AREA_ROOM: f32 = 84.0
+fn draw_badge(mut v: ui.View<face.Msg>, l: theme.Look) {
+    let box = v.style(ui.Style { border: .Some(kit.color(l.accent)), border_w: 1.0, radius: 10.8 })
+    let ink = v.style(kit.words(l.accent, kit.SMALL, 18.0))
+    v.row("area", ui.Box { w: .Hug, style: box, pad: ui.Insets.xy(8.2, 1.8) }) { mut v => v.text("text", "Workspace", ink) }
+}
+fn draw_summary(mut v: ui.View<face.Msg>, s: face.State, p: import_model.Prepared, room: f32) {
+    let l = s.look
+    let what = if p.count > 0 { describe(p.plan) } else { "Nothing new to bring in" }
+    let rest = describe_rest(p.repeated, s.importing.tree.skipped)
+    let label = "Bring in ${kit.grouped(p.count)}"
+    let bold = kit.words(l.text, LEAD_SIZE, 21.0, ui.FACE_BOLD)
+    let low = on_body(l)
+    let left = room - 9.6 * 2.0 - v.measure_text("Back", bold.font) - v.measure_text(label, bold.font) - 68.0
+    v.row("summary", ui.Box { min_h: SUMMARY, gap: 9.6, align: .Center }) { mut v =>
+        v.col("words", ui.Box { gap: 2.4 }) { mut v =>
+            kit.block(mut v, "what", what, bold, left)
+            if rest != "" { kit.block(mut v, "rest", rest, small(l.muted), left) }
+        }
+        v.describe_live_polite()
+        kit.button(mut v, "back", "Back", .Answer, low, .Import(.Back))
+        kit.button(mut v, "bring", label, .Main, low, .Import(.BringIn), p.count > 0)
+    }
+}
+
+fn draw_done(mut v: ui.View<face.Msg>, s: face.State, room: f32) {
+    let l = s.look
+    let .Some(p) = s.importing.prepared else { return }
+    v.row("result", ui.Box { gap: 9.6, align: .Center }) { mut v =>
+        kit.symbol(mut v, "icon", "icon:check", 17.6, l.good)
+        v.decorative()
+        kit.block(mut v, "text", describe(p.plan), kit.words(l.text, kit.LARGE, 24.0, ui.FACE_SEMIBOLD), room - 27.2)
+    }
+    v.describe_live_polite()
+    kit.block(mut v, "lead", "The Stash is beside your Workspaces. Ctrl+K finds a bookmark by its name. To take these back later, open Settings with Ctrl and the comma key.", lead(l), room)
+    let low = on_body(l)
+    v.row("answers", ui.Box { gap: 9.6, align: .Center, justify: .End }) { mut v =>
+        kit.button(mut v, "close", "Close", .Answer, low, .Close)
+        kit.button(mut v, "undo", "Undo", .Answer, low, .Import(.Undo))
+        kit.button(mut v, "show", SHOW, .Main, low, .Import(.Show))
+    }
+}

@@ -1,0 +1,308 @@
+/// Settings: what each part of it knows and does. What it looks like is in `settings_panel_view.blood`.
+namespace settings_panel
+
+pub struct State {
+    /// Goes up each time Settings opens, so that what was planned for an earlier time does nothing.
+    opened: u64 = 0
+
+    /// None in a copy that is not installed: it cannot be the default browser, so there is nothing to show.
+    is_default: Option<bool> = .None
+    default_text: str = ""
+
+    blocking: Option<site.Blocking> = .None
+    blocking_text: str = ""
+
+    /// What to clear. This stays as it is when Settings closes, and the rest is forgotten.
+    clears_sites: bool = true
+    clears_cache: bool = true
+    is_agreed: bool = false
+    clearing: Clearing = .Idle
+
+    is_history_agreed: bool = false
+    history_text: str = ""
+
+    /// None until the answer is there.
+    remembered: Option<Vec<site.Remembered>> = .None
+    remembered_text: str = ""
+
+    /// The import whose button was pressed once.
+    removing: str = ""
+    import_text: str = ""
+
+    /// The field with the engines, and what stands in the field for another address. That one is used once it is complete.
+    is_custom: bool = false
+    address: str = ""
+
+    passwords: Option<Passwords> = .None
+    is_passwords_agreed: bool = false
+    is_working: bool = false
+    passwords_text: str = ""
+}
+@derive(Copy, Eq)
+pub enum Clearing { Idle, Working, Cleared, Failed }
+@derive(Copy)
+pub struct Passwords { is_available: bool, is_saving: bool }
+
+@derive(Eq)
+pub enum Msg {
+    Themes
+    MakeDefault
+    /// Time to look again. The number is `State.opened`.
+    CheckDefault(u64)
+    Sleep
+    Blocking
+    BlockAgain(str)
+    Sites
+    Cache
+    Agree
+    Clear
+    AgreeHistory
+    ClearHistory
+    Forget(u64)
+    Import
+    RemoveImport { id: str, source: str }
+    Engine(u64)
+    Address(str)
+    Saving
+    AgreePasswords
+    DeletePasswords
+}
+
+const CHECK_AGAIN_MS: i64 = 2000
+const AGREE: str = "I understand that clearing site data may sign me out of websites."
+const AGREE_HISTORY: str = "Confirm clearing browsing history"
+const AGREE_PASSWORDS: str = "Confirm deleting all saved passwords"
+const BLOCK: str = "Block ads and trackers"
+const BRING: str = "Bring bookmarks over"
+
+/// A fresh one, for when it opens.
+pub fn open(mut s: face.State) {
+    let old = s.options
+    s.options = State { opened: old.opened + 1, clears_sites: old.clears_sites, clears_cache: old.clears_cache,
+        is_custom: s.settings.search.id == "custom", address: s.settings.search.custom_url.clone() }
+    s.focus("")
+    check_default(mut s)
+    ask_blocking(mut s)
+    // Private mode has no passwords, and shows nothing of what normal pages were allowed.
+    if !s.is_private() {
+        s.ask(.Passwords)
+        s.ask(.Remembered)
+    }
+}
+/// The choice is made in the settings of Windows, which do not tell Glub.
+fn check_default(mut s: face.State) {
+    s.ask(.IsDefault)
+    s.after(CHECK_AGAIN_MS, .Settings(.CheckDefault(s.options.opened)))
+}
+fn ask_blocking(mut s: face.State) { s.ask(.Blocking { is_private: s.is_private() }) }
+
+pub fn on(mut s: face.State, move m: Msg) {
+    let was_removing = std.mem.replace(mut s.options.removing, "")
+    match move m {
+        .Themes => desk.open(mut s, .Themes)
+        .MakeDefault => if s.options.is_default != .Some(true) { s.ask(.DefaultApps) }
+        .CheckDefault(n) => {
+            // This is no press of anybody.
+            s.options.removing = was_removing
+            if s.panel == .Settings && n == s.options.opened { check_default(mut s) }
+        }
+        .Sleep => {
+            s.settings.sleeps = !s.settings.sleeps
+            s.todo.push(.SaveSettings)
+            s.ask(.SleepPages(s.settings.sleeps))
+        }
+        .Blocking => {
+            let is_on = if s.options.blocking is .Some(b) { b.is_on } else { false }
+            s.ask(.Block(!is_on))
+        }
+        .BlockAgain(site) => {
+            // The button is about to go away with its row.
+            s.focus(BLOCK)
+            s.ask(.BlockAgain(site))
+        }
+        .Sites => {
+            s.options.clears_sites = !s.options.clears_sites
+            s.options.is_agreed = false
+            s.options.clearing = .Idle
+        }
+        .Cache => {
+            s.options.clears_cache = !s.options.clears_cache
+            s.options.is_agreed = false
+            s.options.clearing = .Idle
+        }
+        .Agree => { s.options.is_agreed = !s.options.is_agreed }
+        .Clear => clear(mut s)
+        .AgreeHistory => {
+            s.options.is_history_agreed = !s.options.is_history_agreed
+            s.options.history_text = ""
+        }
+        .ClearHistory => {
+            // As in `clear`: a cleared history turns the button off.
+            s.focus(AGREE_HISTORY)
+            desk.clear_history(mut s)
+        }
+        .Forget(i) => if s.options.remembered is .Some(all) {
+            if i < all.len() { s.ask(.Remember { origin: all[i].origin.clone(), permission: all[i].permission, decision: .Ask }) }
+        }
+        .Import => desk.open(mut s, .Import)
+        .RemoveImport { id, source } => {
+            if was_removing != id {
+                s.options.removing = id
+                return
+            }
+            s.trail.remove_import(id)
+            s.save()
+            s.options.import_text = "Removed what came from $source. Pages you opened are kept."
+            // The button that had the keyboard is gone with its row.
+            s.focus(BRING)
+        }
+        .Engine(i) => choose_engine(mut s, i)
+        .Address(text) => {
+            s.options.address = text.clone()
+            if search.custom_url(text) is .Some(url) { save_search(mut s, "custom", url) }
+        }
+        .Saving => if s.options.passwords is .Some(p) && !s.options.is_working {
+            s.options.is_working = true
+            s.ask(.SavePasswords(!p.is_saving))
+        }
+        .AgreePasswords => {
+            s.options.is_passwords_agreed = !s.options.is_passwords_agreed
+            s.options.passwords_text = ""
+        }
+        .DeletePasswords => {
+            s.focus(AGREE_PASSWORDS)
+            s.options.is_working = true
+            s.options.passwords_text = "Deleting…"
+            s.ask(.Clear(ask.Kinds { passwords: true }))
+        }
+    }
+}
+fn clear(mut s: face.State) {
+    // The button is about to be turned off, which would drop the keyboard out of the dialog.
+    s.focus(AGREE)
+    s.options.clearing = .Working
+    s.ask(.Clear(ask.Kinds { sites: s.options.clears_sites, cache: s.options.clears_cache }))
+}
+fn choose_engine(mut s: face.State, i: u64) {
+    let engines = search.engines()
+    s.options.is_custom = i >= engines.len()
+    let typed = search.custom_url(s.options.address)
+    if !s.options.is_custom {
+        // The address stays for another time, also while a new one is not complete.
+        save_search(mut s, engines[i].id, typed ?? s.settings.search.custom_url.clone())
+    } else if typed is .Some(url) { save_search(mut s, "custom", url) }
+}
+fn save_search(mut s: face.State, id: str, url: str) {
+    s.settings.search = search.Setting { id: id.clone(), custom_url: url.clone() }
+    s.trail.search = s.settings.search.clone()
+    s.todo.push(.SaveSettings)
+}
+
+/// Its own keys, after those that every dialog has.
+pub fn key(mut s: face.State, k: commands.Key) -> bool {
+    // The key that opened it. Escape closes every panel.
+    if !k.ctrl || k.name != "," { return false }
+    desk.close(mut s)
+    true
+}
+/// Ask this before the keys that every dialog has. It uses up none.
+pub fn takes(mut s: face.State, k: commands.Key) -> bool {
+    // "Press again" is meant for the very next press.
+    if k.name != "Enter" && k.name != " " && k.name != "Shift" { s.options.removing = "" }
+    false
+}
+
+pub fn heard(mut s: face.State, move h: ask.Heard) {
+    let is_open = s.panel == .Settings
+    match move h {
+        .IsDefault(is) => s.options.is_default = is
+        .DefaultApps(ok) => {
+            s.options.default_text = if ok { "Windows Settings is open. Choose Glub Browser there." }
+                else { "Windows Settings did not open. Look for “Default apps” there." }
+        }
+        .BlockingChanged => if is_open { ask_blocking(mut s) }
+        .Blocking(b) => s.options.blocking = .Some(b)
+        .Blocked(ok) => {
+            s.options.blocking_text = if ok { "" } else { "This could not be saved." }
+            ask_blocking(mut s)
+        }
+        .BlockedAgain { site, ok } => {
+            s.options.blocking_text = if ok { "Ads are blocked on $site again." } else { "This could not be saved." }
+            ask_blocking(mut s)
+        }
+        .Cleared { what, ok } => if what.passwords {
+            s.options.is_working = false
+            s.options.passwords_text = if ok { "All saved passwords deleted." } else { "The saved passwords could not be deleted." }
+            if ok { s.options.is_passwords_agreed = false }
+        } else {
+            s.options.clearing = if ok { .Cleared } else { .Failed }
+            if ok { s.options.is_agreed = false }
+        }
+        .HistoryForgotten(ok) => {
+            // `desk` has forgotten it already.
+            if ok { s.options.is_history_agreed = false }
+            s.options.history_text = if ok { "Browsing history cleared." } else { "Browsing history could not be cleared." }
+        }
+        .PermissionsChanged => if is_open && !s.is_private() { s.ask(.Remembered) }
+        .Remembered(all) => if is_open && !s.is_private() { s.options.remembered = .Some(by_site(move all)) }
+        .PermissionSet { origin, permission, ok } => on_forgotten(mut s, origin, permission, ok)
+        .Passwords(p) => s.options.passwords = .Some(p)
+        .PasswordsSaved { is_on, ok } => {
+            s.options.is_working = false
+            s.options.passwords_text = if ok { "" } else { "The setting could not be changed." }
+            if ok { s.options.passwords = .Some(Passwords { is_available: true, is_saving: is_on }) }
+        }
+        _ => {}
+    }
+}
+/// And otherwise in the order in which they were given.
+fn by_site(move all: Vec<site.Remembered>) -> Vec<site.Remembered> {
+    let out: Vec<site.Remembered> = []
+    for one in move all {
+        let at = out.find_index({ x => x.origin.lower() > one.origin.lower() }) ?? out.len()
+        let _ = try out.insert(at, one)
+    }
+    out
+}
+fn remove_name(r: site.Remembered) -> str { "Remove ${r.permission.words().label} for ${site.name(r.origin)}" }
+fn on_forgotten(mut s: face.State, origin: str, permission: site.Permission, ok: bool) {
+    if !ok {
+        s.options.remembered_text = "That answer could not be removed."
+        return
+    }
+    s.options.remembered_text = "Glub asks again when ${site.name(origin)} wants this."
+    let .Some(all) = std.mem.replace(mut s.options.remembered, .None) else { return }
+    let at = all.find_index({ r => r.origin == origin && r.permission == permission }) ?? all.len()
+    if at < all.len() {
+        let _ = try all.remove(at)
+        // The button that had the keyboard is gone with its row, so the next one gets it.
+        s.focus(if all.is_empty() { if s.is_away() { "Search engine" } else { BRING } }
+            else { remove_name(all[std.num.min(at, all.len() - 1)]) })
+    }
+    s.options.remembered = .Some(all)
+}
+
+// ---------- texts ----------
+
+fn blocking_status(s: face.State) -> str {
+    let .Some(b) = s.options.blocking else { return "Getting the block lists…" }
+    match b.status {
+        .Off => "Ads and trackers are not blocked."
+        .Failed => "Nothing is blocked right now. ${b.message} Glub keeps trying."
+        .Ready => if b.updated_at is .Some(at) { "Blocking works. Lists from ${day_of(at, s.ahead_of_utc)}." } else { "Blocking works." }
+        .Loading => "Getting the block lists…"
+    }
+}
+fn search_status(s: face.State) -> str {
+    let used = search.name(s.settings.search)
+    if s.options.is_custom && search.custom_url(s.options.address).is_none() {
+        return "Start with https:// and put %s where your words go. Until then, $used is used."
+    }
+    "Searches go to $used."
+}
+/// `Dec 29, 2026`. `ahead` is how far the clock of this PC is ahead of UTC. Both in milliseconds.
+pub fn day_of(at: i64, ahead: i64) -> str {
+    let days = std.num.clamp(std.f64.floor((at + ahead).to_f64() / 86_400_000.0).to_i64(), -100_000, 1_000_000)
+    let d = std.time.civil_from_days(days)
+    "${std.time.month_short(d.month)} ${d.day.to_u64()}, ${d.year}"
+}

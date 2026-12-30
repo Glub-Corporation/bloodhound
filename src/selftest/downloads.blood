@@ -1,0 +1,294 @@
+/// `downloads`: files from start to finish, stopped, refused, asked about and remembered.
+/// Everything lands in the folder of this run; the real Downloads folder is never touched.
+namespace glub.selftest
+
+const SIZE: u64 = 400_000
+/// The path of each file, in the order /files lists them, and the name the server suggests.
+fn offered_files() -> Vec<str> { ["/a-branch-slow", "/b-slow", "/c-script", "/d-same", "/e-hostile", "/f-program"] }
+fn suggested() -> Vec<str> { ["filename=branch.bin", "filename=slow.bin", "filename=\"setup.bat\"", "filename=\"report.txt\"", "filename=\"../../../x\\\\evil.txt\"", "filename=\"unknown.exe\""] }
+/// What the question over everything says. "" while there is none.
+fn Test.question(t: Test) -> str { if t.has("Open a program") || t.has("Downloads are not finished") { t.dialog_words() } else { "" } }
+fn Test.until_question(t: Test, part: str) -> bool needs { std.Unsafe, win.Win, Os } {
+    t.wait(8000) { =>
+        let words = t.question()
+        !words.is_empty() && words.contains(part)
+    }
+}
+/// The names of the files in the list, as it is on screen.
+fn Test.files_shown(t: Test) -> str {
+    layer.peek(t.a) { l =>
+        let (from, end) = dialog_keys.part_on_top(l.scene, l.state)
+        let rows = names_in(l.scene, from, end, { i, _ => is_described(l.scene, i, ui.SELECTABLE) })
+        let out: Vec<str> = []
+        for r in rows { out.push(r[0..r.find(", ") ?? r.len()].clone()) }
+        std.text.join(out, ",")
+    }
+}
+
+fn Test.landed(t: Test) -> Vec<str> needs { win.Win } { [f.name.clone() for f in files.list(files.join(t.dir, "downloads"))] }
+fn Test.has_landed(t: Test, name: str) -> bool needs { win.Win } { t.landed().any({ n => n == name }) }
+fn Test.size_of(t: Test, name: str) -> u64 needs { win.Win } { files.size_of(files.join(files.join(t.dir, "downloads"), name)) ?? 0 }
+/// All downloads whose name ends like this, the oldest first.
+fn Test.listed(t: Test, end: str) -> Vec<download_text.File> needs { win.Win } { [f.clone() for f in downloads.list(t.a) if f.name.ends_with(end)] }
+/// The newest one, or an empty one that is refused.
+fn Test.download(t: Test, name: str) -> download_text.File needs { win.Win } {
+    let all = t.listed(name)
+    if all.is_empty() { download_text.File { id: "", name: "", status: .Refused } } else { all[all.len() - 1].clone() }
+}
+fn Test.until_download(t: Test, name: str, status: download_text.Status, ms: u64) -> bool needs { std.Unsafe, win.Win, Os } { t.wait(ms) { => t.download(name).status == status } }
+fn show_file(f: download_text.File) -> str { "${f.name} ${f.status} ${f.got} of ${f.total} ${f.reason}" }
+fn Test.saw(t: Test, name: str) -> str needs { win.Win } { "${show_file(t.download(name))}, ${std.text.join(t.landed(), ",")}" }
+/// Click the link to one of the offered files.
+fn Test.fetch(t: Test, v: view.View, path: str) needs { std.Unsafe, win.Win, Os } {
+    let all = offered_files()
+    for i in 0..all.len() { if all[i] == path { t.click_page(v, 60.0, 40.0 + 60.0 * i.to_f64()) } }
+}
+fn Test.is_marked(t: Test, name: str) -> bool { t.panel() == .Downloads && t.picked_row().starts_with("$name, ") }
+/// Open Downloads and put the mark on a file, with keys only.
+fn Test.mark(t: Test, name: str) -> bool needs { std.Unsafe, win.Win, Os } {
+    t.hold([VK_SHIFT], 0x44) // D
+    let _ = t.until_panel(.Downloads)
+    // Up as well: a file that arrives while Downloads opens comes in above the mark.
+    for vk in [0x4Au32, 0x4B] {
+        for _ in 0..12u64 {
+            if t.is_marked(name) { return true }
+            t.key(vk)
+        }
+    }
+    t.is_marked(name)
+}
+/// The engine's own download window, which is separate from ours.
+fn Test.engine_window(t: Test) -> u64 needs { std.Unsafe, win.Win, Os } {
+    for w in other_windows(t.a.hwnd) {
+        let r = window.rect_of(w)
+        if class_of(w) == "Chrome_WidgetWin_1" && r.right - r.left >= 100 && r.right - r.left < 500 { return w }
+    }
+    0
+}
+/// How often a file was opened, or shown in its folder.
+fn Test.launched(t: Test, name: str, is_in_folder: bool) -> u64 {
+    let n: u64 = 0
+    for note in t.notes() { if note is .Launched { path, in_folder } && path.ends_with(name) && in_folder == is_in_folder { n += 1 } }
+    n
+}
+fn Test.opened(t: Test, name: str) -> u64 { t.launched(name, false) }
+/// The other answer of a question: Shift+Tab, Enter.
+fn Test.other_answer(t: Test) needs { std.Unsafe, win.Win, Os } {
+    t.hold([VK_SHIFT], 0x09)
+    t.key(0x0D)
+}
+
+pub fn Test.downloads(mut t: Test) needs { std.Unsafe, win.Win, Os } {
+    let paths = offered_files()
+    let all = suggested()
+    for i in 0..paths.len() { t.offer(paths[i], Vec.filled(SIZE, 7), all[i]) }
+    let p = t.start_page("/files")
+    t.whole_files(p)
+    t.stopped_files(p)
+    t.file_names(p)
+    t.programs(p)
+    t.closing_with_files(p)
+    t.private_files()
+}
+
+fn Test.whole_files(mut t: Test, p: view.View) needs { std.Unsafe, win.Win, Os } {
+    // --- a link that would open a new page, but is a file ---
+    t.fetch(p, "/a-branch-slow")
+    let started = t.until_download("branch.bin", .Running, 5000)
+    t.idle(1500)
+    t.check("a link that turns out to be a file leaves its page alone", started && t.page("/files").is_some() && views_in_ui(t) == 1, "${views_in_ui(t)} ${t.words()}")
+
+    // --- start to finish, with progress ---
+    t.fetch(p, "/d-same")
+    let _ = t.until_download("report.txt", .Running, 5000)
+    t.idle(700)
+    t.shot("downloads-1-tray")
+    let tray = t.words_of("Download tray")
+    let done = t.until_download("report.txt", .Completed, 10_000)
+    let bytes = files.read(files.join(files.join(t.dir, "downloads"), "report.txt")) ?? []
+    t.check("a download runs to its end", done && bytes.len() == SIZE && !bytes.any({ b => b != 7 }), t.saw("report.txt"))
+    let got: Vec<i64> = []
+    for n in t.notes() { if n is .Heard(.Download(f)) && f.name == "report.txt" { got.push(f.got) } }
+    let between: u64 = 0
+    let is_sorted = true
+    for i in 0..got.len() {
+        if got[i] > 0 && got[i] < SIZE.to_i64() { between += 1 }
+        if i > 0 && got[i] < got[i - 1] { is_sorted = false }
+    }
+    t.check("its progress is shown on the way", between >= 3 && is_sorted && tray.contains("%"), "$between $is_sorted $tray")
+}
+
+fn Test.stopped_files(mut t: Test, p: view.View) needs { std.Unsafe, win.Win, Os } {
+    // --- pause and resume ---
+    t.fetch(p, "/b-slow")
+    let _ = t.until_download("slow.bin", .Running, 5000)
+    t.idle(1200)
+    let marked = t.mark("slow.bin")
+    t.key(0x50) // p
+    let paused = t.until_download("slow.bin", .Paused, 3000)
+    t.idle(700)
+    let before = t.download("slow.bin").got
+    t.shot("downloads-2-center")
+    t.idle(1500)
+    t.check("P in Downloads pauses a file", marked && paused && t.download("slow.bin").got == before, t.saw("slow.bin"))
+    t.key(0x50)
+    let more = t.wait(6000) { => t.download("slow.bin").got > before }
+    t.check("P again goes on with it", more && t.download("slow.bin").status == .Running, t.saw("slow.bin"))
+
+    // --- cancel, and try again ---
+    t.key(0x58) // x
+    let cancelled = t.until_download("slow.bin", .Cancelled, 3000)
+    t.idle(500)
+    t.check("X cancels it and leaves no half file behind", cancelled && !t.has_landed("slow.bin"), t.saw("slow.bin"))
+    t.key(0x52) // r
+    let again = t.until_download("slow.bin", .Running, 6000)
+    let comes = t.wait(4000) { => t.download("slow.bin").got > 0 }
+    let count = t.listed("slow.bin").len()
+    t.check("R asks for the same file again, in place of the old entry", again && comes && count == 1 && t.page("/files").is_some(), "$count ${t.saw("slow.bin")}")
+    t.key(0x58)
+    let _ = t.until_download("slow.bin", .Cancelled, 3000)
+    // This time the site answers with a page.
+    t.withdraw("/b-slow")
+    t.key(0x52)
+    let told = t.wait(6000) { => t.download("slow.bin").reason.contains("did not send the file") }
+    t.idle(500)
+    t.check("a page in place of the file is said, not shown or saved", told && !t.has_landed("slow.bin"), t.saw("slow.bin"))
+    t.offer("/b-slow", Vec.filled(SIZE, 7), suggested()[1])
+    t.key(0x1B)
+}
+
+fn Test.file_names(mut t: Test, p: view.View) needs { std.Unsafe, win.Win, Os } {
+    t.fetch(p, "/d-same")
+    let second = t.until_download("report (1).txt", .Completed, 10_000)
+    t.check("a second file with the same name gets a number", second && t.size_of("report.txt") == SIZE && t.size_of("report (1).txt") == SIZE, t.saw("report (1).txt"))
+    let folders = t.folders_around()
+    t.fetch(p, "/e-hostile")
+    let landed = t.until_download("evil.txt", .Completed, 10_000)
+    let outside = false
+    let up = t.dir.clone()
+    for _ in 0..3u64 {
+        if files.exists(files.join(up, "evil.txt")) || files.exists(files.join(files.join(up, "x"), "evil.txt")) { outside = true }
+        up = files.parent(up) ?? "C:"
+    }
+    let evil: u64 = 0
+    for n in t.landed() { if n.ends_with("evil.txt") { evil += 1 } }
+    t.check("a hostile name cannot leave the folder", landed && !outside && t.folders_around() == folders && evil == 1, "$outside ${t.saw("evil.txt")}")
+}
+fn Test.folders_around(t: Test) -> u64 needs { win.Win } {
+    let n: u64 = 0
+    for dir in [t.dir.clone(), files.join(t.dir, "downloads")] { for f in files.list(dir) { if f.is_dir { n += 1 } } }
+    n
+}
+
+fn Test.programs(mut t: Test, p: view.View) needs { std.Unsafe, win.Win, Os } {
+    t.fetch(p, "/c-script")
+    let _ = t.until_download("setup.bat", .Completed, 10_000)
+    let _ = t.mark("setup.bat")
+    t.key(0x0D)
+    let asked = t.until_question("setup.bat") && t.until_on("Do not open")
+    t.shot("downloads-3-program")
+    t.key(0x0D)
+    t.check("opening a script asks first, and Enter means no", asked && t.opened("setup.bat") == 0 && t.question() == "", "$asked ${t.question()}")
+    t.key(0x0D)
+    let _ = t.until_question("")
+    t.other_answer()
+    t.check("only the other answer opens it", t.opened("setup.bat") == 1, "${t.opened("setup.bat")}")
+    t.key(0x53) // s
+    t.check("S shows it in its folder", t.launched("setup.bat", true) == 1, "")
+    t.key(0x1B)
+    let zone = t.saved("downloads\\setup.bat:Zone.Identifier")
+    t.check("a file from a site keeps the mark that Windows warns by", zone.contains("ZoneId=3"), zone)
+
+    // --- the view of the first file is long gone, and the file still came ---
+    let whole = t.until_download("branch.bin", .Completed, 20_000)
+    t.idle(300)
+    let views = view.ids(t.a).len()
+    t.check("a file goes on after its page is closed, and its unseen view goes when it is done", whole && t.size_of("branch.bin") == SIZE && views == 1, "$views views, ${t.saw("branch.bin")}")
+    t.check("the engine never showed its own download window", t.engine_window() == 0, show_windows(t.a.hwnd))
+
+    // --- a program Windows does not know ---
+    t.fetch(p, "/f-program")
+    let doubted = t.until_download("unknown.exe", .Checking, 12_000)
+    t.idle(400)
+    t.shot("downloads-4-checking")
+    t.check("a program Windows doubts is not called done", doubted && t.download("unknown.exe").can_decide && t.engine_window() == 0, t.saw("unknown.exe"))
+    let _ = t.mark("unknown.exe")
+    t.key(0x0D)
+    let shown = t.wait(5000) { => t.engine_window() != 0 }
+    t.idle(1200)
+    if t.engine_window() != 0 { shot_of(t.engine_window(), "downloads-5-engine") }
+    t.check("Enter opens the window where Windows asks to keep or delete it", shown, show_windows(t.a.hwnd))
+    t.key(0x58)
+    let gone = t.until_download("unknown.exe", .Cancelled, 3000)
+    t.idle(500)
+    t.check("X deletes it", gone && !t.has_landed("unknown.exe"), t.saw("unknown.exe"))
+    t.key(0x1B)
+}
+
+fn Test.closing_with_files(mut t: Test, p: view.View) needs { std.Unsafe, win.Win, Os } {
+    t.fetch(p, "/b-slow")
+    let _ = t.until_download("slow.bin", .Running, 5000)
+    t.idle(700)
+    let _ = win.Win.post(t.a.hwnd, 0x10, 0, 0)
+    let asked = t.until_question("Closing Glub stops it")
+    t.idle(400)
+    t.shot("downloads-6-close")
+    t.key(0x1B)
+    t.idle(700)
+    t.check("closing Glub asks first while a file is coming, and Esc keeps it open", asked && !glub.is_closing(t.a) && t.download("slow.bin").status == .Running && t.question() == "", "$asked ${t.question()}")
+    let _ = win.Win.post(t.a.hwnd, 0x10, 0, 0)
+    let _ = t.until_question("")
+    t.hold([VK_SHIFT], 0x09)
+    t.key_down_up(0x0D)
+    let start = win.Win.now()
+    while t.turn() && win.Win.now() - start < 8000 {}
+    t.check("the other answer closes it", glub.is_closing(t.a) && win.Win.now() - start < 8000, "${win.Win.now() - start} ms")
+    window.shut_down(t.a)
+    let _ = t.restart()
+    let _ = t.expect_page("/files")
+    let slow = t.download("slow.bin")
+    let report = t.download("report.txt")
+    t.check("the list survives a restart, and says what closing stopped", slow.status == .Interrupted && slow.reason.contains("closed") && report.status == .Completed, "${show_file(slow)}; ${show_file(report)}")
+    t.check("no half file is left behind", !t.has_landed("slow.bin"), t.saw("slow.bin"))
+    let _ = t.mark("slow.bin")
+    t.idle(400)
+    t.shot("downloads-7-restored")
+    t.key(0x0D)
+    let again = t.until_download("slow.bin", .Running, 6000)
+    t.key(0x58)
+    let _ = t.until_download("slow.bin", .Cancelled, 3000)
+    t.check("a stopped file can be started again after the restart", again, t.saw("slow.bin"))
+    t.key(0x1B)
+}
+
+fn Test.private_files(mut t: Test) needs { std.Unsafe, win.Win, Os } {
+    let before = t.saved("downloads-v1.json")
+    t.click_page(t.expect_page("/files"), 500.0, 500.0)
+    t.hold([VK_CONTROL, VK_SHIFT], 0x4E)
+    t.idle(1500)
+    let p = t.open("/files?hidden")
+    t.fetch(p, "/d-same")
+    let done = t.until_download("report (2).txt", .Completed, 10_000)
+    let private = t.download("report (2).txt").is_private
+    t.hold([VK_SHIFT], 0x44)
+    let _ = t.until_panel(.Downloads)
+    let rows = t.files_shown()
+    t.shot("downloads-8-private")
+    t.check("private mode lists only its own files", done && private && rows == "report (2).txt", "$rows ${t.saw("report (2).txt")}")
+    t.key(0x1B)
+    t.fetch(p, "/b-slow")
+    let _ = t.until_download("slow.bin", .Running, 5000)
+    t.hold([VK_CONTROL, VK_SHIFT], 0x4E)
+    let asked = t.until_question("Leaving private mode stops it")
+    t.other_answer()
+    t.idle(2500)
+    let list = downloads.list(t.a)
+    t.check("leaving private mode asks about a running file, then forgets the list", asked && !list.any({ f => f.is_private }) && t.page("/files?hidden").is_none(), "$asked ${list.len()}")
+    let after = t.saved("downloads-v1.json")
+    t.check("nothing about it was written down", after == before && !before.is_empty() && !before.contains("hidden"), "${after.len()} bytes")
+    t.hold([VK_SHIFT], 0x44)
+    let _ = t.until_panel(.Downloads)
+    t.key(0x43) // c
+    t.idle(500)
+    t.check("C clears the list and keeps the files", downloads.list(t.a).is_empty() && !t.landed().is_empty() && !t.saved("downloads-v1.json").contains("report"), "${downloads.list(t.a).len()}")
+}

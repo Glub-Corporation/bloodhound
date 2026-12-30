@@ -1,0 +1,236 @@
+namespace trail
+
+fn close_named(mut s: State, name: str) { s.close_pane(s.tiles.pane_of(named(s, name)), false) }
+fn named(s: State, name: str) -> str {
+    for n in s.nodes.values_view() { if n.url == "https://$name.test" { return n.id.clone() } }
+    ""
+}
+/// The open pages: columns with a space between them, and tiles below each other with a +.
+fn shown(s: State) -> str {
+    let columns: Vec<str> = []
+    for c in s.tiles.pages() {
+        let names: Vec<str> = [node_of(s, id).url.replace("https://", "").replace(".test", "") for id in c]
+        columns.push(std.text.join(names, "+"))
+    }
+    std.text.join(columns, " ")
+}
+/// `a b` opens two tiles side by side.
+fn opened(names: str) -> State {
+    let s = new_state()
+    open_names(mut s, names)
+    s
+}
+fn open_names(mut s: State, names: str) { for n in names.split(" ") { let _ = s.open_tile("https://$n.test", .Right) } }
+/// Takes a page with all it led to out of the history in a way that can be undone. Older versions did this, and what
+/// they closed is still saved.
+fn delete_branch(mut s: State, id: str) {
+    let top = node_of(s, id)
+    let area = s.area_of(id)
+    let siblings = if top.parent == "" { area_named(s, area).roots } else { node_of(s, top.parent).children }
+    let ids: Vec<str> = []
+    add_branch(s.nodes, id, mut ids)
+    let c = Closed {
+        title: top.title.clone()
+        active: if ids.contains(s.active) { s.active.clone() } else { "" }
+        columns: s.tiles.pages()
+        tiles: describe_tiles(s.tiles, ids)
+        nodes: [node_of(s, i) for i in ids]
+        branch: .Some(Branch { area, index: siblings.index_of(id) ?? 0, parent: top.parent.clone() })
+        stashed: [e.clone() for e in s.stashed if ids.contains(e.page)]
+    }
+    s.forget_page(id)
+    remember(mut s.closed, c)
+}
+
+test "pages come back one by one, newest first, each between its old neighbors" {
+    let s = opened("a b c d")
+    close_named(mut s, "b")
+    close_named(mut s, "d")
+    close_named(mut s, "a")
+    assert(shown(s) == "c")
+    assert(s.reopen_closed() == Option.Some("a.test"))
+    assert(shown(s) == "a c" && s.active == named(s, "a") && s.closed.len() == 2)
+    let _ = s.reopen_closed()
+    assert(shown(s) == "a c d")
+    let _ = s.reopen_closed()
+    assert(shown(s) == "a b c d" && is_sound(s))
+    let before = s.clone()
+    assert(s.reopen_closed().is_none() && s == before)
+}
+test "a tile that turned out to be a file does not come back" {
+    let s = opened("a b")
+    close_named(mut s, "b")
+    let a = named(s, "a")
+    let file = child_tile(mut s, a, "https://file.test", .Right)
+    assert(shown(s) == "a file")
+    s.set_active_page(a)
+    s.forget_page(file)
+    assert(shown(s) == "a")
+    let _ = s.reopen_closed()
+    assert(shown(s) == "a b")
+    let _ = s.reopen_closed()
+    assert(shown(s) == "a b")
+}
+test "a page comes back in its column, with its size and its place in the history" {
+    let s = opened("a side")
+    s.focus_tile(.Left)
+    let _ = child_tile(mut s, "trail-1", "https://b.test", .Down)
+    s.tiles.resize(.Down, .None)
+    let before = s.clone()
+    assert(shown(s) == "a+b side")
+    close_named(mut s, "b")
+    let _ = s.reopen_closed()
+    assert(shown(s) == "a+b side" && s.nodes == before.nodes)
+    let height = size_of(before.tiles, before.tiles.pane_of(named(s, "b")))
+    assert(height != 1.0 && size_of(s.tiles, s.tiles.pane_of(named(s, "b"))) == height)
+}
+test "a column comes back with its width" {
+    let s = opened("a b c")
+    s.tiles.resize(.Left, .None)
+    assert(widths(s.tiles) == [1.0, 0.87, 1.13])
+    close_named(mut s, "b")
+    let _ = s.reopen_closed()
+    assert(widths(s.tiles) == [1.0, 0.87, 1.13] && s.active == named(s, "b"))
+}
+test "a page goes back to its Workspace, and the other one stays as it was" {
+    let s = opened("a b")
+    close_named(mut s, "b")
+    let _ = s.add_area()
+    open_names(mut s, "other")
+    let _ = s.reopen_closed()
+    assert(s.active_area == "area-1" && shown(s) == "a b" && is_sound(s))
+    s.set_active_area("area-2")
+    assert(shown(s) == "other")
+}
+test "pages come back after the last tile closed, when tiles are counted from one again" {
+    let s = opened("a b")
+    close_named(mut s, "a")
+    close_named(mut s, "b")
+    assert(shown(s) == "")
+    open_names(mut s, "new")
+    let _ = s.reopen_closed()
+    let _ = s.reopen_closed()
+    assert(shown(s) == "new a b" && s.tiles.columns.len() == 3)
+}
+test "a Workspace comes back in one step, with its pages, its tiles and what it had stashed" {
+    let s = opened("a b")
+    let _ = s.add_area()
+    open_names(mut s, "c d e")
+    let _ = s.stash_pane(s.tiles.pane_of(named(s, "e")), "stash", 5)
+    let stashed = s.stashed.clone()
+    s.delete_area("area-2")
+    // Home keeps both its tiles, not only the first.
+    assert(s.area_ids == ["area-1"] && shown(s) == "a b" && s.stashed.is_empty())
+    // Later work stays.
+    open_names(mut s, "later")
+    assert(s.reopen_closed() == Option.Some("Area 2"))
+    assert(s.area_ids == ["area-1", "area-2"] && s.active_area == "area-2" && shown(s) == "c d")
+    assert(s.stashed == stashed && s.closed.is_empty() && is_sound(s))
+    s.set_active_area("area-1")
+    assert(shown(s) == "a b later")
+}
+test "a Workspace comes back at its place among the others" {
+    let s = opened("a")
+    let _ = s.add_area()
+    let _ = s.add_area()
+    s.delete_area("area-2")
+    let _ = s.reopen_closed()
+    assert(s.area_ids == ["area-1", "area-2", "area-3"] && s.active_area == "area-2" && s.active == "")
+}
+test "a branch comes back in one step, even when what it hung on is gone" {
+    let s = opened("root")
+    let _ = s.open_child("trail-1", "https://branch.test")
+    let _ = child_tile(mut s, "trail-2", "https://leaf.test", .Right)
+    let one = s.clone()
+    delete_branch(mut one, "trail-2")
+    assert(node_ids(one) == ["trail-1"])
+    let _ = one.reopen_closed()
+    assert(node_of(one, "trail-1").children == ["trail-2"] && one.active == "trail-3" && is_sound(one))
+    assert(shown(one).contains("leaf"))
+
+    delete_branch(mut s, "trail-3")
+    delete_branch(mut s, "trail-1")
+    let back = s.clone()
+    let _ = back.reopen_closed()
+    let _ = back.reopen_closed()
+    assert(node_of(back, "trail-2").children == ["trail-3"] && is_sound(back))
+    let _ = s.closed.try_pop()
+    let _ = s.reopen_closed()
+    assert(node_of(s, "trail-3").parent == "" && area_named(s, "area-1").roots == ["trail-3"])
+}
+test "a branch comes back to the Workspace it was in, in that place" {
+    let s = with_pages(["github.com"])
+    let _ = s.add_area()
+    let _ = s.open_page("browser.horse")
+    let _ = s.open_child("trail-2", "https://browser.horse/docs")
+    let _ = s.open_page("later.test")
+    s.set_active_page("trail-3")
+    delete_branch(mut s, "trail-2")
+    s.set_active_area("area-1")
+    assert(s.reopen_closed().is_some())
+    assert(node_of(s, "trail-2").children == ["trail-3"] && node_of(s, "trail-3").is_active)
+    assert(s.roots == ["trail-4", "trail-2"] && s.active_area == "area-2" && s.active == "trail-3" && s.closed.is_empty() && is_sound(s))
+}
+test "a page that was in two Workspaces comes back in one" {
+    let s = with_pages(["github.com"])
+    let _ = s.add_area()
+    let _ = s.open_page("browser.horse")
+    s.set_active_area("area-1")
+    let _ = s.areas.modify("area-2") { mut a => a.roots = ["trail-2", "trail-1"] }
+    delete_branch(mut s, "trail-1")
+    assert(area_named(s, "area-1").roots.is_empty() && area_named(s, "area-2").roots == ["trail-2"])
+    let _ = s.reopen_closed()
+    assert(area_named(s, "area-1").roots == ["trail-1"] && area_named(s, "area-2").roots == ["trail-2"])
+    assert(s.active_area == "area-1" && s.active == "trail-1" && s.next_area == 3 && s.next_node == 3 && is_sound(s))
+}
+test "a page comes back to the Stash" {
+    let s = opened("a b")
+    let _ = s.stash_pane(s.tiles.pane_of(named(s, "b")), "stash", 5)
+    let stashed = s.stashed.clone()
+    s.delete_stashed("stash")
+    assert(s.stashed.is_empty())
+    let _ = s.reopen_closed()
+    assert(s.stashed == stashed && shown(s) == "a")
+}
+test "pages that are open again are passed over, and no page is kept twice" {
+    let s = opened("a b c")
+    close_named(mut s, "a")
+    close_named(mut s, "b")
+    s.place_page(named(s, "b"), .Left)
+    let again = s.clone()
+    assert(s.reopen_closed() == Option.Some("a.test"))
+    assert(shown(s) == "a b c")
+    close_named(mut again, "b")
+    assert(again.closed.len() == 2)
+}
+test "a page open in another Workspace is passed over" {
+    let s = opened("a b")
+    let _ = s.add_area()
+    s.set_active_area("area-1")
+    close_named(mut s, "b")
+    s.place_page(named(s, "b"), .Right)
+    s.move_tile(s.tiles.active.clone(), "area-2")
+    s.set_active_area("area-1")
+    assert(s.reopen_closed().is_none() && s.closed.is_empty() && shown(s) == "a" && is_sound(s))
+}
+test "empty new tiles, pages that closed themselves, and all but the newest are forgotten" {
+    let s = opened("keep")
+    let _ = s.open_start(.Right)
+    s.close_active_tile()
+    open_names(mut s, "sign-in")
+    s.close_pane(s.tiles.pane_of(named(s, "sign-in")), true)
+    assert(s.closed.is_empty())
+    for i in 0..MAX_CLOSED + 3 {
+        open_names(mut s, "p$i")
+        close_named(mut s, "p$i")
+    }
+    assert(s.closed.len() == MAX_CLOSED && s.closed[0].title == "p3.test")
+    let _ = s.reopen_closed()
+    assert(shown(s) == "keep p27")
+}
+test "what was closed is forgotten with the history" {
+    let s = opened("a b")
+    close_named(mut s, "b")
+    s.clear_history()
+    assert(s.closed.is_empty() && named(s, "b") == "" && s.reopen_closed().is_none())
+}

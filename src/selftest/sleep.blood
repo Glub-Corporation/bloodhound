@@ -1,0 +1,168 @@
+/// Pages out of sight fall asleep and wake up as they were; pages that are needed stay awake.
+/// `sleeping` is part of the plain run.
+namespace glub.selftest
+
+const AFTER: u64 = 1500
+const SOUND: str = "(async()=>{window.c=new AudioContext();const o=c.createOscillator();o.connect(c.destination);o.start();await c.resume()})()"
+const CAMERA: str = "navigator.mediaDevices.getUserMedia({video:true}).then(s=>{window.s=s})"
+const LOCK: str = "new Promise(r=>navigator.locks.request('mine',()=>{r();return new Promise(done=>{window.done=done})}))"
+const CALL: str = "(async()=>{const a=window.a=new RTCPeerConnection(),b=window.b=new RTCPeerConnection();a.onicecandidate=e=>b.addIceCandidate(e.candidate);b.onicecandidate=e=>a.addIceCandidate(e.candidate);const d=a.createDataChannel('x'),open=new Promise(r=>{d.onopen=r});await a.setLocalDescription();await b.setRemoteDescription(a.localDescription);await b.setLocalDescription();await a.setRemoteDescription(b.localDescription);await open})()"
+
+/// Run a script in the page's own world, and wait for its promise. `session` picks a frame of another site.
+fn Test.page_script(t: Test, v: view.View, session: str, script: str) -> bool needs { std.Unsafe, win.Win, Os } {
+    let what = js.object().str("expression", script).flag("awaitPromise", true).flag("userGesture", true).end()
+    let slot = new_slot()
+    page.cdp(t.a, v.wv, session, "Runtime.evaluate", what, .Evaluated(.Test { slot }))
+    t.answer_in(slot) is .Value(_)
+}
+fn Test.until_asleep(t: Test, v: view.View) -> bool needs { std.Unsafe, win.Win, Os } { t.wait(8000) { => sleep.is_asleep(v) } }
+fn Test.is_up(t: Test, v: view.View) -> bool needs { std.Unsafe, win.Win } { view.is_visible(t.a, v.id) }
+fn Test.close_tile(t: Test) needs { std.Unsafe, win.Win, Os } {
+    t.hold([VK_ALT], 0x57)
+    t.idle(900)
+}
+const ARGUMENTS: str = "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"
+
+/// `sleep`: only this.
+pub fn Test.sleep_alone(mut t: Test) needs { std.Unsafe, win.Win, Os } {
+    let _ = t.start_page("/target?x=1")
+    t.reopening()
+    t.sleeping()
+}
+fn Test.sleeping(mut t: Test) needs { std.Unsafe, win.Win, Os } {
+    // A camera and microphone that do not exist, and nobody is asked about them.
+    let given = com.lend("--use-fake-device-for-media-stream --use-fake-ui-for-media-stream")
+    let _ = Os.set_variable(win.wide(ARGUMENTS), given)
+    win.Win.free(given)
+    t.relaunch()
+    let _ = Os.set_variable(win.wide(ARGUMENTS), 0)
+    sleep.set_after(t.a, AFTER)
+    let form = t.falls_asleep()
+    let nothing = t.needed_pages(form)
+    t.pages_that_wait(nothing)
+    // The app then closes with pages asleep, which must not keep the engine from ending.
+}
+
+/// A page with a half-filled form, pushed out of sight by two others.
+fn Test.falls_asleep(mut t: Test) -> view.View needs { std.Unsafe, win.Win, Os } {
+    let form = t.open("/keys?form")
+    let kept = "[scrollY,i.value,window.mark].join()"
+    t.click_page(form, 60.0, 75.0)
+    t.type_text("half a th")
+    t.key(0x1B)
+    let _ = t.eval(form, "window.mark='same page';window.ticks=0;setInterval(()=>ticks++,20);scrollTo(0,30)")
+    let before = t.text(form, kept)
+    let middle = t.open_right("/target?middle")
+    t.idle(2500)
+    t.check("a page on screen stays awake", !sleep.is_asleep(form) && t.is_up(form), "${t.is_up(form)}")
+    let last = t.open_right("/target?last")
+    let slept = t.until_asleep(form)
+    t.check("a page out of sight falls asleep", slept && !t.is_up(form), "${t.is_up(form)}")
+    let ticks = t.eval(form, "ticks")
+    t.idle(600)
+    t.check("a sleeping page does nothing", t.eval(form, "ticks") == ticks, ticks)
+    t.check("the pages on screen are still awake", !sleep.is_asleep(middle) && !sleep.is_asleep(last), "")
+
+    t.hold([VK_SHIFT], 0x48) // the history map
+    t.idle(900)
+    let map: u64 = 0
+    let all: Vec<str> = t.state { s => [ id.clone() for id in s.trail.nodes.keys_view() ] }
+    for id in all { if t.has_picture(id) { map += 1 } }
+    t.shot("7-asleep-map")
+    t.key(0x1B)
+    t.hold([VK_SHIFT], 0x54) // Page Control asks every page about its sound
+    t.idle(900)
+    t.key(0x1B)
+    t.idle(400)
+    t.check("the history map has its pictures, and neither it nor Page Control wakes a page", map > 1 && sleep.is_asleep(form), "$map ${sleep.is_asleep(form)}")
+
+    t.hold([VK_ALT], 0x48) // Alt+H, twice
+    t.hold([VK_ALT], 0x48)
+    let awake = t.wait(3000) { => t.is_up(form) && !sleep.is_asleep(form) }
+    let after = t.text(form, kept)
+    t.check("showing a page wakes it with its text and scroll position", awake && after == before && before == "30,half a th,same page", "$before / $after")
+    let then = t.number(form, "ticks")
+    t.idle(700)
+    t.check("a page that woke goes on", t.number(form, "ticks") > then, "$then")
+    t.shot("7-awake")
+    let r = t.rect(form)
+    let drawn = t.pixel(r.right - 60, r.top + 300)
+    t.check("a page that woke is drawn", drawn == 0xFFFFFF, "$drawn ${show_rect(r)}")
+    form
+}
+
+struct Busy { what: str, page: view.View, session: str, started: bool, stop: str }
+fn Test.needed_pages(mut t: Test, form: view.View) -> view.View needs { std.Unsafe, win.Win, Os } {
+    // Never the real Downloads folder.
+    let profile = profile_of(form)
+    let _ = com.put_text(profile, slot.PROFILE_SET_DEFAULT_DOWNLOAD_FOLDER_PATH, t.dir)
+    com.release(profile)
+    let nothing = t.open_right("/keys?nothing")
+    t.close_tile()
+    t.check("a closed page that is kept ready falls asleep", t.until_asleep(nothing), "${t.is_up(nothing)}")
+    let kinds: Vec<str> = ["sound", "a camera in use", "a call, in another site's frame", "a lock its site waits for", "a download"]
+    let paths: Vec<str> = ["/keys?sound", "/keys?camera", "/keys?frame", "/keys?lock", "/keys?download"]
+    let starts: Vec<str> = [SOUND, CAMERA, CALL, LOCK, "location.href='${t.url("/stuck/file.bin")}'"]
+    let stops: Vec<str> = ["c.close()", "s.getTracks().forEach(t=>t.stop())", "a.close();b.close()", "done()", ""]
+    let busy: Vec<Busy> = []
+    for i in 0..kinds.len() {
+        let v = t.open_right(paths[i])
+        // A lock counts for its whole site, so this page gets a site of its own.
+        if starts[i] == LOCK {
+            let _ = t.page_script(v, "", "location.host=location.host.replace('a.','c.')")
+            let _ = t.expect_page("http://c.")
+        }
+        let session = ""
+        if paths[i].ends_with("frame") { for w in page.worlds(t.a, v.id) { if session.is_empty() { session = w.session.clone() } } }
+        let started = t.page_script(v, session, starts[i])
+        t.idle(300)
+        t.close_tile()
+        busy.push(Busy { what: kinds[i].clone(), page: v, session, started, stop: stops[i].clone() })
+    }
+    t.idle(2 * AFTER)
+    for b in busy { t.check("a page with ${b.what} stays awake", b.started && !t.is_up(b.page) && !sleep.is_asleep(b.page), "${b.started} ${t.is_up(b.page)} ${sleep.is_asleep(b.page)}") }
+    for b in busy { if !b.stop.is_empty() { let _ = t.page_script(b.page, b.session, b.stop) } }
+    for b in busy { if !b.stop.is_empty() { t.check("and sleeps once it is over: ${b.what}", t.until_asleep(b.page), "") } }
+    t.sleep_switch(busy[0].page)
+    nothing
+}
+
+fn Test.remember(t: Test, origin: str, what: site.Decision) -> bool needs { std.Unsafe, win.Win, Os } {
+    t.forget_notes()
+    permissions.remember(t.a, origin, .Notifications, what)
+    t.told(5000, { h => h is .PermissionSet { ok: true, .. } }).is_some()
+}
+fn Test.pages_that_wait(mut t: Test, nothing: view.View) needs { std.Unsafe, win.Win, Os } {
+    sleep.wake(t.a, nothing)
+    let _ = t.page_script(nothing, "", "location.href='${t.url("/stuck/never")}'")
+    t.idle(2 * AFTER)
+    t.check("a page that is loading stays awake", !sleep.is_asleep(nothing), "")
+    let _ = com.call(nothing.wv, slot.WV_STOP)
+    t.check("and sleeps once it stops loading", t.until_asleep(nothing), "")
+
+    let site = t.url("").replace("//a.", "//d.")
+    let set = t.remember(site, .Allow)
+    page.navigate(t.a, nothing, "$site/keys?notify")
+    t.idle(1000)
+    let may = t.text(nothing, "Notification.permission")
+    t.idle(2 * AFTER)
+    t.check("a page that may send notifications stays awake", set && may == "granted" && !sleep.is_asleep(nothing), "$set $may ${sleep.is_asleep(nothing)}")
+    let _ = t.remember(site, .Block)
+    t.check("and sleeps once it may not", t.until_asleep(nothing), t.eval(nothing, "Notification.permission"))
+}
+
+fn Test.sleep_switch(mut t: Test, sound: view.View) needs { std.Unsafe, win.Win, Os } {
+    t.hold([VK_CONTROL], 0xBC) // Ctrl+,
+    let _ = t.until_panel(.Settings)
+    let found = t.go_on("Let hidden pages sleep") // other settings come first
+    t.idle(400)
+    t.shot("7-setting")
+    t.key(0x20)
+    let all_up = t.wait(3000) { => !view.ids(t.a).any({ id => if view.find(t.a, id) is .Some(v) { sleep.is_asleep(v) } else { false } }) }
+    t.check("the switch in Settings is on, and turning it off wakes every page", found && all_up, t.on())
+    t.idle(2 * AFTER)
+    t.check("then none falls asleep again", !sleep.is_asleep(sound), "")
+    t.key(0x20)
+    t.check("turned on again, pages sleep", t.until_asleep(sound), "")
+    t.key(0x1B)
+}

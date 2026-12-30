@@ -1,0 +1,45 @@
+/// The history of every Workspace as trees: which page led to which.
+namespace history_map
+
+/// A page in its tree. Its title and visits are in the state.
+@derive(Eq)
+pub struct Entry { id: str, area: str, parent: str = "", children: Vec<str> = [], depth: u64 = 0 }
+@derive(Eq)
+pub struct Group { area: str, pages: Vec<str> }
+@derive(Eq)
+pub struct Model { groups: Vec<Group> = [], entries: std.Map<str, Entry> = std.Map.new() }
+
+struct Next { id: str, parent: str, depth: u64 }
+/// Folders are left out, and what is in them hangs where the folder did.
+pub fn build(s: trail.State) -> Model {
+    let m = Model {}
+    for area in s.area_ids {
+        let .Some(a) = s.areas.get_view_str(area) else { continue }
+        let group = Group { area: area.clone(), pages: [] }
+        // A list of what is still to do instead of a call for each level: following links makes branches of thousands.
+        let left: Vec<Next> = []
+        add(mut left, moves.roots_of(s, a), "", 0)
+        let folders: std.Set<str> = std.Set.new()
+        while left.len() > 0 {
+            let next = left.pop() ?? break
+            let .Some(n) = s.node(next.id) else { continue }
+            if n.is_folder {
+                if folders.insert(next.id.clone()) { add(mut left, n.children, next.parent, next.depth) }
+                continue
+            }
+            if m.entries.contains_str(next.id) { continue }
+            let entry = Entry { id: next.id.clone(), area: area.clone(), parent: next.parent.clone(), depth: next.depth }
+            m.entries.insert(next.id.clone(), entry)
+            if next.parent == "" { group.pages.push(next.id.clone()) } else {
+                let _ = m.entries.modify(next.parent) { mut p => p.children.push(next.id.clone()) }
+            }
+            add(mut left, n.children, next.id, next.depth + 1)
+        }
+        m.groups.push(group)
+    }
+    m
+}
+/// The last one goes on first, so that the first one comes off first.
+fn add(mut left: Vec<Next>, ids: Vec<str>, parent: str, depth: u64) {
+    for i in 0..ids.len() { left.push(Next { id: ids[ids.len() - 1 - i].clone(), parent: parent.clone(), depth }) }
+}

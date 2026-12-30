@@ -1,0 +1,183 @@
+namespace import_model_tests
+
+fn link(title: str) -> trail.PlannedPage { to(title, "https://${title.lower().replace(" ", "-")}.test/") }
+fn to(title: str, url: str) -> trail.PlannedPage { trail.PlannedPage { title: title.clone(), url: url.clone() } }
+fn folder(title: str, links: Vec<trail.PlannedPage>, folders: Vec<import_model.Raw>, is_container: bool) -> import_model.Raw {
+    import_model.Raw { title: title.clone(), links: links.clone(), folders: folders.clone(), is_container }
+}
+fn chosen(folders: Vec<import_model.Folder>) -> std.Set<u64> {
+    let out: std.Set<u64> = std.Set.new()
+    for f in folders { for k in import_model.keys_of(f) { let _ = out.insert(k) } }
+    out
+}
+fn only(keys: Vec<u64>) -> std.Set<u64> {
+    let out: std.Set<u64> = std.Set.new()
+    for k in keys { let _ = out.insert(k) }
+    out
+}
+/// Like "Bar 1, Recipes 2".
+fn say(folders: Vec<import_model.Folder>) -> str { std.text.join(["${f.title} ${f.count}" for f in folders], ", ") }
+fn read(text: str) -> import_model.Tree { import_model.build(import_model.read_html(text)) }
+
+test "the folders of the bookmarks bar are folders of their own" {
+    let bread = folder("Bread", [link("Rye")], [], false)
+    let recipes = folder("Recipes", [link("Soup")], [bread], false)
+    let t = import_model.build([
+        folder("Bookmarks bar", [link("One")], [recipes, folder("Empty", [], [], false)], true)
+        folder("Other bookmarks", [link("Two")], [], true)
+        folder("Mobile bookmarks", [], [], true)
+    ])
+    assert(say(t.folders) == "Bookmarks bar 1, Recipes 2, Other bookmarks 1")
+    assert(t.count == 4 && t.skipped == 0 && t.folders[0].folders.is_empty())
+}
+test "only web pages are taken, and the rest is counted" {
+    let t = import_model.build([folder("Mixed", [
+        to("Good", "https://good.test/a?b=1#c")
+        to("Plain", "http://plain.test")
+        to("Script", "javascript:alert(1)")
+        to("Hidden script", " \u{1}java\nscript:alert(1)")
+        to("Data", "data:text/html,<script>alert(1)</script>")
+        to("File", "file:///C:/Windows/win.ini")
+        to("Settings", "chrome://settings")
+        to("View", "view-source:https://good.test")
+        to("Nothing", "")
+        to("Words", "not an address")
+        to("Endless", "https://long.test/${std.text.repeat("a", 5000)}")
+    ], [], false)])
+    assert([l.url.clone() for l in t.folders[0].links] == ["https://good.test/a?b=1#c", "http://plain.test/"])
+    assert(t.skipped == 9)
+}
+test "names are cleaned, and are only ever text" {
+    let t = import_model.build([folder(" \u{202e}evil\u{0} \n name ", [
+        to("<img src=x onerror=alert(1)>", "https://a.test")
+        to("  ", "https://b.test/page")
+        to(std.text.repeat("x", 100000), "https://c.test")
+    ], [], false), folder("", [link("One")], [], false)])
+    let f: view import_model.Folder = t.folders[0]
+    assert(f.title == "evil name" && t.folders[1].title == "Untitled folder")
+    assert(f.links[0].title == "<img src=x onerror=alert(1)>" && f.links[1].title == "b.test" && f.links[2].title.len() == 200)
+}
+
+test "it reads what Chrome exports" {
+    let t = read("""
+        <!DOCTYPE NETSCAPE-Bookmark-file-1>
+        <META HTTP-EQUIV="Content-Type" CONTENT="text/html; charset=UTF-8">
+        <TITLE>Bookmarks</TITLE><H1>Bookmarks</H1>
+        <DL><p>
+            <DT><H3 ADD_DATE="1" PERSONAL_TOOLBAR_FOLDER="true">Bookmarks bar</H3>
+            <DL><p>
+                <DT><A HREF="https://one.test/?a=1&amp;b=2" ADD_DATE="1" ICON="data:image/png;base64,AAAA">One &amp; only</A>
+                <DT><H3>Recipes</H3>
+                <DL><p>
+                    <DT><A HREF="https://soup.test/">Soup</A>
+                    <DT><H3>Bread</H3>
+                    <DL><p><DT><A HREF="https://rye.test/">Rye</A></DL><p>
+                </DL><p>
+                <DT><A HREF="javascript:void(0)">Bookmarklet</A>
+            </DL><p>
+            <DT><A HREF="https://loose.test/">Loose</A>
+        </DL><p>
+        """)
+    assert(t.skipped == 1)
+    assert(say(t.folders) == "Bookmarks bar 1, Recipes 2, Other bookmarks 1")
+    assert(t.folders[0].links == [to("One & only", "https://one.test/?a=1&b=2")])
+    assert(t.folders[1].folders[0].title == "Bread")
+}
+test "it reads what Firefox exports, descriptions and separators included" {
+    let t = read("""
+        <!DOCTYPE NETSCAPE-Bookmark-file-1>
+        <H1>Bookmarks Menu</H1>
+        <DL><p>
+            <DT><A HREF="https://menu.test/" LAST_CHARSET="UTF-8">In the menu</A>
+            <DD>A description with <b>marks</b>
+            <HR>
+            <DT><A HREF="place:type=6&sort=14">Recent tags</A>
+            <DT><H3 PERSONAL_TOOLBAR_FOLDER="true">Bookmarks Toolbar</H3>
+            <DD>Add bookmarks to this folder
+            <DL><p><DT><A HREF="https://bar.test/">On the bar</A></DL><p>
+            <DT><H3 UNFILED_BOOKMARKS_FOLDER="true">Unsorted</H3>
+            <DL><p><DT><H3>Travel</H3><DL><p><DT><A HREF="https://trip.test/">Trip</A></DL><p></DL><p>
+        </DL>
+        """)
+    assert(t.skipped == 1 && t.count == 3)
+    assert(say(t.folders) == "Bookmarks Toolbar 1, Travel 1, Other bookmarks 1")
+    assert(t.folders[2].links[0].title == "In the menu")
+}
+test "scripts, comments and odd ways to write a tag" {
+    let t = read("<script>'<dl><a href=https://no.test>No</a>'</script><!-- <dl><a href=https://no.test>x</a> --><dl><dt><a class=x href = 'https://a.test/?q=\">' HREF=no>A <b>b</b> < c &lt;</a><style></style ><a href=https://b.test/x>B<a href=https://c.test>C</dl>")
+    assert(t.folders[0].links == [to("A b < c <", "https://a.test/?q=%22%3E"), to("B", "https://b.test/x"), to("C", "https://c.test/")])
+}
+test "a damaged file, another page and folders without an end" {
+    for text in ["", "\u{0}\u{ffff}<<<>>><dl", "<p>A page with <a href=\"https://a.test\">a link</a></p>", "<!--", "<!", "</", "<a", "<dl><a href", "<dl><a href=\""] {
+        assert(read(text).count == 0)
+    }
+    assert(read("<DL><DT><H3>Cut</H3><DL><DT><A HREF=\"https://a.test\">A</A><DT><A HREF=\"ht").count == 1)
+    let deep = "${std.text.repeat("<DL><DT><H3>In</H3>", 5000)}<DL><DT><A HREF=\"https://a.test\">A</A>"
+    assert(read(deep).count == 1)
+}
+test "it reads thousands of bookmarks" {
+    let text = "<DL><p>"
+    for i in 0..5000 { text.push("<DT><A HREF=\"https://site$i.test/\">Page $i</A>\n") }
+    assert(read(text).count == 5000)
+}
+
+fn tree() -> import_model.Tree {
+    let local = folder("Local", [link("Town")], [], false)
+    let news = folder("News", [link("Paper")], [local], false)
+    import_model.build([
+        folder("Bar", [link("One"), link("Two")], [news], false)
+        folder("Big", [link("Big $i") for i in 0..5], [], false)
+        folder("Copy", [link("One")], [], false)
+    ])
+}
+fn prepare(keys: std.Set<u64>, areas: Vec<u64>) -> import_model.Prepared {
+    import_model.prepare(trail.new_state(), tree(), keys, only(areas), "Chrome", 7)
+}
+test "every folder becomes a group, and the folders inside are its labels" {
+    let p = prepare(chosen(tree().folders), [])
+    assert(p.count == 9 && p.repeated == 1 && p.plan.areas.is_empty() && p.plan.source == "Chrome" && p.plan.at == 7)
+    assert(["${g.title} ${g.links.len()}" for g in p.plan.groups] == ["Bar 4", "Big 5"])
+    assert([l.folder.clone() for l in p.plan.groups[0].links] == ["", "", "News", "News / Local"])
+}
+test "only what was chosen is brought in" {
+    let t = tree()
+    let bar: view import_model.Folder = t.folders[0]
+    let keys = only([bar.key, bar.folders[0].folders[0].key])
+    assert(import_model.choice(bar, keys) == .Some)
+    assert(import_model.choice(t.folders[1], keys) == .None)
+    assert(import_model.choice(bar, chosen(t.folders)) == .All)
+    let p = prepare(keys, [])
+    assert(p.plan.groups.len() == 1 && [l.title.clone() for l in p.plan.groups[0].links] == ["One", "Two", "Town"])
+}
+test "a small folder can be a Workspace, and never a large one" {
+    let t = tree()
+    let p = prepare(chosen(t.folders), [t.folders[0].folders[0].key, t.folders[1].key])
+    assert(p.plan.areas == [trail.PlannedArea { title: "News", pages: [link("Paper"), link("Town")] }])
+    assert([g.title.clone() for g in p.plan.groups] == ["Bar", "Big"])
+    assert(!import_model.can_be_area(t.folders[1]))
+}
+test "the second time there is nothing new" {
+    let t = tree()
+    let s = trail.new_state()
+    s.shelf = .Some(trail.Shelf { groups: prepare(chosen(t.folders), []).plan.groups })
+    let second = import_model.prepare(s, t, chosen(t.folders), only([]), "Chrome", 8)
+    assert(second.count == 0 && second.repeated == 10 && second.plan.groups.is_empty() && second.plan.areas.is_empty())
+}
+test "more than can be saved is refused" {
+    let s = trail.new_state()
+    let links = [samples.bookmark("b$i", "Page", "https://site$i.test/", "") for i in 0..10000]
+    s.shelf = samples.shelf("Huge", links)
+    assert(import_model.problem(s, 9000000) == "")
+    assert(import_model.problem(s, 9000001) == "That is more than Glub can save. Choose fewer folders.")
+    links.push(samples.bookmark("more", "Page", "https://more.test/", ""))
+    s.shelf = samples.shelf("Huge", links)
+    assert(import_model.problem(s, 1) == "Glub keeps up to 10,000 bookmarks. Choose fewer folders.")
+}
+test "the folders inside are listed only while a folder is open" {
+    let t = import_model.build([folder("A", [], [folder("B", [link("C")], [], false)], false)])
+    assert(import_model.rows(t.folders, only([])).len() == 1)
+    let rows = import_model.rows(t.folders, only([t.folders[0].key, t.folders[0].folders[0].key]))
+    assert([r.depth for r in rows] == [0, 1])
+    // There is nothing to open in a folder without folders.
+    assert(rows[0].is_open && !rows[1].is_open)
+}

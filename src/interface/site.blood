@@ -1,0 +1,219 @@
+/// What a site may use, what is blocked on it, and what it asks for: the answers of the host, and the words for them.
+///
+/// After `ask.Heard.PermissionsChanged` and `BlockingChanged` the answers from before are old, and are asked for again.
+namespace site
+
+// ---------- permissions ----------
+
+@derive(Copy, Eq)
+pub enum Permission { Camera, Microphone, Location, Notifications, Clipboard, Downloads, Fonts, Midi, Windows, Files }
+/// What Glub can remember an answer to, in the order of the panel. Files are not here: every file is asked for anew.
+pub const REMEMBERED: [Permission; 9] = [
+    .Camera, .Microphone, .Location, .Notifications, .Clipboard, .Downloads, .Fonts, .Midi, .Windows
+]
+pub struct Words {
+    label: str
+    description: str
+    /// Ends the sentence "This site wants to …".
+    asks: str
+    icon: str
+}
+fn words(move icon: str, move label: str, move description: str, move asks: str) -> Words {
+    Words { label, description, asks, icon }
+}
+pub fn Permission.words(p: Permission) -> Words {
+    match p {
+        .Camera => words("icon:camera", "Camera", "See you", "use your camera")
+        .Microphone => words("icon:mic", "Microphone", "Hear you", "use your microphone")
+        .Location => words("icon:map-pin", "Location", "Know where you are", "know where you are")
+        .Notifications => words("icon:bell", "Notifications", "Show messages on your desktop", "show you notifications")
+        .Clipboard => words("icon:clipboard", "Clipboard", "Read what you copied", "read what you copied")
+        .Downloads => words("icon:download", "Several downloads", "Download more than one file at a time", "download several files")
+        .Fonts => words("icon:type", "Fonts", "See the fonts on this PC", "see which fonts you have")
+        .Midi => words("icon:music", "Music devices", "Control connected MIDI devices", "control your music devices")
+        .Windows => words("icon:app-window", "Screens", "See your screens and place windows on them", "place windows on your screens")
+        .Files => words("icon:file", "Files", "Change a file you chose", "open and change a file you chose")
+    }
+}
+
+@derive(Copy, Eq)
+pub enum Decision { Ask, Allow, Block }
+/// The choices of a list in the panel.
+pub const DECISIONS: [Decision; 3] = [.Ask, .Allow, .Block]
+/// An answer that Glub was told to remember.
+@derive(Eq)
+pub struct Remembered { origin: str, permission: Permission, is_allowed: bool }
+pub fn Decision.label(d: Decision) -> str { match d { .Ask => "Ask", .Allow => "Allow", .Block => "Block" } }
+
+@derive(Eq)
+pub struct Setting { permission: Permission, decision: Decision }
+/// Of the page that is active, or of the one that the panel is about.
+pub struct Controls {
+    is_secure: bool
+    host: str
+    origin: str
+    is_private: bool
+    /// Empty in private mode, where nothing is remembered.
+    settings: Vec<Setting>
+}
+/// `remembered` are the answers for all sites, and is not looked at in private mode. A page that is not a website has no
+/// controls.
+pub fn controls(url: str, is_private: bool, remembered: Vec<Remembered>) -> Option<Controls> {
+    let .Ok(u) = try std.url.parse(url) else { return .None }
+    if u.scheme != "https" && u.scheme != "http" { return .None }
+    let origin = "${u.scheme}://${u.host}${if u.port is .Some(p) { ":$p" } else { "" }}"
+    let settings: Vec<Setting> = if is_private { [] } else { [Setting { permission: p, decision: .Ask } for p in REMEMBERED] }
+    if !is_private {
+        for r in remembered {
+            if r.origin != origin { continue }
+            for s in mut settings { if s.permission == r.permission { s.decision = if r.is_allowed { .Allow } else { .Block } } }
+        }
+    }
+    .Some(Controls { is_secure: u.scheme == "https", host: u.host, origin, is_private, settings })
+}
+/// "https" goes without saying, anything else does not.
+pub fn name(origin: str) -> str { if origin.starts_with("https://") { origin["https://".len()..].clone() } else { origin.clone() } }
+
+/// Shown over the pages, but not over the overview or the panel: what the site may use to watch the person.
+pub fn watching(c: Controls) -> Vec<Permission> {
+    let out: Vec<Permission> = []
+    for s in c.settings {
+        if s.decision == .Allow && (s.permission is .Camera | .Microphone | .Location) { out.push(s.permission) }
+    }
+    out
+}
+/// For screen readers and the mouse: "Camera, Location allowed for meet.example".
+pub fn watching_text(c: Controls) -> str { "${std.text.join([p.words().label.clone() for p in watching(c)], ", ")} allowed for ${c.host}" }
+
+// ---------- a site asks ----------
+
+@derive(Copy, Eq)
+pub enum Answer { NotNow, Once, Always, Never }
+
+pub fn Answer.label(a: Answer) -> str {
+    match a { .NotNow => "Not now", .Once => "Allow this time", .Always => "Always allow", .Never => "Never" }
+}
+
+@derive(Eq)
+pub struct Request {
+    id: u64
+    origin: str
+    /// The site of the page, when another site inside it asks.
+    inside: str
+    permission: Permission
+    is_private: bool
+    /// False in private mode and for a site inside another one.
+    can_remember: bool
+}
+
+/// The lines below the name of the site. `waiting`: how many more questions follow.
+pub fn Request.lines(r: Request, waiting: u64) -> Vec<str> {
+    let out: Vec<str> = ["wants to ${r.permission.words().asks}."]
+    if r.inside != "" { out.push("It is inside a page of ${name(r.inside)}.") }
+    if r.is_private { out.push("Private mode remembers no answer.") }
+    if waiting > 0 { out.push("$waiting more after this.") }
+    out
+}
+/// The buttons. The first changes nothing: the keyboard starts on it, and Escape gives it.
+pub fn Request.answers(r: Request) -> Vec<Answer> { if r.can_remember { [.NotNow, .Once, .Always, .Never] } else { [.NotNow, .Once] } }
+/// A question never takes the keyboard by itself, so nothing typed into a page can answer it.
+pub fn request_hints(has_keyboard: bool) -> Vec<[str; 2]> {
+    if has_keyboard { [["H L | Tab", "Other answers"], ["F", "Letters"], ["Esc", "Not now"]] } else { [["Alt+P", "Answer"]] }
+}
+
+/// An answer this soon after the question appeared was meant for something else.
+const TOO_SOON_MS: i64 = 600
+pub struct Prompt { priv id: Option<u64> = .None, priv since: i64 = 0 }
+/// No question yet.
+pub fn no_prompt() -> Prompt { Prompt {} }
+/// The question that is shown now. True for another one than before: go back to the safe answer.
+pub fn Prompt.show(mut p: Prompt, id: Option<u64>, now: i64) -> bool {
+    if p.id == id { return false }
+    p.id = id
+    p.since = now
+    id.is_some()
+}
+/// Until then the buttons look asleep, and an answer is dropped.
+pub fn Prompt.is_ready(p: Prompt, now: i64) -> bool { p.id.is_some() && now - p.since >= TOO_SOON_MS }
+/// When the question becomes ready.
+pub fn Prompt.wake(p: Prompt, now: i64) -> Option<i64> {
+    if p.id.is_some() && !p.is_ready(now) { .Some(p.since + TOO_SOON_MS) } else { .None }
+}
+
+// ---------- ads ----------
+
+/// `Failed` and `Loading`: blocking is on, but there are no lists yet, so nothing is blocked.
+@derive(Copy, Eq)
+pub enum Status { Failed, Loading, Off, Ready }
+
+pub struct Blocking {
+    is_on: bool
+    status: Status
+    message: str
+    /// When the newest list came, in milliseconds since 1970.
+    updated_at: Option<i64>
+    /// Where ads are allowed. Empty in private mode.
+    sites: Vec<str>
+}
+
+/// While the panel is open it looks again this often: the page may still be loading, so the count grows.
+pub const REFRESH_MS: i64 = 1000
+/// Blocking on one page. There is none for a page that is not a website.
+pub struct Protection { site: str, blocked: u64, is_on: bool, status: Status }
+
+pub fn Protection.is_blocking(p: Protection) -> bool { p.is_on && p.status == .Ready }
+pub fn Protection.title(p: Protection) -> str { if p.is_blocking() { "Ads are blocked" } else { "Ads are not blocked" } }
+pub fn Protection.text(p: Protection) -> str {
+    if p.status == .Off { return "Ad blocking is off in Settings." }
+    if p.status != .Ready { return "The block lists are not here yet." }
+    if !p.is_on { return "Ads are allowed on this site." }
+    "${p.blocked} request${if p.blocked == 1 { "" } else { "s" }} blocked on this page"
+}
+/// It can only be pressed when blocking is ready.
+pub fn Protection.button(p: Protection) -> str { if p.is_on { "Turn off" } else { "Turn on" } }
+
+pub enum Switch {
+    /// Nothing can be switched here, for this reason.
+    Say(str)
+    Set(bool)
+}
+/// The key that switches blocking for the site of the active page, without the panel.
+pub fn switch(p: Option<Protection>) -> Switch {
+    let .Some(p) = p else { return .Say("This page is not a website.") }
+    match p.status {
+        .Off => .Say("Ad blocking is off. Ctrl+, opens Settings, where you turn it on.")
+        .Ready => .Set(!p.is_on)
+        _ => .Say("Nothing is blocked right now. Ctrl+, opens Settings and says why.")
+    }
+}
+pub fn switched(site: str, is_on: bool, ok: bool) -> str {
+    if !ok { return "This could not be saved." }
+    if is_on { "Ads are blocked on $site again." } else { "Ads are allowed on $site. Press B to block them again." }
+}
+
+// ---------- the panel ----------
+
+pub const LOADING: str = "Reading site information…"
+pub const PERMISSIONS: str = "Permissions"
+/// Not in private mode. It sets each of `REMEMBERED` to `.Ask`, and worked only if the host took them all.
+pub const RESET: str = "Ask for all"
+pub const HINTS: [[str; 2]; 5] = [
+    ["J K | Tab", "Move"], ["Enter", "Press"], ["H L", "Change a list"], ["F", "Letters"], ["Esc", "Close"]
+]
+pub fn kicker(c: Option<Controls>) -> str { if c is .Some(c) && c.is_private { "Private site controls" } else { "Site controls" } }
+pub fn heading(c: Option<Controls>, p: Option<Protection>) -> str {
+    if c is .Some(c) { c.host.clone() } else if p is .Some(p) { p.site.clone() } else { "Loading site…" }
+}
+/// Whether the shield at the top has a check mark.
+pub fn is_safe(c: Option<Controls>, p: Option<Protection>) -> bool {
+    if c is .Some(c) { c.is_secure } else if p is .Some(p) { p.is_blocking() } else { false }
+}
+pub fn Controls.connection(c: Controls) -> str { if c.is_secure { "Connection encrypted" } else { "Connection not encrypted" } }
+pub fn Controls.about(c: Controls) -> str {
+    if c.is_private { return "Private mode asks every time and remembers no answer." }
+    "Choose what this site may use. A change counts from now on."
+}
+/// What to say at the bottom after a change. Empty: the list itself shows it.
+pub fn after_switch(ok: bool) -> str { if ok { "Changed. The page reloads." } else { "This could not be changed." } }
+pub fn after_reset(ok: bool) -> str { if ok { "Glub asks again for everything." } else { "Could not change that." } }
+pub fn after_choice(ok: bool) -> str { if ok { "" } else { "Could not change that." } }

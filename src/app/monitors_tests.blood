@@ -1,0 +1,32 @@
+namespace monitors
+
+fn rect(left: i32, top: i32, width: i32, height: i32) -> win.Rect { win.Rect { left, top, right: left + width, bottom: top + height } }
+fn monitor(bounds: win.Rect, taskbar: i32, dpi: i32) -> Monitor { Monitor { id: 1, bounds, work: win.Rect { bottom: bounds.bottom - taskbar, ..bounds }, dpi, device: "" } }
+
+test "a window keeps its size and place" {
+    let a = monitor(rect(0, 0, 3440, 1440), 48, 96)
+    let b = monitor(rect(-1920, -200, 1920, 1080), 0, 96)
+    assert place(rect(100, 50, 1280, 820), a, b) == rect(-1820, -150, 1280, 820)
+    assert place(rect(-1820, -150, 1280, 820), b, a) == rect(100, 50, 1280, 820)
+}
+test "a window looks as large on another scaling" {
+    let a = monitor(rect(0, 0, 1920, 1080), 40, 96)
+    let b = monitor(rect(1920, 0, 3840, 2160), 80, 192)
+    assert place(rect(100, 50, 1280, 820), a, b) == rect(2120, 100, 2560, 1640)
+    assert place(rect(2120, 100, 2560, 1640), b, a) == rect(100, 50, 1280, 820)
+    let c = monitor(rect(0, 1080, 2560, 1440), 60, 144)
+    assert place(rect(100, 50, 1000, 600), a, c) == rect(150, 1155, 1500, 900)
+}
+test "a window ends up wholly inside" {
+    let a = monitor(rect(0, 0, 3440, 1440), 48, 96)
+    let b = monitor(rect(3440, -1129, 1440, 2560), 48, 96)
+    assert place(rect(2000, 1300, 1280, 820), a, b) == rect(3600, 171, 1280, 820)
+    assert place(rect(10, 10, 3000, 1300), a, b) == rect(3440, -1119, 1440, 1300) // wider than the monitor
+    assert place(rect(-6000, -900, 1280, 820), a, b) == rect(3440, -1129, 1280, 820) // off the screen before
+}
+test "a window over the whole screen covers the other one" {
+    let a = monitor(rect(0, 0, 3440, 1440), 48, 96)
+    let b = monitor(rect(3440, -1129, 1440, 2560), 48, 144)
+    assert place(a.bounds, a, b) == b.bounds
+    assert place(b.bounds, b, a) == a.bounds
+}

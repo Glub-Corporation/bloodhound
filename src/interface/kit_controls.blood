@@ -1,0 +1,326 @@
+/// What can be pressed, typed in or switched. All of it works with Tab, Enter and Space too.
+namespace kit
+
+@derive(Copy, Eq)
+pub enum Button {
+    /// In a panel of settings.
+    Soft
+    /// The same, for what cannot be taken back.
+    Danger
+    /// An answer to a question.
+    Answer
+    /// The answer that Enter gives.
+    Main
+    /// In a row of a list, in plain letters.
+    Light
+    /// An answer to the question of a site. The keyboard shows as a line along its lower edge.
+    Reply
+    /// Filled with the selection color: the one thing to do next.
+    Filled
+    /// Words only, underlined under the mouse.
+    Quiet
+}
+struct Shape { high: f32, side: f32, radius: f32, size: f32, bg: ui.Color, border: ui.Color, ink: u32, hover_bg: ui.Color,
+    hover_border: ui.Color }
+fn shape_of(kind: Button, l: theme.Look) -> Shape {
+    let clear = ui.Color.clear()
+    let plain = Shape { high: 40.0, side: 17.0, radius: RADIUS_MD, size: MEDIUM, bg: clear, border: border_strong(l),
+        ink: l.text, hover_bg: over(l.canvas, l.second, 0.07), hover_border: border_strong(l) }
+    let soft = Shape { high: 38.0, radius: 12.0, bg: over(floor(l), l.accent, 0.08), border: over(floor(l), l.accent, 0.31),
+        hover_bg: over(floor(l), l.accent, 0.16), hover_border: over(floor(l), l.accent, 0.31), ..plain }
+    match kind {
+        .Soft => soft
+        .Danger => Shape { bg: over(floor(l), l.danger, 0.1), border: over(floor(l), l.danger, 0.31),
+            hover_bg: over(floor(l), l.danger, 0.18), hover_border: over(floor(l), l.danger, 0.31), ..soft }
+        .Answer => plain
+        .Main => Shape { bg: over(l.canvas, l.accent, 0.12), border: color(l.accent), hover_border: color(l.accent), ..plain }
+        .Light | .Reply => Shape { high: 34.4, side: 11.4, radius: RADIUS_SM, size: SMALL, bg: over(l.canvas, l.panel2, 0.72),
+            border: border_on(theme.mix(l.canvas, l.panel2, 0.72), l), ink: l.second, hover_bg: over(l.canvas, l.accent, 0.12), hover_border: color(l.accent), ..plain }
+        .Filled => Shape { side: 14.6, radius: 8.0, bg: color(l.accent), border: color(l.accent), ink: l.on_accent,
+            hover_bg: color(l.bright), hover_border: color(l.bright), ..plain }
+        .Quiet => Shape { high: 28.0, side: 4.0, radius: RADIUS_XS, size: NORMAL, border: clear, ink: l.muted,
+            hover_bg: clear, hover_border: clear, ..plain }
+    }
+}
+
+/// How much is left of a button that cannot be pressed.
+const FAINT: f64 = 0.4
+/// A button with words on it, and an icon before them if it has one.
+pub fn button<Msg>(mut v: ui.View<Msg>, id: str, label: str, kind: Button, l: theme.Look, move msg: Msg,
+    enabled: bool = true, icon: str = "", w: ui.Sizing = .Hug, high: f32 = 0.0) {
+    let s = shape_of(kind, l)
+    if high > 0.0 { s.high = high }
+    let faint = !enabled && !(kind is .Filled)
+    if faint {
+        let ground = if kind is .Soft | .Danger { floor(l) } else { l.canvas }
+        s.bg = faded(s.bg, ground, FAINT)
+        s.border = faded(s.border, ground, FAINT)
+        s.ink = theme.mix(ground, s.ink, FAINT)
+    }
+    // Dark letters on a faint color would be lost if both were see-through.
+    if !enabled && !faint { s.bg = over(l.canvas, l.accent, 0.42) }
+    // The keyboard makes a control look pressed. Here it has only the ring.
+    let ringed = l.seen.focus == v.scope_id().child(id)
+    let box = v.style(ui.Style {
+        bg: .Some(s.bg), hover_bg: .Some(s.hover_bg), pressed_bg: .Some(if ringed { s.bg } else { s.hover_bg })
+        border: .Some(if enabled || faint { s.border } else { s.bg }), hover_border: .Some(s.hover_border), pressed_border: .Some(if ringed { s.border } else { s.hover_border }), border_w: 1.0
+        radius: s.radius
+    })
+    let ink = v.style(ui.Style { hover_color: .Some(color(if kind is .Quiet { l.text } else { s.ink })), inherit_hover: true,
+        ..words(s.ink, s.size, s.high.min(20.0), if kind is .Quiet | .Light | .Reply { ui.FACE_REGULAR } else { ui.FACE_SEMIBOLD }) })
+    v.row(id, ui.Box { w, min_h: s.high, gap: if kind is .Light { 6.4 } else { 8.0 }, align: .Center, justify: .Center, style: box,
+        pad: ui.Insets.xy(s.side, 0.0) }) { mut v =>
+        if kind is .Reply { underline(mut v, s, ringed, l) } else { ring(mut v, l, s.radius) }
+        if !icon.is_empty() {
+            symbol(mut v, "icon", icon, if kind is .Light { 13.6 } else { s.size + 2.0 }, s.ink)
+            v.decorative()
+        }
+        v.text("label", label, ink)
+    }
+    press(mut v, label, move msg, enabled)
+}
+// The line is thickest in the middle and runs out in the round corners.
+fn underline<Msg>(mut v: ui.View<Msg>, s: Shape, on: bool, l: theme.Look) {
+    if !on { return }
+    let at = ui.Rect.new(1.0, 1.0, l.seen.wide - 2.0, l.seen.high - 2.0)
+    let _ = v.paint_rect(ui.PaintRect { at, fill: color(l.accent), radius: s.radius - 1.0 })
+    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(1.0, 1.0, at.w, at.h - 2.0), fill: s.bg, radius: s.radius - 1.0 })
+}
+/// Makes the part that was just drawn something to press. `name` is what a screen reader says.
+fn press<Msg>(mut v: ui.View<Msg>, name: str, move msg: Msg, enabled: bool) {
+    v.on_click(move msg)
+    v.describe_label(name)
+    if !enabled { v.describe(ui.DISABLED, "") }
+}
+
+/// A square button with only an icon. `name` is for screen readers.
+pub fn icon_button<Msg>(mut v: ui.View<Msg>, id: str, name: str, icon: str, l: theme.Look, move msg: Msg,
+    enabled: bool = true, size: f32 = 33.6) {
+    let wash = over(l.canvas, l.accent, 0.12)
+    let box = v.style(ui.Style {
+        bg: .Some(ui.Color.clear()), hover_bg: .Some(wash), pressed_bg: .Some(wash)
+        border: .Some(ui.Color.clear()), hover_border: .Some(color(l.accent)), pressed_border: .Some(color(l.accent)), border_w: 1.0
+        radius: RADIUS_XS, opacity: if enabled { 1.0 } else { 0.4 }
+    })
+    v.row(id, ui.Box { w: .Fixed { pt: size }, h: .Fixed { pt: size }, align: .Center, justify: .Center, style: box }) { mut v =>
+        ring(mut v, l, RADIUS_XS)
+        symbol(mut v, "icon", icon, size * 0.476, l.second)
+        v.decorative()
+    }
+    press(mut v, name, move msg, enabled)
+}
+
+/// The square with the check mark. Alone it cannot be pressed: `check` and `check_line` are the whole control.
+/// `ringed`: the keyboard is on that control.
+pub fn check_box<Msg>(mut v: ui.View<Msg>, id: str, on: bool, l: theme.Look, size: f32 = 16.0, ringed: bool = false) {
+    // An empty one has the colors that the engine gives it in a page, whatever the theme.
+    let empty = ui.Style { bg: .Some(color(if l.is_light { 0xffffff } else { 0x3b3b3b })),
+        border: .Some(color(if l.is_light { 0x767676 } else { 0x858585 })), border_w: 1.0, radius: 2.0 }
+    let box = v.style(if on { ui.Style { bg: .Some(color(l.accent)), radius: 2.0 } } else { empty })
+    v.row(id, ui.Box { w: .Fixed { pt: size }, h: .Fixed { pt: size }, align: .Center, justify: .Center,
+        style: box }) { mut v =>
+        // With square corners.
+        if ringed { ring_at(mut v, l, -4.0, 2.0, size, size) }
+        if on { tick(mut v, size, l.tick) }
+    }
+    v.decorative()
+}
+// Heavier than the check mark of the icons, which is too thin in a box this small.
+fn tick<Msg>(mut v: ui.View<Msg>, size: f32, rgb: u32) {
+    let s = ui.canvas.StrokeStyle { width: size * 0.13, ink: color(rgb), caps: ui.CAP_ROUND }
+    let low = ui.canvas.Pt.new(size * 0.42, size * 0.72)
+    v.canvas("check", ui.Size { w: size, h: size }) { mut c, _ =>
+        c.line(ui.canvas.Pt.new(size * 0.22, size * 0.53), low, s)
+        c.line(low, ui.canvas.Pt.new(size * 0.78, size * 0.27), s)
+    }
+}
+/// Something to switch on or off, with a remark about it. For a list of settings that is `wide`.
+pub fn check<Msg>(mut v: ui.View<Msg>, id: str, on: bool, label: str, about: str, wide: f32, l: theme.Look, move msg: Msg,
+    enabled: bool = true) {
+    let ringed = l.seen.focus == v.scope_id().child(id)
+    let wash = over(floor(l), l.accent, 0.055)
+    let row = v.style(ui.Style { bg: .Some(if ringed { wash } else { ui.Color.clear() }), hover_bg: .Some(wash),
+        pressed_bg: .Some(wash), opacity: if enabled { 1.0 } else { 0.45 } })
+    // A remark of several lines presses the box a little smaller.
+    let size: f32 = if v.measure_text(about, ui.Font.sized(SMALL, ui.FACE_REGULAR)) > wide - 53.0 { 13.0 } else { 16.0 }
+    v.col(id, ui.Box { style: row }) { mut v =>
+        v.row("in", ui.Box { gap: 12.0, pad: ui.Insets.all(12.0) }) { mut v =>
+            v.col("box", ui.Box { w: .Hug, pad: ui.Insets { left: 1.0, top: 4.0 + (16.0 - size) / 2.0, right: 0.0,
+                bottom: 0.0 } }) { mut v => check_box(mut v, "check", on, l, size, ringed) }
+            v.col("words", ui.Box { gap: 2.0 }) { mut v =>
+                let name = v.style(words(l.text, MEDIUM, 20.0, ui.FACE_SEMIBOLD))
+                v.text("label", label, name)
+                if !about.is_empty() { note(mut v, "about", about, wide - 37.0 - size, l) }
+            }
+        }
+        line_on(mut v, "under", floor(l), l, 0.075)
+    }
+    press(mut v, label, move msg, enabled)
+    v.describe_switch(on)
+}
+/// One line to switch on or off, as in a question. `name` is for screen readers when `label` does not say what it is for.
+pub fn check_line<Msg>(mut v: ui.View<Msg>, id: str, on: bool, label: str, l: theme.Look, move msg: Msg, enabled: bool = true,
+    name: str = "", size: f32 = 16.0) {
+    let ringed = l.seen.focus == v.scope_id().child(id)
+    let row = v.style(ui.Style { opacity: if enabled { 1.0 } else { 0.45 }, radius: RADIUS_XS })
+    let ink = v.style(words(l.second, SMALL, 18.0))
+    v.row(id, ui.Box { gap: 12.0, align: .Center, style: row, w: .Hug }) { mut v =>
+        check_box(mut v, "check", on, l, size, ringed)
+        v.text("label", label, ink)
+    }
+    press(mut v, if name.is_empty() { label } else { name }, move msg, enabled)
+    v.describe_switch(on)
+}
+
+/// A field with one of a few choices. `msg` opens and closes its list, which is `options`.
+pub fn select<Msg>(mut v: ui.View<Msg>, id: str, name: str, value: str, l: theme.Look, move msg: Msg, open: bool = false,
+    enabled: bool = true, w: ui.Sizing = .Fill, small: bool = false) {
+    let box = v.style(ui.Style {
+        bg: .Some(color(l.panel2)), border: .Some(if open { color(l.accent) } else { border_strong(l) }), hover_border: .Some(border_hover(l)), pressed_border: .Some(color(l.accent)), border_w: 1.0
+        radius: RADIUS_XS, opacity: if enabled { 1.0 } else { 0.45 }
+    })
+    let ink = v.style(words(if small { l.second } else { l.text }, if small { SMALL } else { NORMAL }, 18.0))
+    v.row(id, ui.Box { w, min_h: if small { 20.0 } else { 38.4 }, gap: 8.0, align: .Center, style: box,
+        pad: ui.Insets { left: if small { 5.0 } else { 16.2 }, top: 0.0, right: if small { 2.0 } else { 9.0 }, bottom: 0.0 } }) { mut v =>
+        ring(mut v, l, RADIUS_XS)
+        v.text_box("value", value, .Fill, .Hug, ink)
+        symbol(mut v, "open", "icon:chevron-down", 14.0, l.second)
+        v.decorative()
+    }
+    press(mut v, name, move msg, enabled)
+    v.describe(if open { ui.EXPANDED } else { 0 }, value)
+    v.describe_click_label(OPENS_LIST)
+}
+/// What a screen reader says that pressing it does. `dialog_keys` tells from it which keys such a control has.
+pub const OPENS_LIST: str = "Open the list"
+/// The list of a `select`, or any other small list to pick from. It lies over what is below it. `at` is the one the
+/// keyboard is on, and `chosen` has the check mark.
+pub fn options<Msg>(mut v: ui.View<Msg>, id: str, names: [str], at: u64, chosen: u64, l: theme.Look, pick: |u64| -> Msg,
+    w: ui.Sizing = .Fill) {
+    let box = v.style(popup(l))
+    v.col(id, ui.Box { w, style: box, pad: ui.Insets.all(5.8) }) { mut v =>
+        for i in 0..names.len() {
+            let wash = over(l.panel, l.accent, 0.12)
+            let ringed = l.seen.focus == v.scope_id().index(i)
+            let row = v.style(ui.Style { border: .Some(color(l.accent)), border_w: if ringed { 2.0 } else { 0.0 },
+                bg: .Some(if i == at { wash } else { ui.Color.clear() }), hover_bg: .Some(if i == at { wash } else { over(l.panel, l.panel3, 0.3) }), radius: RADIUS_XS })
+            let ink = v.style(words(l.text, NORMAL, 18.0))
+            v.row_ix(i, ui.Box { min_h: 32.0, gap: 9.6, align: .Center, style: row, pad: ui.Insets.xy(9.6, 0.0) }) { mut v =>
+                v.row("mark", ui.Box { w: .Fixed { pt: 14.0 } }) { mut v => if i == chosen { symbol(mut v, "check",
+                    "icon:check", 14.0, l.accent) } }
+                v.text_box("name", names[i], .Fill, .Hug, ink)
+            }
+            press(mut v, names[i], pick(i), true)
+            v.describe(if i == at { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
+        }
+    }
+}
+/// What lists over other parts lie on.
+pub fn popup(l: theme.Look) -> ui.Style {
+    ui.Style {
+        bg: .Some(color(l.panel)), border: .Some(border_strong(l)), border_w: 1.0, radius: RADIUS_SM
+        shadow_blur: 44.0, shadow_dy: 18.0, shadow_alpha: 0.46 * l.depth, overlay: true, blocks_input: false
+    }
+}
+
+@derive(Copy, Eq)
+pub enum Field {
+    /// In a box, as a select is.
+    Boxed
+    /// On a line, at the top of a list.
+    Line
+    /// The large one that has a dialog for itself.
+    Large
+    /// A little higher than `Boxed`, for the only thing a dialog asks.
+    Alone
+}
+/// One line to type in. `hint` shows while it is empty, and is its name for screen readers unless it has a `name`. `end` is
+/// for a short note at the right, such as the number of results. `code` is for what is not words, such as the number of a
+/// color, and `high` for a field beside buttons.
+pub fn field<Msg>(mut v: ui.View<Msg>, id: str, hint: str, value: str, kind: Field, l: theme.Look, send: |move str| -> Msg,
+    icon: str = "", end: str = "", name: str = "", code: bool = false, high: f32 = 0.0) {
+    let inside = v.scope_id().child(id).child("in").child("text")
+    let on = !l.seen.focus.is_none() && l.seen.focus == inside
+    let large = kind is .Large
+    let box = v.style(match kind {
+        .Boxed => ui.Style { bg: .Some(color(l.panel2)), border: .Some(border_strong(l)), border_w: 1.0, radius: RADIUS_XS }
+        .Line => ui.Style {}
+        .Alone => ui.Style { bg: .Some(color(l.canvas)), border: .Some(if on { color(l.accent) } else { over(l.canvas, l.accent, 0.2) }),
+            border_w: 1.0, radius: 12.0 }
+        .Large => ui.Style { bg: .Some(over(panel_top(l), l.canvas, 0.72)), border: .Some(if on { color(l.accent) } else { border_strong(l) }),
+            border_w: 1.0, radius: RADIUS_SM }
+    })
+    let size = if large { 20.4 } else if kind is .Alone { MEDIUM } else { NORMAL }
+    let tall: f32 = if high > 0.0 { high } else { match kind { .Boxed => 38.4, .Line => 40.0, .Large => 68.4, .Alone => 44.0 } }
+    let side: f32 = match kind { .Boxed => 12.2, .Line => 0.0, .Large => 14.6, .Alone => 13.0 }
+    let face = if code { FACE_CODE } else if large { ui.FACE_SEMIBOLD } else if kind is .Alone { ui.FACE_MEDIUM } else { ui.FACE_REGULAR }
+    let ink = v.style(ui.Style { color: .Some(color(if value.is_empty() { l.muted } else { l.text })), bg: .Some(ui.Color.clear()),
+        font: ui.Font.sized(size, face), caret_ink: .Some(color(if large { l.accent } else { l.text })), pad: ui.Insets.xy(0.0, 2.0) })
+    let col = v.open_col(id, ui.Box { style: box })
+    defer v.end(move col)
+    // The keyboard is on the line inside, and the ring goes around all of it.
+    let wide = l.seen.wide + side * 2.0 + if icon.is_empty() { 0.0 } else { if large { 36.0 } else { 26.4 } }
+    if on && kind is .Boxed { ring_at(mut v, l, RADIUS_XS, 2.0, wide, tall) }
+    if on && large {
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(-3.0, -3.0, wide + 6.0, tall + 6.0), fill: ui.Color.clear(),
+            radius: RADIUS_SM + 3.0, border_w: 3.0, border_color: over(l.panel, l.accent, 0.14) })
+    }
+    let row = v.open_row("in", ui.Box { min_h: tall, gap: if large { 12.0 } else { 10.4 }, align: .Center, pad: ui.Insets.xy(side, 0.0) })
+    if !icon.is_empty() {
+        symbol(mut v, "icon", icon, if large { 24.0 } else { 16.0 }, l.accent)
+        v.decorative()
+    }
+    v.field("text", hint, value, ui.FieldSpec { w: .Fill, h: .Fixed { pt: size * 1.8 }, style: ink }, send)
+    if !name.is_empty() { v.describe_label(name) }
+    if !end.is_empty() {
+        let quiet = v.style(words(l.muted, SMALL, 18.0))
+        v.text("end", end, quiet)
+        v.describe_live_polite()
+    }
+    v.end(move row)
+    if kind is .Line {
+        let under = v.style(ui.Style { bg: .Some(if on { color(l.accent) } else { over(l.canvas, l.accent, 0.2) }) })
+        v.rect("under", ui.Box { h: .Fixed { pt: 1.0 }, style: under })
+    }
+}
+/// Only the line to type in, for a field with a shape of its own. `name` is what a screen reader says, and `hint` shows
+/// while it is empty, `faint` or not.
+pub fn typing<Msg>(mut v: ui.View<Msg>, id: str, name: str, hint: str, value: str, size: f32, l: theme.Look,
+    send: |move str| -> Msg, faint: bool = true) {
+    let ink = v.style(ui.Style { color: .Some(color(if value.is_empty() && faint { l.muted } else { l.text })),
+        bg: .Some(ui.Color.clear()), font: ui.Font.sized(size, ui.FACE_REGULAR), caret_ink: .Some(color(l.text)),
+        pad: ui.Insets { left: 0.0, top: 1.0, right: 0.0, bottom: 3.0 } })
+    v.field(id, hint, value, ui.FieldSpec { w: .Fill, h: .Fixed { pt: size * 1.8 }, style: ink }, send)
+    if name != hint { v.describe_label(name) }
+}
+/// Selects all that stands in the field with the keyboard, so that typing takes its place. Give it to the scene after
+/// the frame in which the field got the keyboard.
+// `cmd` is Ctrl on Windows. `ctrl` is something else, and does nothing.
+pub fn select_all() -> ui.Input { .Key { key: .Char { ch: 97 }, mods: ui.Mods { cmd: true } } }
+/// The line to search with that comes up in the header of a dialog. `name` is for screen readers and `hint` shows while
+/// it is empty. `status` says what was found. `pad` is above and below the words.
+pub fn search_line<Msg>(mut v: ui.View<Msg>, id: str, name: str, hint: str, value: str, l: theme.Look,
+    send: |move str| -> Msg, status: str = "", size: f32 = MEDIUM, ink: Option<ui.Color> = .None, gap: f32 = 12.0,
+    pad: [f32; 2] = [8.0, 8.0]) {
+    let on = !l.seen.focus.is_none() && l.seen.focus == v.scope_id().child(id).child("in").child("text")
+    let letters = v.style(ui.Style { color: .Some(color(if value.is_empty() { l.muted } else { l.text })),
+        bg: .Some(ui.Color.clear()), font: ui.Font.sized(size, ui.FACE_REGULAR), caret_ink: .Some(color(l.text)), pad: ui.Insets.xy(0.0, 2.0) })
+    let under = v.style(ui.Style { bg: .Some(if on { color(l.accent) } else { over(bar_ground(l), l.accent, 0.2) }) })
+    let quiet = v.style(words(l.muted, TINY, 16.0, FACE_CODE))
+    let faint = v.style(words(theme.mix(bar_ground(l), l.muted, 0.72), 10.0, 15.0, FACE_CODE))
+    v.col(id, ui.Box {}) { mut v =>
+        v.row("in", ui.Box { gap, align: .Center, pad: ui.Insets { left: 4.0, top: pad[0] - 3.0, right: 4.0, bottom: pad[1] - 3.0 } }) { mut v =>
+            v.canvas("icon", ui.Size { w: 16.0, h: 16.0 }) { mut c, _ => icons.draw(mut c, "icon:search", 16.0,
+                ink ?? color(l.accent)) }
+            v.decorative()
+            v.field("text", hint, value, ui.FieldSpec { w: .Fill, h: .Fixed { pt: 26.0 }, style: letters }, send)
+            v.describe_label(name)
+            if !status.is_empty() {
+                v.text("status", status, quiet)
+                v.describe_live_polite()
+            }
+            v.text("escape", "Esc", faint)
+        }
+        v.rect("under", ui.Box { h: .Fixed { pt: 1.0 }, style: under })
+    }
+}

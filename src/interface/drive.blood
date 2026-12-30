@@ -1,0 +1,559 @@
+/// Between the interface and the rest of Glub: which views there are and where, what the interface
+/// asks for, and what it hears. `layer` has the picture and `desk` decides; this carries it out.
+namespace drive
+
+/// The view of a page. `name` is `desk.view_name`: numbers of pages come back, these do not.
+pub struct Seat { name: str, page: str, id: u32 }
+/// A window that a page opened, until a page of the interface has it.
+struct Popup { id: u32, url: str, until: u64, events: Vec<Told> }
+struct Told { e: page_events.Event, can_back: bool, can_forward: bool }
+/// Whose script runs in a page, and for how long its answer is waited for: a page that is stuck never answers.
+enum Who { Letters { page: str }, Player { page: str, n: u64 } }
+struct Script { who: Who, until: u64 }
+fn answer_of(who: Who, said: Option<std.json.Value>) -> face.Msg {
+    match who {
+        .Letters { page } => .Said { page: page.clone(), said: said.clone() }
+        // A player that has nothing to say did not answer.
+        .Player { page, n } => .Heard(.Player { page: page.clone(), n, said: if said is .Some(v) && v.is_null() { .None } else { said.clone() } })
+    }
+}
+pub struct Link {
+    seats: Vec<Seat>
+    next_seat: u32
+    popups: Vec<Popup>
+    scripts: std.Map<u64, Script>
+    next_script: u64
+    /// The page that gets the keyboard once its view is there.
+    wish: str
+    /// The history is written a moment after the last change: it can be large.
+    history_at: Option<u64>
+    /// The first half of a letter that UTF-16 needs two units for.
+    half: u16
+    finger: Option<Finger>
+    old: Old
+}
+/// What the interface of an older version kept. The interface starts once that is known.
+enum Old { None, Asked { until: u64 }, Said(std.json.Value) }
+/// A finger on the interface. It presses where it was put down, unless it has moved.
+@derive(Copy)
+struct Finger { at: win.Point, last: win.Point, is_moving: bool }
+
+pub fn new_link() -> Link {
+    Link { seats: [], next_seat: 1, popups: [], scripts: std.Map.new(), next_script: 1, wish: "", history_at: .None, half: 0, finger: .None, old: .None }
+}
+
+/// How long a window of a page waits for a page in the interface.
+const POPUP_MS: u64 = 2000
+const HISTORY_MS: u64 = 500
+/// The engine starts in this time too.
+const OLD_MS: u64 = 20_000
+
+/// The engine is there.
+pub fn on_engine(a: glub.App) needs { std.Unsafe, win.Win } {
+    let s = glub.files_of(a)
+    if s.has_interface() || !files.exists(privacy.old_profile(s.dir)) {
+        start(a)
+        return
+    }
+    let until = win.Win.now() + OLD_MS
+    layer.edit(a) { mut l => l.link.old = .Asked { until } }
+    glub.create_view(a, glub.SHELL, .None, .Old)
+}
+/// It is written down and started with in the next turn: the view that says it cannot be closed while it speaks.
+pub fn on_old(a: glub.App, m: std.json.Value) {
+    layer.edit(a) { mut l => if l.link.old is .Asked { .. } { l.link.old = .Said(m.clone()) } }
+}
+/// For how long there is still nothing to start with, or 0.
+fn wait_for_old(a: glub.App) -> u32 needs { std.Unsafe, win.Win } {
+    let old = layer.peek(a) { l => l.link.old.clone() }
+    match old {
+        .None => return 0
+        .Asked { until } => if win.Win.now() < until { return left(until, win.Win.now()) }
+        .Said(v) => { let _ = glub.files_of(a).save_interface(write_settings(read_settings(v)).end()) }
+    }
+    layer.edit(a) { mut l => l.link.old = .None }
+    if view.find(a, glub.SHELL) is .Some(v) { glub.close_view(a, v) }
+    start(a)
+    0
+}
+fn start(a: glub.App) needs { std.Unsafe, win.Win } {
+    let s = glub.files_of(a)
+    let saved = s.load_interface()
+    let scripts = page_scripts.Files { scroll: assets.script(assets.SCROLL), next: assets.script(assets.NEXT), deep: assets.script(assets.DEEP)
+        media: assets.script(assets.MEDIA), hints: assets.script(assets.HINTS) }
+    let ahead = win.ahead_of_utc()
+    let icons = if a.log != 0 { "" } else { s.icons_dir() }
+    layer.edit(a) { mut l =>
+        l.icons_dir = icons.clone()
+        l.state.scripts = scripts.clone()
+        l.state.ahead_of_utc = ahead
+        l.state.now = win.wall_clock().to_i64()
+        if saved is .Some(v) { l.state.settings = read_settings(v) }
+        desk.start(mut l.state)
+    }
+    glub.focus(a, glub.SHELL)
+}
+fn read_settings(v: std.json.Value) -> face.Settings {
+    face.Settings { theme: theme.read_setting(js.raw(v, "theme")), search: search.read(js.raw(v, "search")), sleeps: js.is(v, "sleeps", true), is_known: js.is(v, "isKnown", false) }
+}
+fn write_settings(s: face.Settings) -> js.Object {
+    js.object().raw("theme", theme.write_setting(s.theme)).raw("search", search.write(s.search)).flag("sleeps", s.sleeps).flag("isKnown", s.is_known)
+}
+
+// ---------- one turn ----------
+
+/// Takes in what has come, does what follows from it and draws. Returns for how many milliseconds nothing more happens
+/// by itself.
+pub fn turn(a: glub.App) -> u32 needs { std.Unsafe, win.Win } {
+    if glub.env(a) == 0 { return std.u32.MAX }
+    let wait = wait_for_old(a)
+    if wait > 0 { return wait }
+    settle(a)
+    glub.keep_warm(a)
+    wait = win.Win.layer_draw(a.layer, a.dcomp)
+    let now = win.Win.now()
+    layer.peek(a) { l =>
+        for p in l.link.popups { wait = std.num.min(wait, left(p.until, now)) }
+        for x in l.link.scripts.values_view() { wait = std.num.min(wait, left(x.until, now)) }
+        if l.link.history_at is .Some(t) { wait = std.num.min(wait, left(t, now)) }
+    }
+    wait
+}
+fn left(until: u64, now: u64) -> u32 { if until <= now { 1 } else { std.num.min(until - now, 0xffff_fff0).to_u32() } }
+
+/// Everything but drawing, until nothing is left to do.
+pub fn settle(a: glub.App) needs { std.Unsafe, win.Win } {
+    give_up(a)
+    for _ in 0..30u64 {
+        win.Win.layer_feed(a.layer, a.dcomp)
+        let todo = layer.edit(a) { mut l => std.mem.take(mut l.state.todo) }
+        seat(a)
+        lay_out(a)
+        let is_done = todo.is_empty()
+        for d in todo { carry_out(a, d) }
+        give_focus(a)
+        let is_quiet = layer.peek(a) { l => l.inbox.is_empty() && l.state.todo.is_empty() }
+        if is_done && is_quiet { return }
+    }
+}
+/// What was waited for too long.
+fn give_up(a: glub.App) needs { std.Unsafe, win.Win } {
+    let now = win.Win.now()
+    let old: Vec<u32> = []
+    let is_time = layer.edit(a) { mut l =>
+        let late: Vec<u64> = []
+        for id in l.link.scripts.keys_view() { if l.link.scripts.get_view(id) is .Some(x) { if x.until <= now { late.push(id) } } }
+        for id in late { if l.link.scripts.shift_remove(id) is .Some(x) { l.inbox.push(.Msg(answer_of(x.who, .None))) } }
+        for p in l.link.popups { if p.until <= now { old.push(p.id) } }
+        l.link.popups.retain { p => p.until > now }
+        l.link.history_at is .Some(t) && t <= now
+    }
+    for id in old { glub.order(a, id, .Close) }
+    if is_time { save_history(a) }
+}
+fn save_history(a: glub.App) needs { std.Unsafe, win.Win } {
+    let text = layer.edit(a) { mut l =>
+        l.link.history_at = .None
+        desk.history_to_save(l.state)
+    }
+    if text is .Some(t) { let _ = glub.files_of(a).save_history(t) }
+}
+
+// ---------- the views ----------
+
+struct Alive { name: str, page: str, url: str }
+
+/// Makes the views the ones that the interface has pages for.
+fn seat(a: glub.App) needs { std.Unsafe, win.Win } {
+    let private: Option<str> = .None
+    let all: Vec<Alive> = []
+    layer.peek(a) { l =>
+        let s = l.state
+        if s.is_private() { private = .Some(s.private.clone()) }
+        for page in desk.alive(s) {
+            let url = if s.pages.get_view_str(page) is .Some(p) { p.look.url.clone() } else { "" }
+            all.push(Alive { name: desk.view_name(s, page), page: page.clone(), url })
+        }
+    }
+    let old = layer.peek(a) { l => [Seat { name: x.name.clone(), page: x.page.clone(), id: x.id } for x in l.link.seats] }
+    let is_same = old.len() == all.len()
+    if is_same { for i in 0..all.len() { if old[i].name != all[i].name { is_same = false } } }
+    if is_same { return }
+
+    let now: Vec<Seat> = []
+    let fresh: Vec<(u32, str)> = []
+    for x in all {
+        let id: u32 = 0
+        for o in old { if o.name == x.name { id = o.id } }
+        if id == 0 {
+            id = claim(a, x)
+            if id == 0 {
+                id = layer.edit(a) { mut l =>
+                    l.link.next_seat += 1
+                    l.link.next_seat - 1
+                }
+                fresh.push((id, x.url.clone()))
+            }
+        }
+        now.push(Seat { name: x.name.clone(), page: x.page.clone(), id })
+    }
+    let gone = [o.id for o in old if !now.any({ n => n.id == o.id })]
+    layer.edit(a) { mut l =>
+        l.state.desk.views = std.Map.new()
+        for n in now { l.state.desk.views.insert(n.page.clone(), n.id.to_u64()) }
+        l.link.seats = [Seat { name: n.name.clone(), page: n.page.clone(), id: n.id } for n in now]
+    }
+    for (id, url) in fresh { glub.create_view(a, id, private, .Page { url: url.clone() }) }
+    for id in gone { glub.order(a, id, .Close) }
+}
+/// The window that a page opened for this address, or 0. What happened in it so far is told now.
+fn claim(a: glub.App, x: Alive) -> u32 {
+    layer.edit(a) { mut l =>
+        let id: u32 = 0
+        for p in l.link.popups {
+            if id != 0 || !address.is_same(p.url, x.url) { continue }
+            id = p.id
+            for t in p.events { l.inbox.push(.Msg(.Event { page: x.page.clone(), e: t.e.clone(), can_back: t.can_back, can_forward: t.can_forward })) }
+        }
+        l.link.popups.retain { p => p.id != id }
+        id
+    }
+}
+fn lay_out(a: glub.App) needs { std.Unsafe, win.Win } {
+    let is_overview = false
+    let places = layer.peek(a) { l =>
+        is_overview = l.state.overview == .Tiles
+        let out: Vec<glub.Place> = []
+        for v in desk.views(l.state) {
+            let id = view_of(l, v.page)
+            if id == 0 { continue }
+            let r = win.Rect { left: v.box[0].to_i32(), top: v.box[1].to_i32(), right: v.box[2].to_i32(), bottom: v.box[3].to_i32() }
+            out.push(glub.Place { id, rect: r, width: v.size[0].to_i32(), height: v.size[1].to_i32(), scale: v.scale.to_f32() })
+        }
+        out
+    }
+    let is_same = glub.peek(a) { c => c.layout.places == places && c.layout.is_overview == is_overview }
+    if is_same { return }
+    glub.edit(a) { mut c => c.layout = glub.Layout { places: places.clone(), is_overview } }
+    glub.apply_layout(a)
+}
+/// The view of a page, or 0.
+fn view_of(l: layer.Layer, page: str) -> u32 {
+    for s in l.link.seats { if s.page == page { return s.id } }
+    0
+}
+pub fn view_id(a: glub.App, page: str) -> u32 { layer.peek(a) { l => view_of(l, page) } }
+
+// ---------- what the interface asks for ----------
+
+fn carry_out(a: glub.App, d: face.Do) needs { std.Unsafe, win.Win } {
+    match d {
+        .Ask(q) => answer(a, q)
+        .Page { page, what } => order(a, page, what)
+        .Focus(page) => {
+            layer.edit(a) { mut l => l.link.wish = page.clone() }
+            // Until its view is there, keys are for the interface.
+            let id = view_id(a, page)
+            if page == "" || id == 0 || view.find(a, id).is_none() { glub.focus(a, glub.SHELL) }
+        }
+        .SaveSettings => {
+            let text = layer.peek(a) { l => write_settings(l.state.settings).end() }
+            let _ = glub.files_of(a).save_interface(text)
+        }
+        .SaveWorkspaces => {
+            let text = layer.peek(a) { l => desk.to_save(l.state) }
+            let _ = glub.files_of(a).save_workspace(text)
+        }
+        .SaveHistory => {
+            let at = win.Win.now() + HISTORY_MS
+            layer.edit(a) { mut l => if l.link.history_at.is_none() { l.link.history_at = .Some(at) } }
+        }
+    }
+}
+fn give_focus(a: glub.App) needs { std.Unsafe, win.Win } {
+    let page = layer.peek(a) { l => l.link.wish.clone() }
+    if page == "" { return }
+    let id = view_id(a, page)
+    let is_waiting = glub.peek(a) { c => c.pending.contains(id) }
+    if id == 0 || view.find(a, id).is_none() || is_waiting { return }
+    layer.edit(a) { mut l => l.link.wish = "" }
+    glub.order(a, id, .Focus)
+}
+
+fn order(a: glub.App, page: str, what: face.Order) needs { std.Unsafe, win.Win } {
+    let id = view_id(a, page)
+    if id == 0 {
+        if what is .Run(_) { layer.tell(a, .Said { page: page.clone(), said: .None }) }
+        return
+    }
+    match what {
+        .Scroll(way) => {
+            let r = layer.peek(a) { l => l.state.scripts.scroll(way) }
+            run(a, id, r, .Nobody)
+        }
+        .Turn { is_next } => {
+            let r = layer.peek(a) { l => l.state.scripts.press_next(is_next) }
+            run(a, id, r, .Nobody)
+        }
+        .Run(r) => run(a, id, r, wait_for(a, .Letters { page: page.clone() }))
+        _ => glub.order(a, id, what)
+    }
+}
+fn wait_for(a: glub.App, who: Who) -> glub.Use needs { win.Win } {
+    let until = win.Win.now() + page_scripts.FRAMES_LIMIT_MS.to_u64()
+    layer.edit(a) { mut l =>
+        l.link.next_script += 1
+        l.link.scripts.insert(l.link.next_script, Script { who: who.clone(), until })
+        glub.Use.Script { n: l.link.next_script }
+    }
+}
+fn run(a: glub.App, id: u32, r: page_scripts.Run, move then: glub.Use) needs { std.Unsafe, win.Win } {
+    let .Some(v) = view.find(a, id) else {
+        glub.use_answer(a, then, .Failed("no page"))
+        return
+    }
+    let front = if r.under_reader { v } else { reader.in_front(a, v) }
+    if r.in_frames && then is .Script { n } { page.exec_frames(a, front, r.code, n) } else { page.exec(a, front, r.code, move then) }
+}
+/// What the script with this number said.
+pub fn on_script(a: glub.App, n: u64, said: Option<std.json.Value>) {
+    layer.edit(a) { mut l => if l.link.scripts.shift_remove(n) is .Some(x) { l.inbox.push(.Msg(answer_of(x.who, said))) } }
+}
+
+fn answer(a: glub.App, q: ask.Ask) needs { std.Unsafe, win.Win } {
+    let s = glub.files_of(a)
+    match q {
+        .Workspaces => {
+            let text = s.load_workspace()
+            // It must not look like that of somebody new, or it would be saved over.
+            glub.tell(a, .Workspaces { is_lost: text.is_none() && s.has_workspace(), text: text ?? "" })
+        }
+        .KeepWorkspaces => s.keep_workspace()
+        .History => glub.tell(a, .History(saved.read_history(s.load_history())))
+        .ForgetHistory => glub.tell(a, .HistoryForgotten(s.clear_history()))
+        .Links => glub.tell(a, .Links(glub.edit(a) { mut c => std.mem.take(mut c.links) }))
+        .Downloads => glub.tell(a, .Downloads(downloads.list(a)))
+        .ForDownload { id, what } => if !downloads.act(a, id, what) { glub.tell(a, .DownloadRefused(what)) }
+        .ForgetDownloads { is_private } => downloads.clear_ended(a, is_private)
+        .DropPrivate => downloads.clear_private(a)
+        .Close(is_yes) => if downloads.on_close_answer(a, is_yes) { window.begin_close(a) }
+        .SleepPages(on) => sleep.set_on(a, on)
+        .Tint(color) => if window.set_color(a.hwnd, color) { glub.edit(a) { mut c => c.color = .Some(color.clone()) } }
+        .Copy { name, code } => glub.tell(a, .Copied { name: name.clone(), ok: clipboard.write(a.hwnd, code) })
+        .Monitors => glub.tell(a, .Monitors(monitors.picker(a.hwnd)))
+        .ToMonitor(id) => glub.tell(a, .OnMonitor(monitors.move_to(a.hwnd, id)))
+        .Place { step, opens } => glub.tell(a, .Placed { step, opens, size: placing.act(a, step) })
+        .BookmarkSources => glub.tell(a, .BookmarkSources(bookmarks.list(browsers(a))))
+        .Bookmarks(source) => glub.tell(a, .Bookmarks { source: source.clone(), found: bookmarks.read(browsers(a), source) })
+        .BookmarkFile => if bookmarks.pick_file(a.hwnd) is .Some(f) { glub.tell(a, .BookmarkFile(f)) }
+        .Update(what) => {
+            update.act(a, what)
+            glub.tell(a, .UpdateDone)
+        }
+        .IsDefault => glub.tell(a, .IsDefault(if update.places(a) is .Some(p) { .Some(default_browser.is_default(p)) } else { .None }))
+        .DefaultApps => glub.tell(a, .DefaultApps(if update.places(a) is .Some(p) { default_browser.open_settings(p) } else { false }))
+        .Passwords => glub.tell(a, .Passwords(privacy.password_settings(a)))
+        .SavePasswords(is_on) => glub.tell(a, .PasswordsSaved { is_on, ok: privacy.set_password_saving(a, is_on) })
+        .Clear(what) => privacy.clear(a, what)
+        .Blocking { is_private } => glub.tell(a, .Blocking(blocking.snapshot(a, is_private)))
+        .Block(on) => glub.tell(a, .Blocked(blocking.set_on(a, on)))
+        .BlockAgain(site) => glub.tell(a, .BlockedAgain { site: site.clone(), ok: blocking.forget_site(a, site) })
+        .Protection { page, by_key } => {
+            let now: Option<site.Protection> = if view.find(a, view_id(a, page)) is .Some(v) { blocking.site_snapshot(a, v) } else { .None }
+            glub.tell(a, .Protection { page: page.clone(), by_key, now })
+        }
+        .Protect { page, is_on, by_key } => {
+            let ok = if view.find(a, view_id(a, page)) is .Some(v) { blocking.set_site(a, v, is_on) } else { false }
+            glub.tell(a, .Protected { is_on, by_key: by_key.clone(), ok })
+        }
+        .Remembered => permissions.remembered(a)
+        .Remember { origin, permission, decision } => permissions.remember(a, origin, permission, decision)
+        .Answer { request, answer } => permissions.answer(a, request, answer)
+        .Picture(p) => {
+            let id = view_id(a, p.page)
+            // One that is off screen keeps its old picture.
+            if view.find(a, id) is .Some(v) && view.is_visible(a, id) { page.capture(a, v, p) }
+        }
+        .Player { page, n, run: r } => run(a, view_id(a, page), r, wait_for(a, .Player { page: page.clone(), n }))
+    }
+}
+fn browsers(a: glub.App) -> Option<str> { glub.peek(a) { c => c.browsers.clone() } }
+
+// ---------- what the interface hears ----------
+
+/// A page opened a window. It is told to the page only while that has a tile.
+pub fn on_popup(a: glub.App, from: u32, id: u32, url: str) needs { win.Win } {
+    let from = page_of(a, from)
+    let p = Popup { id, url: url.clone(), until: win.Win.now() + POPUP_MS, events: [] }
+    layer.edit(a) { mut l => l.link.popups.push(p.clone()) }
+    if from != "" { layer.tell(a, .Popup { from, url: url.clone() }) }
+}
+/// A click on what lies beside a dialog. Windows has kept its press.
+pub fn on_click_beside(a: glub.App, at: win.Point) {
+    let (x, y) = layer.point(a, at)
+    layer.put(a, .Press { x, y })
+    layer.put(a, .Input(.Up { x, y }))
+}
+fn page_of(a: glub.App, id: u32) -> str {
+    layer.peek(a) { l =>
+        let page = ""
+        for s in l.link.seats { if s.id == id { page = s.page.clone() } }
+        page
+    }
+}
+pub fn on_event(a: glub.App, id: u32, e: page_events.Event, can_back: bool, can_forward: bool) {
+    let page = page_of(a, id)
+    if page != "" {
+        layer.tell(a, .Event { page, e: e.clone(), can_back, can_forward })
+        return
+    }
+    layer.edit(a) { mut l => for p in mut l.link.popups { if p.id == id { p.events.push(Told { e: e.clone(), can_back, can_forward }) } } }
+}
+/// The window is about to close: the last changes are written down first.
+pub fn close(a: glub.App) needs { std.Unsafe, win.Win } {
+    settle(a)
+    layer.edit(a) { mut l => desk.flush(mut l.state) }
+    settle(a)
+    let is_unsaved = layer.peek(a) { l => l.link.history_at.is_some() }
+    if is_unsaved { save_history(a) }
+    if !privacy.hide_window_first(a) { let _ = win.Win.destroy_window(a.hwnd) }
+}
+/// The small picture of a site.
+pub fn on_icon(a: glub.App, url: str, png: Vec<u8>, is_private: bool) needs { win.Win } {
+    if png.is_empty() { return }
+    let dir = layer.peek(a) { l => l.icons_dir.clone() }
+    if dir != "" && !is_private && url.starts_with("http") { let _ = files.replace(files.join(dir, "${net.sha256(std.bytes.of_str(url))}.png"), png) }
+    layer.put(a, .Icon { url: url.clone(), png: png.clone() })
+}
+
+// ---------- the keyboard ----------
+
+const KEYUP: u32 = 0x101
+const SYSKEYUP: u32 = 0x105
+/// An input method has the key.
+const PROCESSED: u32 = 0xE5
+
+/// Every key of the window goes through here, one after the other. What a key means can depend on the one before, so
+/// that is done first, all of it.
+pub fn on_key(a: glub.App, m: win.Msg, state: Vec<u8>) needs { std.Unsafe, win.Win } {
+    let vk = m.w.to_u32()
+    if m.message == KEYUP || m.message == SYSKEYUP {
+        if !glub.is_swallowed(a, vk) { glub.deliver(a, m, state) }
+        return
+    }
+    if vk == PROCESSED {
+        glub.deliver(a, m, state)
+        return
+    }
+    settle(a)
+    let k = keys.from_vk(vk, ((m.l >> 16) & 0xff).to_u32(), state)
+    let mode = layer.peek(a) { l => desk.mode(l.state) }
+    let on_page = glub.peek(a) { c => c.focused != glub.SHELL }
+    let is_ours = permissions.is_asking(a) && keys.permission_shortcut(k) || on_page && keys.page_shortcut(k) || keys.shortcut(k, mode)
+    let repeats_count = mode == .Hints || mode == .CenterNavigator
+    if is_ours {
+        if glub.came_twice(a, k) && !repeats_count {
+            glub.swallow(a, vk)
+            return
+        }
+    } else if on_page {
+        glub.deliver(a, m, state)
+        return
+    }
+    let name = match vk {
+        0x10 => "Shift"
+        0x11 => "Control"
+        0x12 => "Alt"
+        0x5B | 0x5C => "Meta"
+        _ => k.name.clone()
+    }
+    let key = commands.Key { name, is_repeat: (m.l >> 30) & 1 != 0, ..k }
+    layer.put(a, .Key { key, is_from_page: on_page })
+    settle(a)
+    let was_used = layer.peek(a) { l => l.was_used }
+    if on_page || was_used { glub.swallow(a, vk) } else { glub.deliver(a, m, state) }
+}
+/// One unit of UTF-16 that was typed while the interface has the keyboard.
+pub fn on_char(a: glub.App, unit: u16) {
+    let text = layer.edit(a) { mut l =>
+        let first = l.link.half
+        l.link.half = 0
+        if unit >= 0xD800 && unit < 0xDC00 {
+            l.link.half = unit
+            ""
+        } else if unit >= 0xDC00 && unit < 0xE000 { win.text_of([first, unit]) }
+        else if unit < 0x20 || unit == 0x7F { "" } else { win.text_of([unit]) }
+    }
+    if text != "" { layer.put(a, .Text(text)) }
+}
+
+// ---------- the mouse ----------
+
+const MOUSEMOVE: u32 = 0x200
+const LBUTTONDOWN: u32 = 0x201
+const LBUTTONUP: u32 = 0x202
+const LBUTTONDBLCLK: u32 = 0x203
+const RBUTTONDOWN: u32 = 0x204
+const MBUTTONDOWN: u32 = 0x207
+const WHEEL: u32 = 0x20A
+const HWHEEL: u32 = 0x20E
+/// How far one notch of the wheel scrolls, as in the pages.
+const NOTCH: f32 = 100.0
+
+pub fn on_mouse(a: glub.App, message: u32, w: u64, p: win.Point) needs { std.Unsafe, win.Win } {
+    let (x, y) = layer.point(a, p)
+    match message {
+        LBUTTONDOWN | LBUTTONDBLCLK => {
+            glub.focus(a, glub.SHELL)
+            layer.put(a, .Press { x, y })
+        }
+        RBUTTONDOWN | MBUTTONDOWN => glub.focus(a, glub.SHELL)
+        LBUTTONUP => layer.put(a, .Input(.Up { x, y }))
+        MOUSEMOVE => layer.put(a, .Input(.Move { x, y }))
+        WHEEL | HWHEEL => {
+            let by = win.low(w >> 16).to_f32() / 120.0 * NOTCH
+            // Shift turns it, and the other wheel goes the other way round.
+            let is_across = message == HWHEEL || w & 4 != 0
+            layer.put(a, .Input(.Wheel { x, y, dy: if is_across { 0.0 } else { -by }, dx: if !is_across { 0.0 } else if message == HWHEEL { by } else { -by } }))
+        }
+        _ => {}
+    }
+}
+pub fn on_mouse_gone(a: glub.App) { layer.put(a, .Input(.Move { x: -16.0, y: -16.0 })) }
+
+/// A finger or a pen on the interface.
+pub fn on_touch(a: glub.App, is_down: bool, p: win.Point) needs { std.Unsafe, win.Win } {
+    let before = layer.peek(a) { l => l.link.finger }
+    let (x, y) = layer.point(a, p)
+    let now: Option<Finger> = .None
+    if before is .Some(f) {
+        let far = f.is_moving || std.i32.abs(p.x - f.at.x) > 10 || std.i32.abs(p.y - f.at.y) > 10
+        if far && is_down {
+            let (x0, y0) = layer.point(a, f.at)
+            let (x1, y1) = layer.point(a, f.last)
+            layer.put(a, .Input(.Wheel { x: x0, y: y0, dy: y1 - y, dx: x1 - x, precise: true }))
+        }
+        if !is_down && !far {
+            on_mouse(a, LBUTTONDOWN, 0, f.at)
+            on_mouse(a, LBUTTONUP, 0, f.at)
+            on_mouse_gone(a)
+        }
+        now = .Some(Finger { at: f.at, last: p, is_moving: far })
+    } else { now = .Some(Finger { at: p, last: p, is_moving: false }) }
+    let kept = if is_down { now } else { Option<Finger>.None }
+    layer.edit(a) { mut l => l.link.finger = kept }
+}
+pub fn on_touch_lost(a: glub.App) { layer.edit(a) { mut l => l.link.finger = .None } }
+
+// ---------- text dragged from another program ----------
+
+pub fn takes_text(a: glub.App, p: win.Point) -> bool { !layer.field_at(a, p).is_none() }
+pub fn drop_text(a: glub.App, p: win.Point, text: str) needs { std.Unsafe, win.Win } {
+    let id = layer.field_at(a, p)
+    if id.is_none() { return }
+    glub.focus(a, glub.SHELL)
+    layer.put(a, .Input(.Focus { id }))
+    settle(a)
+    let _ = win.Win.layer_draw(a.layer, a.dcomp)
+    layer.put(a, .Text(text.clone()))
+}

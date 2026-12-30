@@ -1,0 +1,66 @@
+namespace filters
+
+const AD: str = "https://ads.example/x/a.js?q=1"
+const NEWS: str = "https://news.example/"
+
+fn blocks_with(list: str, url: str, page: str, kind: str) -> bool { read(["[Adblock Plus 2.0]\n$list\n"]).blocks(url, page, kind) }
+fn blocks_ad(list: str) -> bool { blocks_with(list, AD, NEWS, "script") }
+
+test "addresses are matched the way lists are written" {
+    let yes = [
+        ["||ads.example^", AD], ["||example^", AD], ["||ads.example/x/", AD], ["/x/a.js", AD], ["|https://ads.", AD], ["a.js?q=1|", AD], ["/x/*q=", AD], ["^x^", AD],
+        ["||ads.example^", "https://ads.example"], ["||ads.example^", "https://ads.example:8080/"], ["||ads.example^", "wss://deep.ads.example/"],
+    ]
+    for p in yes { assert blocks_with(p[0], p[1], NEWS, "script") }
+    let no = [
+        ["||ads.example^", "https://badads.example/"], ["||ads.example^", "https://ads.example.org/"], ["||ads.example^", "https://news.example/?to=ads.example/"],
+        ["|http://ads.", AD], ["a.js|", AD], ["^x^b", AD], ["! ads.example", AD], ["", AD],
+    ]
+    for p in no { assert !blocks_with(p[0], p[1], NEWS, "script") }
+}
+test "options narrow a rule" {
+    for o in ["script", "~image", "third-party", "3p", "domain=news.example", "domain=~other.example", "script,third-party"] { assert blocks_ad("||ads.example^$$$o") }
+    for o in ["image", "~script", "~third-party", "1p", "domain=other.example", "domain=~news.example"] { assert !blocks_ad("||ads.example^$$$o") }
+    assert !blocks_with("||ads.example^$$third-party", AD, "https://www.ads.example/", "script")
+    assert blocks_with("||ads.example^$$domain=news.example|~a.news.example", AD, "https://b.news.example/", "script")
+    assert !blocks_with("||ads.example^$$domain=news.example|~a.news.example", AD, "https://a.news.example/", "script")
+}
+test "a rule that is not understood is left out, never read as a wider one" {
+    for o in ["foo", "redirect-rule=noop.js", "csp=script-src", "removeparam=q", "method=POST"] { assert !blocks_ad("||ads.example^$$$o") }
+    assert !blocks_ad("/ads\\.example/")
+}
+test "exceptions, important rules and cancelled rules" {
+    assert !blocks_ad("||ads.example^\n@@||ads.example^$$script")
+    assert blocks_ad("||ads.example^\n@@||ads.example^$$image")
+    // An exception is about the request. One for the page it comes from does not count, as before.
+    assert blocks_ad("||ads.example^\n@@||news.example^$$document")
+    assert blocks_ad("||ads.example^\n@@||news.example^")
+    assert blocks_ad("||ads.example^$$important\n@@||ads.example^")
+    assert !blocks_ad("||ads.example^\n||ads.example^$$badfilter")
+    assert !blocks_ad("||ads.example^$$script,third-party\n||ads.example^$$third-party,script,badfilter")
+}
+test "boxes are hidden by site, by name, and not where a list says so" {
+    let e = read(["[Adblock Plus 2.0]\n##.ad-box\n###sponsor\nnews.example##.own-ad\n~quiet.example##.loud\nquiet.example#@#.ad-box\n@@||off.example^$$generichide\noff.example##.mine\n"])
+    assert e.hides("https://www.news.example/a").selectors.contains(".own-ad")
+    assert !e.hides("https://other.example/").selectors.contains(".own-ad")
+    let named = e.hides_named(NEWS, ["ad-box", "text"], ["sponsor", "main"])
+    assert named.len() == 2 && named.contains(".ad-box") && named.contains("#sponsor")
+    assert e.hides_named("https://quiet.example/", ["ad-box"], []).is_empty()
+    let off = e.hides("https://off.example/")
+    assert !off.asks && off.selectors.contains(".mine")
+}
+test "strange input does no harm" {
+    let e = read(["", "\n\r\n$$\n##\n*\n|\n||^\n@@||^$$\n###\n#@#\na##\n,##.x\n||ads.example^$$domain=\n||ads.example^$$,,\n"])
+    for url in ["", ":", "https://", "https:///x", "about:blank", "data:,x", "https://[::1]/", "https://日本.example/ä"] {
+        let _ = e.blocks(url, url, "script")
+        let _ = e.hides(url)
+    }
+    assert !e.blocks("https://good.example/", NEWS, "script")
+}
+test "finds the owner of a host" {
+    let list = [
+        ["a.b.example.com", "example.com"], ["example.com", "example.com"], ["cdn.example.co.uk", "example.co.uk"], ["www.t3n.de", "t3n.de"],
+        ["localhost", "localhost"], ["127.0.0.1", "127.0.0.1"], ["", ""],
+    ]
+    for p in list { assert p[0][owner_start(std.bytes.of_str(p[0]))..p[0].len()] == p[1] }
+}

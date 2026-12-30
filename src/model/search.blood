@@ -1,0 +1,66 @@
+/// Turning words into a search, with the engine somebody chose.
+namespace search
+
+/// `home` is what Glub opens where it needs a page and nobody has typed anything.
+pub struct Engine { id: str, name: str, home: str, search: str }
+const ENGINES: [[str; 4]; 6] = [
+    ["google", "Google", "https://www.google.com/", "https://www.google.com/search?q=%s"]
+    ["duckduckgo", "DuckDuckGo", "https://duckduckgo.com/", "https://duckduckgo.com/?q=%s"]
+    ["bing", "Bing", "https://www.bing.com/", "https://www.bing.com/search?q=%s"]
+    ["brave", "Brave Search", "https://search.brave.com/", "https://search.brave.com/search?q=%s"]
+    ["startpage", "Startpage", "https://www.startpage.com/", "https://www.startpage.com/do/dsearch?query=%s"]
+    ["ecosia", "Ecosia", "https://www.ecosia.org/", "https://www.ecosia.org/search?q=%s"]
+]
+pub fn engines() -> Vec<Engine> { [Engine { id: e[0].clone(), name: e[1].clone(), home: e[2].clone(), search: e[3].clone() } for e in ENGINES] }
+
+/// `id` is the one of an engine, or `custom`. `custom_url` is kept while another engine is chosen, so that going back
+/// does not mean typing it again.
+@derive(Eq)
+pub struct Setting { id: str, custom_url: str }
+pub fn default_setting() -> Setting { Setting { id: "google", custom_url: "" } }
+
+/// The address in its final form, or nothing when it cannot be used for searching.
+pub fn custom_url(input: str) -> Option<str> {
+    let address = input.trim()
+    if !address.contains("%s") { return .None }
+    let a = std.url.parse(address.replace("%s", "a")) ?? return .None
+    let b = std.url.parse(address.replace("%s", "b")) ?? return .None
+    // The words belong in the path or the query. In the host they would choose the site.
+    if a.scheme != "https" || a.host != b.host || a.port != b.port || a.userinfo != "" || b.userinfo != "" { return .None }
+    .Some(address)
+}
+
+/// The setting as it is saved, or Google when that is not usable.
+pub fn read(text: str) -> Setting {
+    let v = js.parse(text)
+    let id = js.str(v, "id")
+    let own = custom_url(js.str(v, "customUrl")) ?? ""
+    let is_known = false
+    for e in ENGINES { if e[0] == id { is_known = true } }
+    if !is_known && (id != "custom" || own == "") { id = "google" }
+    Setting { id, custom_url: own }
+}
+pub fn write(s: Setting) -> str { js.object().str("customUrl", s.custom_url).str("id", s.id).end() }
+
+fn template(s: Setting) -> str {
+    for e in ENGINES { if e[0] == s.id { return e[3].clone() } }
+    custom_url(s.custom_url) ?? ENGINES[0][3].clone()
+}
+/// The one place where words become a search.
+pub fn url(words: str, s: Setting) -> str {
+    let coded = ""
+    std.url.encode_component(mut coded, words)
+    // Search engines are given these as they are, and pages saved earlier have them so.
+    for c in [["%21", "!"], ["%27", "'"], ["%28", "("], ["%29", ")"], ["%2A", "*"]] { coded = coded.replace(c[0], c[1]) }
+    template(s).replace("%s", coded)
+}
+pub fn home(s: Setting) -> str {
+    for e in ENGINES { if e[0] == s.id { return e[2].clone() } }
+    let u = std.url.parse(template(s).replace("%s", "")) ?? return ENGINES[0][2].clone()
+    "${u.origin()}/"
+}
+pub fn name(s: Setting) -> str {
+    for e in ENGINES { if e[0] == s.id { return e[1].clone() } }
+    let u = std.url.parse(template(s).replace("%s", "")) ?? return ENGINES[0][1].clone()
+    u.host
+}

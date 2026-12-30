@@ -1,0 +1,68 @@
+/// The history: every page that was visited, and what it adds up to for each page of a Workspace.
+namespace visits
+
+pub const VERSION: i64 = 1
+pub const MAX: u64 = 50000
+const SAME_VISIT_MS: i64 = 2000
+
+@derive(Copy, Eq)
+pub enum How { Branch, InPlace, Revisit, Typed, Popup, Restore, Unknown }
+
+@derive(Eq)
+pub struct Visit {
+    id: str
+    /// The page, Workspace and page it came from, or "".
+    page: str
+    area: str
+    from: str
+    url: str
+    canonical: str
+    title: str
+    /// The page said its title itself. Without this it is what the tile was called before.
+    has_page_title: bool = false
+    favicon: str = ""
+    at: i64
+    how: How
+}
+@derive(Copy, Eq)
+pub struct Summary { first: i64, last: i64, count: u64 }
+pub struct State {
+    events: Vec<Visit> = []
+    summaries: std.Map<str, Summary> = std.Map.new()
+    /// Goes up when a visit that is already in the list changes, so that what was made from the list can be made again.
+    changed: u64 = 0
+}
+
+/// The address without its place in the page, to count visits of the same page together.
+pub fn canonical(url: str) -> str {
+    let u = std.url.parse(url) ?? return url.trim()
+    let href = u.href()
+    href[0..href.find("#") ?? href.len()].clone()
+}
+
+/// Adds a visit, unless it is the last one said twice.
+pub fn State.add(mut s: State, move v: Visit) {
+    if s.events.len() > 0 {
+        let last: view Visit = s.events[s.events.len() - 1]
+        let passed = v.at - last.at
+        if last.page == v.page && last.canonical == v.canonical && passed >= 0 && passed <= SAME_VISIT_MS { return }
+    }
+    if s.events.len() >= MAX {
+        s.events.remove(0) ?? return
+        s.events.push(v)
+        s.summaries = summarize(s.events)
+        return
+    }
+    count(mut s.summaries, v)
+    s.events.push(v)
+}
+fn count(mut m: std.Map<str, Summary>, v: Visit) {
+    if v.page == "" || v.how == .Restore { return }
+    let now = m.get_cloned_str(v.page) ?? Summary { first: v.at, last: v.at, count: 0 }
+    m.insert(v.page.clone(), Summary { first: std.num.min(now.first, v.at), last: std.num.max(now.last, v.at), count: now.count + 1 })
+}
+pub fn summarize(events: [Visit]) -> std.Map<str, Summary> {
+    let out: std.Map<str, Summary> = std.Map.new()
+    for i in 0..events.len() { count(mut out, events[i]) }
+    out
+}

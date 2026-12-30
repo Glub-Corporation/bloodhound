@@ -1,0 +1,90 @@
+/// Finding the way: which level of the overview comes next, where a page belongs, and what is said about links that
+/// other apps open.
+namespace moves
+
+/// How far out the view is: a page, all tiles of this Workspace, or all Workspaces.
+@derive(Copy, Eq)
+pub enum Overview { Closed, Tiles, Workspaces }
+pub fn Overview.next(o: Overview) -> Overview {
+    match o {
+        .Closed => .Tiles
+        .Tiles => .Workspaces
+        .Workspaces => .Closed
+    }
+}
+/// The tile that is marked when the overview opens, or "".
+pub fn first_pane(l: trail.Layout) -> str {
+    if l.panes.contains_str(l.active) { return l.active.clone() }
+    for id in l.order {
+        let .Some(c) = l.columns.get_view_str(id) else { continue }
+        if l.panes.contains_str(c.active) { return c.active.clone() }
+        for p in c.panes { if l.panes.contains_str(p) { return p.clone() } }
+    }
+    ""
+}
+
+pub fn display_title(icon: str, title: str) -> str { if icon == "" { title.clone() } else { "$icon $title" } }
+
+/// The pages from the first one of the branch down to this one.
+fn path(s: trail.State, id: str) -> Vec<str> {
+    let up: Vec<str> = []
+    let at = id.clone()
+    // The count ends it if the pages should ever point at each other in a circle.
+    while up.len() < s.nodes.len() {
+        let .Some(n) = s.node(at) else { break }
+        up.push(at)
+        at = n.parent.clone()
+    }
+    up.reverse()
+    up
+}
+/// The page a branch began with, or "".
+pub fn trunk_of(s: trail.State, id: str) -> str { path(s, id).get_cloned(0) ?? "" }
+/// The titles on the way to a page, for a line of text.
+pub fn titles_to(s: trail.State, id: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for p in path(s, id) { if s.node(p) is .Some(n) { out.push(n.title.clone()) } }
+    out
+}
+/// The first pages of a Workspace, in use or not.
+pub fn roots_of(s: trail.State, a: trail.Area) -> Vec<str> {
+    if a.id == s.active_area { s.roots.clone() } else { a.roots.clone() }
+}
+/// These pages and folders and all below them, each before what it led to.
+pub fn all_below(s: trail.State, ids: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    let seen: std.Set<str> = std.Set.new()
+    // A list of what is still to do instead of a call for each level: following links makes branches of thousands.
+    let left = ids.clone()
+    left.reverse()
+    while left.len() > 0 {
+        let id = left.pop() ?? break
+        let .Some(n) = s.node(id) else { continue }
+        if !seen.insert(id.clone()) { continue }
+        out.push(id)
+        for i in 0..n.children.len() { left.push(n.children[n.children.len() - 1 - i].clone()) }
+    }
+    out
+}
+
+// Links clicked in other apps. The host has already refused everything that is not a web address or a document on this
+// PC; an empty one stands for something it refused.
+
+pub const REFUSED_LINK: str = "Glub did not open that. It opens web addresses, and HTML and PDF files on this PC."
+pub const HELD_LINK: str = "A link from another app is waiting. It opens when you close this card."
+/// Without the address: private mode shows nothing from outside it.
+pub const PRIVATE_LINK: str = "A link from another app is waiting in your Workspace. Ctrl+Shift+N leaves private mode."
+pub const TOUR_LINK: str = "A link from another app is waiting in your Workspace. You will see it after the tour."
+
+/// Is this one of the notices about links from other apps?
+pub fn is_about_a_link(text: str) -> bool {
+    let is_opened = text.starts_with("Opened ") && text.contains(" from another app")
+    is_opened || text == REFUSED_LINK || text == HELD_LINK || text == PRIVATE_LINK || text == TOUR_LINK
+}
+/// `is_beside` when there were tiles already, so that the pages went next to them.
+pub fn opened_links(urls: Vec<str>, is_beside: bool) -> str {
+    let place = if is_beside { " on the right" } else { "" }
+    if urls.len() != 1 { return "Opened ${urls.len()} links from another app$place." }
+    let name = link_text.shorten(address.title(urls[0]), 60)
+    "Opened from another app$place: $name"
+}

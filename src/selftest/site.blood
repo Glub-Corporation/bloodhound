@@ -1,0 +1,191 @@
+/// Test sites: any *.localhost name reaches this server. It has no thread of its own. It gets its turn while the
+/// test waits, and the test does nothing but wait while a page loads.
+namespace glub.selftest
+
+const NONE: u64 = 0xffff_ffff_ffff_ffff
+
+struct Visitor {
+    socket: u64
+    asked: Vec<u8>
+    answer: Vec<u8>
+    sent: u64
+    /// How much goes out at a time, and how long after the last part. 0 for all at once.
+    part: u64
+    pause: u64
+    next: u64
+    /// Never told that this was all.
+    is_stuck: bool
+}
+/// A file the server sends as it is, slowly enough to watch. `name` is what it suggests, as the header has it.
+pub struct Offered { path: str, bytes: Vec<u8>, name: str }
+pub struct Site { listener: u64, port: u32, visitors: Vec<Visitor>, hits: Vec<str>, offered: Vec<Offered> }
+
+/// The address of a box with the site, or 0.
+pub fn open_site() -> u64 needs { std.Unsafe, win.Win, Os } {
+    let room = win.Win.alloc(512)
+    defer win.Win.free(room)
+    if Os.start_sockets(0x202, room) != 0 { return 0 }
+    let listener = Os.socket(2, 1, 6)
+    // 127.0.0.1, on a port that is free.
+    win.store(room, 0, 2 | (0x0100007F << 32))
+    win.store(room, 1, 0)
+    if Os.bind(listener, room, 16) != 0 || Os.listen(listener, 64) != 0 { return 0 }
+    let n: i32 = 16
+    let _ = Os.name_of(listener, room, mut n)
+    let port = ((win.load(room, 0) >> 24) & 0xff | ((win.load(room, 0) >> 8) & 0xff00)).to_u32()
+    do_not_wait(listener)
+    std.hot.box_new(Site { listener, port, visitors: [], hits: [], offered: [] })
+}
+fn do_not_wait(socket: u64) needs { Os } {
+    let on: u32 = 1
+    let _ = Os.socket_mode(socket, 0x8004667E, mut on)
+}
+
+/// Take new visitors in and give the others what they are waiting for.
+fn serve(site: u64) needs { std.Unsafe, win.Win, Os } {
+    let listener = std.hot.with_box<Site, u64>(site) { s => s.listener }
+    let more = true
+    while more {
+        let socket = Os.accept(listener, 0, 0)
+        more = socket != NONE
+        if more {
+            do_not_wait(socket)
+            std.hot.with_box_mut<Site, ()>(site) { mut s => s.visitors.push(Visitor { socket, asked: [], answer: [], sent: 0, part: 0, pause: 0, next: 0, is_stuck: false }) }
+        }
+    }
+    let all = std.hot.with_box_mut<Site, Vec<Visitor>>(site) { mut s => std.mem.replace(mut s.visitors, []) }
+    for v in move all {
+        let next = go_on(site, move v)
+        if next is .Some(v) { std.hot.with_box_mut<Site, ()>(site) { mut s => s.visitors.push(v.clone()) } }
+    }
+}
+/// None when this visitor is done.
+fn go_on(site: u64, move v: Visitor) -> Option<Visitor> needs { std.Unsafe, win.Win, Os } {
+    if v.answer.is_empty() {
+        let room: Vec<u8> = Vec.filled(4096, 0)
+        let n = Os.receive(v.socket, mut room, 4096, 0)
+        // 10035: nothing there yet.
+        if n < 0 && Os.socket_error() == 10035 { return .Some(v) }
+        if n <= 0 { return leave(v) }
+        for i in 0..n.to_u64() { v.asked.push(room[i]) }
+        let request = std.text.from_utf8_lossy(v.asked.view_of())
+        if !request.contains("\r\n\r\n") { return .Some(v) }
+        prepare(site, mut v, request)
+    }
+    let now = win.Win.now()
+    if now < v.next || v.is_stuck && v.sent == v.answer.len() { return .Some(v) }
+    let left = v.answer.len() - v.sent
+    let n = if v.part == 0 || v.part > left { left } else { v.part }
+    let went = Os.send(v.socket, v.answer.view_of()[v.sent..v.sent + n], n.to_i32(), 0)
+    if went < 0 && Os.socket_error() == 10035 { return .Some(v) }
+    if went < 0 { return leave(v) }
+    v.sent += went.to_u64()
+    v.next = now + v.pause
+    if v.sent < v.answer.len() || v.is_stuck { return .Some(v) }
+    // Closing at once would throw away what is still on its way.
+    let _ = Os.end_sending(v.socket, 1)
+    leave(v)
+}
+fn leave(v: Visitor) -> Option<Visitor> needs { Os } {
+    let _ = Os.close_socket(v.socket)
+    .None
+}
+fn prepare(site: u64, mut v: Visitor, request: str) needs { std.Unsafe, win.Win, Os } {
+    let words = request.split(" ")
+    let path = if words.len() > 1 { words[1].clone() } else { "/" }
+    let line = request.replace("\r\n", " | ")
+    std.hot.with_box_mut<Site, ()>(site) { mut s => s.hits.push(line.clone()) }
+    let port = std.hot.with_box<Site, u32>(site) { s => s.port }
+    if path.starts_with("/stuck/") {
+        v.is_stuck = true
+        v.answer = std.bytes.of_str("HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: 1000000\r\n\r\nstart")
+        if path.contains("never") { v.next = NONE }
+        return
+    }
+    let file = std.hot.with_box<Site, Option<Offered>>(site) { s =>
+        let found: Option<Offered> = .None
+        for o in s.offered { if o.path == path { found = .Some(o.clone()) } }
+        found
+    }
+    if file is .Some(f) {
+        let named = if f.name.is_empty() { "" } else { "Content-Disposition: attachment; ${f.name}\r\n" }
+        v.answer = std.bytes.of_str("HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: ${f.bytes.len()}\r\n${named}Connection: close\r\n\r\n")
+        for b in f.bytes { v.answer.push(b) }
+        v.part = f.bytes.len() / 40 + 1
+        v.pause = if path.contains("slow") { 500 } else { 50 }
+        return
+    }
+    if path.starts_with("/data/") {
+        v.answer = std.bytes.of_str(data_reply(path, request))
+        return
+    }
+    let body = if path.starts_with("/status/") { status_page(path) } else { page_at(path, port, site) }
+    v.next = win.Win.now() + slowness(path)
+    let status = if path == "/status/nothing" { "204 No Content" } else { "200 OK" }
+    v.answer = std.bytes.of_str("HTTP/1.1 $status\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: ${body.len()}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n$body")
+}
+
+/// Every request whose first line has this in it: the whole request, on one line.
+pub fn Test.pages_hit(t: Test, part: str) -> Vec<str> {
+    std.hot.with_box<Site, Vec<str>>(t.site) { s => [h.clone() for h in s.hits if first_line(h).contains(part)] }
+}
+fn first_line(hit: str) -> str {
+    let end = hit.find(" | ") ?? hit.len()
+    hit[0..end].clone()
+}
+pub fn Test.offer(t: Test, path: str, bytes: Vec<u8>, name: str) {
+    std.hot.with_box_mut<Site, ()>(t.site) { mut s =>
+        s.offered.retain({ o => o.path != path })
+        s.offered.push(Offered { path: path.clone(), bytes: bytes.clone(), name: name.clone() })
+        // Whatever comes back later stands where it was.
+        s.offered.sort_by({ a, b => a.path.cmp(b.path) })
+    }
+}
+pub fn Test.withdraw(t: Test, path: str) { std.hot.with_box_mut<Site, ()>(t.site) { mut s => s.offered.retain({ o => o.path != path }) } }
+
+const LOG: str = "<script>window.__keys=[];window.__frameKeys=[];for(const t of ['keydown','keyup'])addEventListener(t,e=>{__keys.push(t+':'+e.key);if(parent!==window)parent.postMessage({k:t+':'+e.key},'*')},true);addEventListener('message',e=>{if(e.data.k)__frameKeys.push(e.data.k);if(e.data.v)window.__frameVal=e.data.v})</script>"
+
+fn box_at(y: u64) -> str { "position:absolute;left:20px;top:${y}px;width:200px;height:40px" }
+
+fn page_at(path: str, port: u32, site: u64) -> str {
+    let end = path.find("?") ?? path.len()
+    if path.starts_with("/blocking/") { return news_page(path[10..end], port) }
+    match path[0..end] {
+        "/keys" => {
+            let frame = if path.contains("frame") { "<iframe src='http://b.localhost:$port/frame' style='position:absolute;left:20px;top:120px;width:300px;height:160px;border:1px solid red'></iframe>" } else { "" }
+            "<!doctype html><title>Keys</title>$LOG<body style='margin:0;height:4000px;font:16px sans-serif'><p>Key test page</p><input id=i style='position:absolute;left:20px;top:60px;width:200px;height:30px'>$frame"
+        }
+        "/frame" => "<!doctype html>$LOG<body style='margin:0;background:#efe'><input style='position:absolute;left:10px;top:20px;width:200px;height:30px' oninput=\"parent.postMessage({v:this.value},'*')\">"
+        "/links" => "<!doctype html><title>Links</title><body style='margin:0;height:3000px'><a href='http://b.localhost:$port/target?x=1' style='${box_at(20)};background:#cdf'>link</a><button style='${box_at(80)}' onclick=\"open('/popup','p','width=300,height=200')\">popup</button><form method=post action='/target?post'><button style='${box_at(200)}'>POST</button></form><script>window.__msgs=[];addEventListener('message',e=>__msgs.push(e.data))</script>"
+        "/search" => "<!doctype html><title>Search</title><form action='/target'><input type=hidden name=q value=glub><button style='${box_at(20)}'>Search</button></form>"
+        "/dir/sub/next" => {
+            let query = path[end..path.len()].clone()
+            let n = std.num.parse_i64(query.replace("?p=", "")) ?? 1
+            "<!doctype html><title>Page $n</title><a href='/dir/sub/next?p=${n - 1}'>Previous</a> <a href='/dir/sub/next?p=${n + 1}'>Next</a>"
+        }
+        "/files" => file_links(site)
+        "/drop" => PAGE_DROP
+        "/touch" => PAGE_TOUCH
+        "/motion" => motion_page(path)
+        "/keyboard/login" | "/keyboard/letters" | "/keyboard/mail" | "/keyboard/comments" | "/keyboard/posts" | "/keyboard/music" | "/keyboard/video" | "/keyboard/player" => keyboard_page(path[0..end], port)
+        "/permissions" => permission_page(port)
+        "/permissions-frame" => permission_frame()
+        "/reader-article" => filled(PAGE_ARTICLE, port)
+        "/reader-none" => reader_none(port)
+        "/reader-long" => reader_long(path)
+        "/reader-hostile" => filled(PAGE_HOSTILE, port)
+        "/popup" => "<!doctype html><title>Popup</title><script>window.__op=!!opener;opener?.postMessage('hello-from-popup','*')</script>popup"
+        _ => "<!doctype html><title>Target</title><h1>Target</h1>"
+    }
+}
+/// A link to each file, 60 apart. Without `download`, Glub opens it like any other link.
+fn file_links(site: u64) -> str {
+    let out = "<!doctype html><title>Files</title><body style='height:900px'>"
+    let y: u64 = 20
+    for f in std.hot.with_box<Site, Vec<str>>(site, { s => [o.path.clone() for o in s.offered] }) {
+        let how = if f.contains("branch") { "" } else { " download" }
+        out.push("<a style='${box_at(y)};background:#cdf' href='$f'$how>$f</a>")
+        y += 60
+    }
+    out
+}

@@ -1,0 +1,466 @@
+/// The interface: what it knows, what it does about a message, and what it looks like.
+///
+/// `State` is all of it. A press, a key or an answer from the rest of Glub is a `Msg`, which `on` turns into a change of
+/// the state. Work for the rest of Glub is put into `todo`, and done after the change. Every panel has a module of its
+/// own with a `State`, a `Msg` and the functions `open`, `on`, `key` and `draw`, and `heard` when it asks for something.
+/// `desk` moves between them.
+namespace face
+
+/// What lies over the pages and has the keyboard. There is one at most, apart from the two that open by themselves:
+/// the question about running downloads and the update.
+@derive(Copy, Eq, Show)
+pub enum Panel {
+    None
+    /// The address of the page, to edit it.
+    Address
+    /// Page Control.
+    Control
+    Downloads
+    /// The search in Window Overview and Workspaces.
+    Finder
+    Help
+    History
+    Import
+    Monitors
+    /// Naming a Workspace.
+    Name
+    /// Moving and sizing the window.
+    Placing
+    /// Deleting a Workspace or something in the Stash.
+    Question
+    Settings
+    /// The permissions of a site.
+    Site
+    StopDownloads
+    Themes
+    TourEnd
+    Update
+    Welcome
+}
+
+pub struct State {
+    look: theme.Look
+    /// The window, in points.
+    wide: f32 = 1280.0
+    high: f32 = 820.0
+    /// What the strip of the tour takes from the lower edge. The keys of the overview and Workspaces stay above it.
+    strip: f32 = 0.0
+    /// Milliseconds since 1970, from the last turn.
+    now: i64 = 0
+    /// How far the clock of this PC is ahead of UTC, in milliseconds. Only for dates that are shown.
+    ahead_of_utc: i64 = 0
+
+    trail: trail.State
+    visits: visits.State = visits.State {}
+    settings: Settings
+    /// The Workspaces were read. Until then nothing is shown and nothing is saved.
+    is_ready: bool = false
+    /// When the Workspaces have to be saved. See `State.save`.
+    save_at: Option<i64> = .None
+
+    /// The profile of private mode, or "" when Glub is not in it.
+    private: str = ""
+    /// The Workspaces while private mode is on. They are put away whole.
+    home: Option<trail.State> = .None
+    tour: Option<Tour> = .None
+
+    context: commands.Context = .Normal
+    /// Where closing find, help, History or Page Control goes back to.
+    back_to: commands.Context = .Normal
+    keys: commands.Keys = commands.Keys {}
+    panel: Panel = .None
+    /// A text field of the interface has the keyboard.
+    is_typing: bool = false
+    overview: moves.Overview = .Closed
+
+    /// What the host has of each page that is alive.
+    pages: std.Map<str, Page> = std.Map.new()
+    /// Pages that stay alive without a tile, the last one used at the end.
+    kept: Vec<str> = []
+    /// The page that gets the keyboard as soon as it is there.
+    focus_page: str = ""
+    /// The tiles on screen, where they are at this moment.
+    tiles: Vec<Tile> = []
+    /// The column at the left edge when there are more than fit.
+    offset: u64 = 0
+    /// The tile that fills the window.
+    full: str = ""
+    /// The page whose tile shows a search field over it.
+    searched: str = ""
+    /// The page that was picked and waits for the side its tile goes to.
+    waiting: str = ""
+    is_choosing_side: bool = false
+    /// By page: the one that Back left to come to it, which Forward shows again.
+    left_by_back: std.Map<str, str> = std.Map.new()
+
+    hints: Hints = Hints {}
+    sounds: std.Map<str, Sound> = std.Map.new()
+    /// The page whose sound was last controlled in Page Control.
+    held_sound: str = ""
+    muted: muted.State
+    files: Vec<download_text.File> = []
+    requests: Vec<site.Request> = []
+    is_answering: bool = false
+    /// Permissions of the page in use, for the sign that says what it may use.
+    watched: Option<site.Controls> = .None
+    updated: Option<update_text.Update> = .None
+    /// How many downloads run, when closing Glub or leaving private mode would stop them.
+    stopping: Option<Stopping> = .None
+
+    /// What a key did, in the corner.
+    hud: Option<commands.Hud> = .None
+    hud_until: i64 = 0
+    notice: str = ""
+    notice_until: i64 = 0
+    /// A link that opened behind the page.
+    captured: str = ""
+    captured_until: i64 = 0
+
+    index: suggest.Index
+    address: start_panel.State = start_panel.State {}
+    /// The field of a tile without a page, or over a page.
+    start: start_panel.State = start_panel.State {}
+    bars: bars_panel.State = bars_panel.State {}
+    board: board_panel.State = board_panel.State {}
+    control: control_panel.State = control_panel.State {}
+    downloads: downloads_panel.State = downloads_panel.State {}
+    finder: finder_panel.State = finder_panel.State {}
+    help: help_panel.State = help_panel.State {}
+    history: history_panel.State = history_panel.State {}
+    importing: import_panel.State = import_panel.State {}
+    monitors: monitors_panel.State = monitors_panel.State {}
+    options: settings_panel.State = settings_panel.State {}
+    site: site_panel.State = site_panel.State {}
+    themes: themes_panel.State = themes_panel.State {}
+    lesson: tour_panel.State = tour_panel.State {}
+    update: update_panel.State = update_panel.State {}
+    windows: windows_panel.State = windows_panel.State {}
+
+    /// The list of a field with choices that is open, by the name of the field, and the choice the keyboard is on.
+    list: str = ""
+    list_at: u64 = 0
+    /// Letters over the controls of a dialog, with the place of each control.
+    letters: labels.Labels
+    letters_at: Vec<labels.Area> = []
+    /// The control to give the keyboard to, by the name a screen reader says. `State.focus` asks for it.
+    wanted: Option<str> = .None
+    /// A tile that is on its way in has its field a moment later.
+    wanted_until: i64 = 0
+    /// All the text in that field gets selected, so that typing takes its place. See `kit.select_all`.
+    wants_all: bool = false
+    /// The control that has the keyboard, by the same name, or "" while the panel itself has it. `dialog_keys` keeps it.
+    focused: str = ""
+    /// The panel that the letters are on.
+    letters_on: Panel = .None
+
+    pictures: std.Map<str, ui.ImageId> = std.Map.new()
+    /// Pictures that were drawn before they were there: a set in a box, because drawing cannot change the state.
+    missing: u64 = 0
+    /// What runs inside pages. The host fills it in at the start, from the files in the exe.
+    scripts: page_scripts.Files = page_scripts.Files { scroll: "", next: "", deep: "", media: "", hints: "" }
+    /// What only `desk` has to remember.
+    desk: desk.State = desk.State {}
+    todo: Vec<Do> = []
+    /// Something was done since `desk.settle` was called.
+    is_changed: bool = false
+    later: Vec<Later> = []
+}
+
+/// What is kept in `interface-v1.json`.
+pub struct Settings {
+    theme: theme.Setting
+    search: search.Setting
+    /// Pages that are not seen for a while go to sleep.
+    sleeps: bool = true
+    /// The welcome was shown.
+    is_known: bool = false
+}
+pub struct Page {
+    look: page_status.View
+    status: page_status.Status
+    matches: page_status.Matches = page_status.Matches {}
+    watch: page_events.Watch = page_events.Watch {}
+    picture: page_picture.Watch = page_picture.Watch {}
+    turns: page_scripts.Turns = page_scripts.Turns {}
+    is_reader: bool = false
+}
+/// One tile on screen, in points. While tiles move, this is where it is now.
+pub struct Tile {
+    pane: str
+    page: str
+    x: f32
+    y: f32
+    w: f32
+    h: f32
+    is_active: bool = false
+}
+@derive(Copy)
+pub struct Sound { is_playing: bool, at: i64, paused_at: i64 = 0 }
+/// The letters over the links and buttons of a page.
+pub struct Hints {
+    target: commands.Target = .TileSpawn
+    /// The other kind, to go back to when this one has none.
+    before: Option<commands.Target> = .None
+    typed: str = ""
+    /// Where the bar of the letters is, once they show.
+    bar: Option<Edge> = .None
+}
+@derive(Copy, Eq)
+pub enum Edge { Top, Bottom }
+pub struct Tour {
+    /// Goes up each time the practice pages are laid out afresh.
+    scene: u64 = 1
+    progress: tour.Progress = tour.Progress {}
+    /// The real Workspaces, put away while the tour runs.
+    home: trail.State
+    scrolls: u64 = 0
+}
+@derive(Copy)
+pub struct Stopping { count: u64, is_closing: bool }
+pub struct Later { at: i64, msg: Msg }
+
+/// Work for the rest of Glub.
+pub enum Do {
+    Ask(ask.Ask)
+    Page { page: str, what: Order }
+    /// The keyboard goes to this page, or to the interface when it is "".
+    Focus(str)
+    SaveSettings
+    /// Right away, and not a moment after the last change.
+    SaveWorkspaces
+    SaveHistory
+}
+/// What to do with a page.
+pub enum Order {
+    Back
+    Forward
+    Reload
+    Stop
+    Go(str)
+    Zoom(f64)
+    Find { text: str, is_back: bool }
+    StopFind
+    ToggleReader
+    CloseReader
+    Wake
+    Scroll(page_scripts.Scroll)
+    /// The next or the previous page of something in several.
+    Turn { is_next: bool }
+    /// A script for the letters on the page. Its answer comes as `Msg.Said`.
+    Run(page_scripts.Run)
+    Follow(page_scripts.Policy)
+    Mute(bool)
+    /// The keyboard goes to it.
+    Focus
+    /// The view goes away.
+    Close
+}
+
+pub enum Msg {
+    /// For the parts of a panel that do nothing when pressed.
+    Nothing
+    /// A press beside the panel, or its button to close it.
+    Close
+    Run(commands.Command)
+    Heard(ask.Heard)
+    /// An event of a page, and whether there is a way back and forward now.
+    Event { page: str, e: page_events.Event, can_back: bool, can_forward: bool }
+    /// A page wants to open a window.
+    Popup { from: str, url: str }
+    Said { page: str, said: Option<std.json.Value> }
+    /// The mouse went down in this tile.
+    Tile(str)
+    /// Opens or closes the list of a field with choices.
+    List { name: str, at: u64 }
+    ListAt(u64)
+    Address(start_panel.Msg)
+    Bars(bars_panel.Msg)
+    Board(board_panel.Msg)
+    Control(control_panel.Msg)
+    Downloads(downloads_panel.Msg)
+    Finder(finder_panel.Msg)
+    Help(help_panel.Msg)
+    History(history_panel.Msg)
+    Import(import_panel.Msg)
+    Monitors(monitors_panel.Msg)
+    Settings(settings_panel.Msg)
+    Site(site_panel.Msg)
+    Start(start_panel.Msg)
+    Themes(themes_panel.Msg)
+    Tour(tour_panel.Msg)
+    Update(update_panel.Msg)
+    Windows(windows_panel.Msg)
+}
+
+pub fn new_state() -> State {
+    let colors = theme.read_setting("")
+    State {
+        look: theme.default_look()
+        trail: trail.new_state()
+        settings: Settings { theme: colors, search: search.default_setting() }
+        muted: muted.new_state()
+        index: suggest.new_index()
+        letters: labels.Labels {}
+        missing: std.hot.box_new<std.Set<str>>(std.Set.new())
+    }
+}
+
+// ---------- what panels use ----------
+
+/// The panel in front.
+pub fn State.top(s: State) -> Panel {
+    if s.stopping.is_some() { return .StopDownloads }
+    if s.updated.is_some() { return .Update }
+    s.panel
+}
+pub fn State.is_private(s: State) -> bool { s.private != "" }
+/// Private mode and the tour put the real Workspaces away, so nothing done in them is saved.
+pub fn State.is_away(s: State) -> bool { s.is_private() || s.tour.is_some() }
+/// The page in use, or "" for a folder and for none.
+pub fn State.page(s: State) -> str { if s.trail.page(s.trail.active) is .Some(n) { n.id.clone() } else { "" } }
+/// Asks the rest of Glub for something. `heard` gets the answer.
+pub fn State.ask(mut s: State, move what: ask.Ask) { s.todo.push(.Ask(move what)) }
+pub fn State.order(mut s: State, page: str, move what: Order) { if page != "" { s.todo.push(.Page { page: page.clone(), what: move what }) } }
+/// After every change of `trail`. They are saved a moment after the last one.
+pub fn State.save(mut s: State) { if s.is_ready && !s.is_away() { s.save_at = .Some(s.now + 250) } }
+pub fn State.after(mut s: State, ms: i64, move msg: Msg) { s.later.push(Later { at: s.now + ms, msg: move msg }) }
+/// Gives the keyboard to the control with this name once it is drawn. "" is the first one of the panel.
+pub fn State.focus(mut s: State, name: str) {
+    s.wanted = .Some(name.clone())
+    s.wanted_until = s.now + 400
+    s.wants_all = false
+}
+/// The same for a text field, with all of its text selected.
+pub fn State.focus_all(mut s: State, name: str) {
+    s.wanted = .Some(name.clone())
+    s.wanted_until = s.now + 400
+    s.wants_all = true
+}
+/// A line that goes away by itself.
+pub fn State.say(mut s: State, text: str, ms: i64 = 9000) {
+    s.notice = text.clone()
+    s.notice_until = s.now + ms
+}
+/// What a key did, in the corner. The tour shows its own keys there.
+pub fn State.show_key(mut s: State, does: str, keys: str, ms: i64 = 1400) {
+    if s.tour.is_some() { return }
+    s.hud = .Some(commands.Hud { action: does.clone(), combo: keys.clone(), shown_for: ms })
+    s.hud_until = s.now + ms
+}
+/// The picture at this address, or none while it is not there yet. It is fetched after the first time it is wanted.
+pub fn State.picture(s: State, url: str) -> ui.ImageId {
+    if url == "" { return ui.ImageId.none() }
+    if s.pictures.get_cloned_str(url) is .Some(id) { return id }
+    if s.missing != 0 { std.hot.with_box_mut<std.Set<str>, ()>(s.missing) { mut all => let _ = all.insert(url.clone()) } }
+    ui.ImageId.none()
+}
+
+/// A field with one of a few choices. It works with the mouse and the keyboard, and only one list is open at a time.
+pub fn choice(mut v: ui.View<Msg>, s: State, id: str, name: str, names: [str], chosen: u64, pick: |u64| -> Msg,
+    enabled: bool = true, w: ui.Sizing = .Fill, small: bool = false) {
+    let is_open = s.list == name
+    v.stack(id, ui.Box { w, h: .Hug }) { mut v =>
+        kit.select(mut v, "field", name, if chosen < names.len() { names[chosen] } else { "" }, s.look,
+            Msg.List { name: name.clone(), at: chosen }, is_open, enabled, .Fill, small)
+        let none = ui.Mods {}
+        let last = if names.len() == 0 { 0 } else { names.len() - 1 }
+        if enabled && is_open {
+            v.on_key(.Up, none, .ListAt(if s.list_at == 0 { 0 } else { s.list_at - 1 }))
+            v.on_key(.Down, none, .ListAt(std.num.min(s.list_at + 1, last)))
+            v.on_key(.Enter, none, pick(s.list_at))
+        } else if enabled {
+            // Without opening the list, as every list on Windows does it.
+            if chosen > 0 { v.on_key(.Left, none, pick(chosen - 1)) }
+            if chosen < last { v.on_key(.Right, none, pick(chosen + 1)) }
+            v.on_key(.Home, none, pick(0))
+            v.on_key(.End, none, pick(last))
+            v.on_key(.Down, none, .List { name: name.clone(), at: chosen })
+        }
+    }
+    if is_open { kit.options(mut v, "list", names, s.list_at, chosen, s.look, pick, w) }
+}
+
+// ---------- changes ----------
+
+pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    // Any choice closes its list.
+    let list = s.list.clone()
+    act(mut s, move msg)
+    if s.list == list { s.list = "" }
+    move cmds
+}
+/// Does what a message says. `on` is this for one that comes from the picture.
+pub fn act(mut s: State, move msg: Msg) {
+    s.is_changed = true
+    match move msg {
+        .Nothing => {}
+        .List { name, at } => {
+            s.list = if s.list == name { "" } else { name }
+            s.list_at = at
+        }
+        .ListAt(at) => {
+            s.list_at = at
+        }
+        .Address(m) => start_panel.on(mut s, true, m)
+        .Bars(m) => bars_panel.on(mut s, m)
+        .Board(m) => board_panel.on(mut s, m)
+        .Control(m) => control_panel.on(mut s, m)
+        .Downloads(m) => downloads_panel.on(mut s, m)
+        .Finder(m) => finder_panel.on(mut s, m)
+        .Help(m) => help_panel.on(mut s, m)
+        .History(m) => history_panel.on(mut s, m)
+        .Import(m) => import_panel.on(mut s, m)
+        .Monitors(m) => monitors_panel.on(mut s, m)
+        .Settings(m) => settings_panel.on(mut s, m)
+        .Site(m) => site_panel.on(mut s, m)
+        .Start(m) => start_panel.on(mut s, false, m)
+        .Themes(m) => themes_panel.on(mut s, m)
+        .Tour(m) => tour_panel.on(mut s, m)
+        .Update(m) => update_panel.on(mut s, m)
+        .Windows(m) => windows_panel.on(mut s, m)
+        other => desk.on(mut s, move other)
+    }
+}
+
+// ---------- the picture ----------
+
+pub fn draw(s: State, mut v: ui.View<Msg>) {
+    if !s.is_ready { return }
+    v.stack("glub", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        tiles_view.draw(mut v, s)
+        if s.overview == .Workspaces { board_panel.draw(mut v, s) }
+        if s.overview == .Tiles { windows_panel.draw(mut v, s) }
+        tour_panel.draw_strip(mut v, s)
+        bars_panel.draw(mut v, s)
+        downloads_panel.draw_tray(mut v, s)
+        site_panel.draw_request(mut v, s)
+        draw_panel(mut v, s, s.panel)
+        if s.updated.is_some() { update_panel.draw(mut v, s) }
+        if s.stopping.is_some() { downloads_panel.draw_question(mut v, s) }
+        bars_panel.draw_corner(mut v, s)
+        for i in 0..s.letters.names.len() {
+            let at = s.letters_at[s.letters.on[i]]
+            v.row_ix(i, ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: at.x, top: at.y, right: 0.0, bottom: 0.0 } }) { mut v =>
+                kit.letters(mut v, "letters", s.letters.names[i], s.look, s.letters.is_faded(i))
+            }
+        }
+    }
+}
+fn draw_panel(mut v: ui.View<Msg>, s: State, p: Panel) {
+    match p {
+        .Address => start_panel.draw_address(mut v, s)
+        .Control => control_panel.draw(mut v, s)
+        .Downloads => downloads_panel.draw(mut v, s)
+        .Finder => finder_panel.draw(mut v, s)
+        .Help => help_panel.draw(mut v, s)
+        .History => history_panel.draw(mut v, s)
+        .Import => import_panel.draw(mut v, s)
+        .Monitors | .Placing => monitors_panel.draw(mut v, s)
+        .Name | .Question => board_panel.draw_dialog(mut v, s)
+        .Settings => settings_panel.draw(mut v, s)
+        .Site => site_panel.draw(mut v, s)
+        .Themes => themes_panel.draw(mut v, s)
+        .Welcome | .TourEnd => tour_panel.draw_card(mut v, s)
+        _ => {}
+    }
+}

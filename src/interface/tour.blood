@@ -1,0 +1,367 @@
+/// The welcome tour. It watches what the browser did, never which keys were pressed. A task therefore counts however it was
+/// done, in any order, and the tour can be removed without changing a command.
+namespace tour
+
+pub const PRACTICE: str = "https://practice.glub.invalid/"
+
+@derive(Copy, Eq)
+pub enum Step { Open, Move, Type, Overview }
+/// In the order they are asked for.
+pub const STEPS: [Step; 4] = [.Open, .Move, .Type, .Overview]
+@derive(Copy, Eq)
+pub enum Done { Todo, Done, Skipped }
+/// The likely slips on the first task.
+@derive(Copy, Eq)
+pub enum Tip { None, OpenedHere, WrongLabels }
+
+pub fn Step.name(s: Step) -> str {
+    match s {
+        .Open => "Open beside"
+        .Move => "Move"
+        .Type => "Type and dive"
+        .Overview => "Zoom out"
+    }
+}
+fn Step.praise(s: Step) -> str {
+    match s {
+        .Open => "It opened beside the page you came from."
+        .Move => "That is how you get around."
+        .Type => "Letters are commands again."
+        .Overview => "And back in again."
+    }
+}
+fn Step.index(s: Step) -> u64 {
+    match s {
+        .Open => 0
+        .Move => 1
+        .Type => 2
+        .Overview => 3
+    }
+}
+
+/// What the browser shows at one moment.
+@derive(Eq)
+pub struct Snapshot {
+    active_page: str = ""
+    active_pane: str = ""
+    context: commands.Context
+    target: commands.Target
+    is_typing: bool = false
+    is_overview: bool = false
+    /// Tiles that show a page, not an empty search tile.
+    panes: Vec<str> = []
+    /// Changes when the practice pages are laid out again. Nothing is compared across that.
+    scene: u64
+    /// How often the page was scrolled by key.
+    scrolls: u64
+}
+pub fn snapshot(
+    s: trail.State
+    context: commands.Context
+    target: commands.Target
+    is_overview: bool
+    scene: u64
+    scrolls: u64
+) -> Snapshot {
+    let is_page = if s.page(s.active) is .Some(p) { !p.is_start } else { false }
+    let is_typing = context == .Insert && is_page
+    let panes = page_panes(s)
+    Snapshot { active_page: s.active.clone(), active_pane: s.tiles.active.clone(), context, target, is_typing, is_overview, panes, scene, scrolls }
+}
+/// The tiles that show a page, column by column.
+pub fn page_panes(s: trail.State) -> Vec<str> { [id.clone() for id in panes_of(s.tiles) if shown(s, id) is .Some(_)] }
+
+fn panes_of(l: trail.Layout) -> Vec<str> {
+    let out: Vec<str> = []
+    for id in l.order { if l.columns.get_view_str(id) is .Some(c) { for pane in c.panes { out.push(pane.clone()) } } }
+    out
+}
+fn shown(s: trail.State, pane: str) -> Option<view trail.Node> {
+    let .Some(p) = s.tiles.panes.get_view_str(pane) else { return .None }
+    let .Some(page) = s.page(p.page) else { return .None }
+    if page.is_start { .None } else { .Some(page) }
+}
+
+@derive(Eq)
+pub struct Progress {
+    has_typed: bool = false
+    last: Option<Snapshot> = .None
+    /// By the order of `STEPS`.
+    steps: [Done; 4] = [.Todo, .Todo, .Todo, .Todo]
+    tip: Tip = .None
+}
+
+/// None when the tour is finished.
+pub fn Progress.current(p: Progress) -> Option<Step> {
+    for s in STEPS { if p.steps[s.index()] == .Todo { return .Some(s) } }
+    .None
+}
+/// The number of tasks that were done and not skipped.
+pub fn Progress.learned(p: Progress) -> u64 {
+    let n: u64 = 0
+    for d in p.steps { if d == .Done { n += 1 } }
+    n
+}
+pub fn Progress.skip(mut p: Progress) {
+    let .Some(s) = p.current() else { return }
+    p.steps[s.index()] = .Skipped
+    p.tip = .None
+}
+/// To be called after everything that may have changed the snapshot. Calling it when nothing did is fine.
+pub fn Progress.observe(mut p: Progress, move now: Snapshot) {
+    let was = std.mem.take(mut p.last)
+    let .Some(last) = was else {
+        p.start(now)
+        return
+    }
+    if last.scene != now.scene {
+        p.start(now)
+        return
+    }
+    let same_panes = last.panes == now.panes
+    if last.is_typing && !now.is_typing { p.has_typed = true }
+    if now.panes.len() > last.panes.len() { p.finish(.Open) }
+    if same_panes && now.panes.len() > 1 && last.active_pane != now.active_pane { p.finish(.Move) }
+    if p.has_typed && now.scrolls > last.scrolls { p.finish(.Type) }
+    if last.is_overview && !now.is_overview { p.finish(.Overview) }
+
+    if p.current() != .Some(.Open) { p.tip = .None }
+    else if now.context == .Hints { p.tip = if now.target == .Action { .WrongLabels } else { .None } }
+    else if same_panes && last.active_pane == now.active_pane && last.active_page != now.active_page { p.tip = .OpenedHere }
+    p.last = .Some(now)
+}
+fn Progress.start(mut p: Progress, move now: Snapshot) {
+    p.last = .Some(now)
+    p.tip = .None
+}
+/// A task that was skipped still counts when it is done later.
+fn Progress.finish(mut p: Progress, s: Step) { p.steps[s.index()] = .Done }
+
+/// How many practice pages a task needs. Moving between pages, and zooming out to choose one, need two.
+pub fn pages_for(s: Step) -> u64 { if s is .Move | .Overview { 2 } else { 1 } }
+
+/// A separate Workspace for the tour, with one page or two beside each other. The real one is put away and comes back
+/// untouched.
+pub fn practice(pages: u64) -> trail.State {
+    let s = trail.new_state()
+    let names: [str; 2] = ["", "heron.html"]
+    for i in 0..std.num.min(pages, 2) {
+        let n = i.to_i64() + 1
+        let id = "trail-$n"
+        let pane = "tile-pane-$n"
+        let column = "tile-column-$n"
+        let url = "$PRACTICE${names[i]}"
+        if s.nodes.get_cloned_str(s.active) is .Some(before) { s.nodes.insert(before.id.clone(), trail.Node { is_active: false, ..before }) }
+        s.nodes.insert(id.clone(), trail.Node { id: id.clone(), title: address.title(url), url, is_active: true, created_at: n })
+        s.roots.insert(0, id.clone()) ?? ()
+        s.tiles.order.push(column.clone())
+        s.tiles.columns.insert(column.clone(), trail.Column { id: column, panes: [pane.clone()], active: pane.clone() })
+        s.tiles.panes.insert(pane.clone(), trail.Pane { id: pane.clone(), page: id.clone(), created_at: n })
+        s.tiles.active = pane
+        s.active = id
+        s.next_node = n + 1
+        s.tiles.next = n + 1
+    }
+    s
+}
+
+/// The addresses that go home with somebody who leaves the tour. They may have opened a real site during it, which belongs
+/// to them. Each is to be opened beside the page in use there, in this order.
+pub fn pages_to_keep(tour: trail.State) -> Vec<str> {
+    let out: Vec<str> = []
+    for id in panes_of(tour.tiles) { if shown(tour, id) is .Some(page) { if !page.url.starts_with(PRACTICE) { out.push(page.url.clone()) } } }
+    out
+}
+
+/// Where the other page is, seen from the active one.
+pub fn neighbor(l: trail.Layout) -> Option<trail.Way> {
+    for i in 0..l.order.len() {
+        let .Some(c) = l.columns.get_view_str(l.order[i]) else { continue }
+        for row in 0..c.panes.len() {
+            if c.panes[row] != l.active { continue }
+            if i > 0 { return .Some(.Left) }
+            if i + 1 < l.order.len() { return .Some(.Right) }
+            if row > 0 { return .Some(.Up) }
+            return if row + 1 < c.panes.len() { .Some(.Down) } else { .None }
+        }
+    }
+    .None
+}
+
+// ---------- the strip below the pages ----------
+
+/// Keys to press at the same time, and what they do.
+@derive(Eq)
+pub struct Caps { keys: Vec<str>, does: str }
+fn caps(keys: [str], does: str) -> Caps { Caps { keys: keys.to_vec(), does: does.clone() } }
+
+/// What to do now. The strip lies below the pages and takes its own space, so it never covers what the task is about.
+@derive(Eq)
+pub struct Task {
+    step: Step
+    /// For the task before, or "".
+    praise: str
+    title: str
+    text: str
+    /// `text` is about a slip, and stands out.
+    is_tip: bool
+    /// The practice pages are closed. A button brings them back, in place of the keys.
+    is_stranded: bool
+    keys: Vec<Caps>
+    /// How far along `keys` the user is. All before it are done.
+    at: u64
+}
+pub const TASK_LABEL: str = "Welcome tour"
+pub const BRING_BACK: str = "Bring the pages back"
+pub const SKIP_STEP: str = "Skip this"
+pub const END_TOUR: str = "End tour"
+/// After the two buttons, the key and the words behind it.
+pub const REACH: [str; 2] = ["Tab", "to reach these"]
+/// Said for `END_TIME` milliseconds to somebody who left early.
+pub const END_NOTICE: str = "Tour ended. To take it again, press Ctrl+/ and then T."
+pub const END_TIME: i64 = 9000
+
+/// None when the tour is finished. `panes` is how many tiles show a page.
+pub fn Progress.task(p: Progress, to: Option<trail.Way>, panes: u64) -> Option<Task> {
+    let .Some(step) = p.current() else { return .None }
+    let t = guide(step, p, to)
+    t.is_stranded = panes < pages_for(step)
+    if t.is_stranded { t.text = "This task needs the practice pages, and they are closed." }
+    t.is_tip = p.tip != .None
+    match p.tip {
+        .OpenedHere => t.text = "That one opened in place of the pond. Try again and finish with a direction."
+        .WrongLabels => t.text = "Those are the buttons and text boxes. Press Tab for the links."
+        .None => for i in 0..step.index() { if p.steps[i] == .Done { t.praise = STEPS[i].praise() } }
+    }
+    .Some(t)
+}
+
+fn guide(step: Step, p: Progress, to: Option<trail.Way>) -> Task {
+    let other = key_of(to ?? .Left)
+    let context: commands.Context = if p.last is .Some(now) { now.context } else { .Normal }
+    let is_typing = if p.last is .Some(now) { now.is_typing } else { false }
+    let is_overview = if p.last is .Some(now) { now.is_overview } else { false }
+    let t = Task { step, praise: "", title: "", text: "", is_tip: false, is_stranded: false, keys: [], at: 0 }
+    match step {
+        .Open => {
+            t.title = "Open a page beside the pond"
+            t.text = "Label the links, type a label, then pick the side where the page should land."
+            t.keys = [caps(["F"], "label the links"), caps(["A"], "the letter on a link"), caps(["L"], "put it on the right")]
+            t.at = if context == .TileDirection { 2 } else if context == .Hints { 1 } else { 0 }
+        }
+        .Move => {
+            let place = match to ?? .Left {
+                .Up => "above"
+                .Down => "below"
+                .Left => "to the left"
+                .Right => "to the right"
+            }
+            t.title = "Move back to the other page"
+            t.text = "Alt with a direction moves between pages. The other one is $place."
+            t.keys = [caps(["Alt", other], "go to the other page")]
+        }
+        .Type => {
+            t.title = "Write a note, then dive"
+            t.text = "In a text box, letters are letters. Press Esc and they are commands again. No mouse? I labels the box."
+            t.keys = [caps(["click"], "the notebook, and write something"), caps(["Esc"], "stop typing"), caps(["J"], "dive down the page")]
+            t.at = if is_typing { 1 } else if p.has_typed { 2 } else { 0 }
+        }
+        .Overview => {
+            t.title = "See everything at once"
+            t.text = "Zoom out to see every page you have open, then pick one to go back in."
+            t.keys = [caps(["Shift", "W"], "zoom out"), caps([other], "choose a page"), caps(["Enter"], "go in")]
+            t.at = if is_overview { 1 } else { 0 }
+        }
+    }
+    t
+}
+
+// ---------- the cards before and after ----------
+
+/// The four sides of the page in the middle of a card.
+pub const SIDES: [trail.Way; 4] = [.Down, .Left, .Right, .Up]
+pub fn key_of(w: trail.Way) -> str {
+    match w {
+        .Down => "J"
+        .Left => "H"
+        .Right => "L"
+        .Up => "K"
+    }
+}
+pub fn side_name(w: trail.Way) -> str {
+    match w {
+        .Down => "below"
+        .Left => "on the left"
+        .Right => "on the right"
+        .Up => "above"
+    }
+}
+
+/// Pressing a direction key puts a tile on that side.
+@derive(Eq)
+pub struct Toy { filled: Vec<trail.Way> = [], latest: Option<trail.Way> = .None }
+pub fn Toy.pick(mut t: Toy, side: trail.Way) {
+    t.latest = .Some(side)
+    if !t.filled.contains(side) { t.filled.push(side) }
+}
+pub fn Toy.is_full(t: Toy) -> bool { t.filled.len() == 4 }
+pub fn Toy.says(t: Toy) -> str {
+    if t.is_full() { return "All four. These keys mean the same thing everywhere in Glub." }
+    let .Some(side) = t.latest else { return "Try it: press H, J, K or L." }
+    "${key_of(side)} puts a page ${side_name(side)}. Try the others."
+}
+
+@derive(Eq)
+pub struct Card {
+    label: str
+    title: str
+    text: str
+    /// Each with its key. The first is the one that stands out, and has the keyboard when the card opens.
+    buttons: Vec<[str; 2]>
+    small: str
+}
+/// Its buttons start the tour, leave it out, and show the list of keys.
+pub fn welcome() -> Card {
+    Card {
+        label: "Welcome to Glub"
+        title: "Pages sit side by side here"
+        text: "Glub has no tab strip. When you open a link, you choose where it lands, so the page you came from stays in view."
+        buttons: [["Show me around", "Enter"], ["Skip", "Esc"], ["Just the key list", "?"]]
+        small: "Four small tasks, about two minutes. You can leave at any point."
+    }
+}
+/// `learned` is how many tasks were done. The four sides beside its text are all filled.
+pub fn finish(learned: u64) -> Card {
+    Card {
+        label: "Tour finished"
+        title: if learned > 0 { "That is the whole idea" } else { "Keys worth knowing" }
+        text: "Five more keys cover most days. You do not need to remember them now."
+        buttons: [["Start browsing", "Enter"]]
+        small: "To take the tour again, press Ctrl+/ and then T."
+    }
+}
+
+/// Keys pressed one after the other, with "then" between them.
+@derive(Eq)
+pub struct NextKey { keys: Vec<Vec<str>>, does: str }
+/// The list on the last card.
+pub fn next_keys() -> Vec<NextKey> {
+    [
+        NextKey { keys: [["Ctrl", "L"]], does: "Go to a site or search" }
+        NextKey { keys: [["T"], ["H J K L"]], does: "Start a new page on that side" }
+        NextKey { keys: [["Shift", "T"]], does: "Find any page you have open" }
+        NextKey { keys: [["Shift", "H"]], does: "See where you have been" }
+        NextKey { keys: [["Ctrl", "/"]], does: "Every key for where you are" }
+    ]
+}
+
+@derive(Copy, Eq)
+pub enum CardAct { Pass, Leave, ShowKeys, Pick(trail.Way) }
+/// After Tab, which `labels.tab` answers. Enter is for the button with the keyboard.
+pub fn card_act(k: commands.Key, is_welcome: bool) -> CardAct {
+    if k.ctrl || k.alt || k.meta { return .Pass }
+    if k.name == "Escape" { return .Leave }
+    if !is_welcome { return .Pass }
+    if commands.way_of(k.name) is .Some(side) { return .Pick(side) }
+    if k.name == "?" { .ShowKeys } else { .Pass }
+}

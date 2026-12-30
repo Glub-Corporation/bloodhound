@@ -1,0 +1,335 @@
+/// Bringing bookmarks over: reading what another browser has, choosing folders, and what the choice would bring in.
+namespace import_model
+
+/// All of a Workspace's pages load when it is opened, and four fit on the screen.
+const MAX_AREA_PAGES: u64 = 4
+/// Everything is saved after each change, so there has to be an end to it.
+const MAX_BOOKMARKS: u64 = 10000
+/// The host refuses to save more than 10 MB. Pages opened later need room too.
+const MAX_BYTES: u64 = 9000000
+/// Deeper folders come out in the last one. No person makes these, and each level takes room while they are gone through.
+const MAX_DEPTH: u64 = 200
+
+/// A folder as another browser has it. Everything in here is untrusted.
+@derive(Eq)
+pub struct Raw {
+    title: str
+    /// The bookmarks bar and its like: its folders count as folders of their own.
+    is_container: bool = false
+    links: Vec<trail.PlannedPage> = []
+    folders: Vec<Raw> = []
+}
+/// What `bookmarks.read` found in the files of one browser.
+pub struct Found {
+    folders: Vec<Raw> = []
+    /// Why there is nothing, in words for people.
+    problem: str = ""
+    /// The newest file is damaged, and these are from the browser's own older copy.
+    is_backup: bool = false
+    /// Another file of the same browser could not be read.
+    is_partial: bool = false
+}
+/// A file with bookmarks that somebody picked.
+pub struct File { name: str, text: str = "", problem: str = "" }
+
+/// A folder to choose. `key` is its number in the tree.
+@derive(Eq)
+pub struct Folder {
+    key: u64
+    title: str
+    links: Vec<trail.PlannedPage>
+    folders: Vec<Folder>
+    /// With everything in the folders inside it.
+    count: u64
+}
+/// `skipped` are bookmarks that are not web pages.
+@derive(Eq)
+pub struct Tree { folders: Vec<Folder> = [], count: u64 = 0, skipped: u64 = 0 }
+@derive(Copy)
+struct Counter { key: u64 = 1, skipped: u64 = 0 }
+
+pub fn build(raw: Vec<Raw>) -> Tree {
+    let n = Counter {}
+    let t = Tree {}
+    for r in raw {
+        let f = convert(r, mut n)
+        let inside: Vec<Folder> = []
+        if r.is_container {
+            inside = std.mem.replace(mut f.folders, [])
+            f.count = f.links.len()
+        }
+        if f.count > 0 { t.count += f.count; t.folders.push(f) }
+        for x in move inside { t.count += x.count; t.folders.push(x) }
+    }
+    t.skipped = n.skipped
+    t
+}
+fn convert(r: Raw, mut n: Counter) -> Folder {
+    let f = Folder { key: n.key, title: trail.clean_title(r.title, "Untitled folder"), links: [], folders: [], count: 0 }
+    n.key += 1
+    for l in r.links {
+        let url = trail.web_address(l.url)
+        if url == "" { n.skipped += 1; continue }
+        let host = if (try std.url.parse(url)) is .Ok(u) { u.host.clone() } else { url.clone() }
+        f.links.push(trail.PlannedPage { title: trail.clean_title(l.title, host), url })
+    }
+    f.count = f.links.len()
+    for x in r.folders {
+        let inside = convert(x, mut n)
+        f.count += inside.count
+        if inside.count > 0 { f.folders.push(inside) }
+    }
+    f
+}
+
+// Choosing.
+
+@derive(Eq)
+pub struct Row { depth: u64, is_open: bool, folder: Folder }
+/// The folders on screen: the ones inside another only while it is open.
+pub fn rows(folders: Vec<Folder>, open: std.Set<u64>) -> Vec<Row> {
+    let out: Vec<Row> = []
+    add_rows(mut out, folders, open, 0)
+    out
+}
+fn add_rows(mut out: Vec<Row>, folders: Vec<Folder>, open: std.Set<u64>, depth: u64) {
+    for f in folders {
+        let is_open = open.contains(f.key) && !f.folders.is_empty()
+        out.push(Row { depth, is_open, folder: f.clone() })
+        if is_open { add_rows(mut out, f.folders, open, depth + 1) }
+    }
+}
+/// This folder and every folder inside it.
+pub fn keys_of(f: Folder) -> Vec<u64> {
+    let out = [f.key]
+    for x in f.folders { for k in keys_of(x) { out.push(k) } }
+    out
+}
+@derive(Copy, Eq)
+pub enum Choice { All, None, Some }
+pub fn choice(f: Folder, chosen: std.Set<u64>) -> Choice {
+    let has_all = true
+    let has_none = true
+    for x in f.folders {
+        let c = choice(x, chosen)
+        if c != .All { has_all = false }
+        if c != .None { has_none = false }
+    }
+    if !f.links.is_empty() { if chosen.contains(f.key) { has_none = false } else { has_all = false } }
+    if has_all { .All } else if has_none { .None } else { .Some }
+}
+pub fn can_be_area(f: Folder) -> bool { f.count <= MAX_AREA_PAGES }
+
+/// `count` are the new ones. `repeated` were chosen, but imported before or listed twice.
+@derive(Eq)
+pub struct Prepared { plan: trail.Plan, count: u64 = 0, repeated: u64 = 0 }
+/// Works out what the choice would bring in. Changes nothing. Folders in `as_areas` become Workspaces.
+pub fn prepare(s: trail.State, t: Tree, chosen: std.Set<u64>, as_areas: std.Set<u64>, source: str, now: i64) -> Prepared {
+    let out = Prepared { plan: trail.Plan { source: source.clone(), at: now, groups: [], areas: [] } }
+    let seen = s.imported_addresses()
+    for f in t.folders {
+        let links = collect(mut out, mut seen, f, "", chosen, as_areas)
+        if !links.is_empty() { out.plan.groups.push(trail.Group { id: "", title: f.title.clone(), links }) }
+    }
+    out
+}
+fn collect(
+    mut out: Prepared, mut seen: std.Set<str>, f: Folder, path: str, chosen: std.Set<u64>, as_areas: std.Set<u64>
+) -> Vec<trail.Bookmark> {
+    let links: Vec<trail.Bookmark> = []
+    if chosen.contains(f.key) {
+        for l in f.links {
+            if !seen.insert(l.url.clone()) { out.repeated += 1; continue }
+            out.count += 1
+            links.push(trail.Bookmark { id: "", title: l.title.clone(), url: l.url.clone(), folder: path.clone() })
+        }
+    }
+    for x in f.folders {
+        let inside = if path == "" { x.title.clone() } else { "$path / ${x.title}" }
+        links.append_move(collect(mut out, mut seen, x, inside, chosen, as_areas))
+    }
+    if !as_areas.contains(f.key) || !can_be_area(f) { return links }
+    if !links.is_empty() {
+        let pages = [trail.PlannedPage { title: l.title.clone(), url: l.url.clone() } for l in links]
+        out.plan.areas.push(trail.PlannedArea { title: f.title.clone(), pages })
+    }
+    []
+}
+/// Why this cannot be brought in, or "": a refused save would lose it later. `next` is what everything would be with it,
+/// and `bytes` how long that is when it is saved.
+pub fn problem(next: trail.State, bytes: u64) -> str {
+    if next.count_bookmarks() > MAX_BOOKMARKS { return "Glub keeps up to 10,000 bookmarks. Choose fewer folders." }
+    if bytes > MAX_BYTES { "That is more than Glub can save. Choose fewer folders." } else { "" }
+}
+
+// The bookmarks file any browser can export: HTML from the nineties, with most of its tags never closed.
+
+/// `parts` are the folders found so far, each with the numbers of the ones inside it. The first one holds the rest.
+struct Reader {
+    parts: Vec<Part>
+    /// The lists that are open, each with its folder.
+    lists: Vec<u64> = []
+    /// A heading names the next list, whatever comes between them.
+    has_heading: bool = false
+    in_heading: bool = false
+    heading: str = ""
+    is_container: bool = false
+    /// The link that is open, and the folder it is in.
+    link: trail.PlannedPage = trail.PlannedPage { title: "", url: "" }
+    link_in: Option<u64> = .None
+}
+struct Part { raw: Raw, inside: Vec<u64> = [] }
+
+/// Nothing in the file runs or loads: only lists, headings and links are looked at, and the rest is text.
+pub fn read_html(text: str) -> Vec<Raw> {
+    let r = Reader { parts: [Part { raw: Raw { title: "Other bookmarks", is_container: true } }] }
+    let at: u64 = 0
+    while at < text.len() {
+        let open = find_from(text, "<", at)
+        if open > at { r.say(text[at..open]) }
+        if open == text.len() { break }
+        let next: u8 = if open + 1 < text.len() { text.byte(open + 1) } else { 0 }
+        let is_end = next == '/'
+        let name_at = if is_end { open + 2 } else { open + 1 }
+        if name_at < text.len() && std.text.is_ascii_alpha(text.byte(name_at)) {
+            let .Some(tag) = read_tag(text, name_at) else { break }
+            at = tag.end
+            if is_end { r.close(tag.name); continue }
+            r.open(tag)
+            if has_no_tags(tag.name) { at = skip_to_end(text, at, tag.name) }
+        } else if text[open..].starts_with("<!--") {
+            let from = open + 4
+            at = find_from(text, "-->", from) + 3
+            for end in [">", "->"] { if text[from..].starts_with(end) { at = from + end.len() } }
+        } else if next == '!' || next == '?' || is_end {
+            at = find_from(text, ">", open + 1) + 1
+        } else {
+            r.say("<")
+            at = open + 1
+        }
+    }
+    r.end_link()
+    r.folders()
+}
+fn Reader.say(mut r: Reader, text: str) {
+    if !r.in_heading && r.link_in == .None { return }
+    let plain = html.decode_entities_in(text, .Data)
+    if r.in_heading { r.heading.push(plain) }
+    if r.link_in != .None { r.link.title.push(plain) }
+}
+fn Reader.open(mut r: Reader, t: Tag) {
+    let folder: u64 = if r.lists.is_empty() { 0 } else { r.lists[r.lists.len() - 1] }
+    match t.name {
+        "h2" | "h3" | "h4" => {
+            r.has_heading = true
+            r.in_heading = true
+            r.heading = ""
+            r.is_container = t.names.contains("personal_toolbar_folder") || t.names.contains("unfiled_bookmarks_folder")
+        }
+        "a" => {
+            r.end_link()
+            // A link outside every list is not a bookmark, so another kind of page comes out empty.
+            if r.lists.is_empty() { return }
+            r.link = trail.PlannedPage { title: "", url: t.value("href") }
+            r.link_in = .Some(folder)
+        }
+        "dl" => {
+            r.end_link()
+            if r.has_heading && r.lists.len() < MAX_DEPTH {
+                r.parts.push(Part { raw: Raw { title: r.heading.clone(), is_container: r.is_container } })
+                r.parts[folder].inside.push(r.parts.len() - 1)
+                folder = r.parts.len() - 1
+            }
+            r.has_heading = false
+            r.in_heading = false
+            r.lists.push(folder)
+        }
+        _ => {}
+    }
+}
+fn Reader.close(mut r: Reader, name: str) {
+    match name {
+        "a" => r.end_link()
+        "dl" => { r.end_link(); if !r.lists.is_empty() { r.lists.truncate(r.lists.len() - 1) } }
+        "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => { r.in_heading = false }
+        _ => {}
+    }
+}
+fn Reader.end_link(mut r: Reader) {
+    let .Some(i) = r.link_in else { return }
+    r.parts[i].raw.links.push(r.link.clone())
+    r.link_in = .None
+}
+/// The bookmarks bar and its like first, and the links outside every folder last.
+fn Reader.folders(r: Reader) -> Vec<Raw> {
+    let out: Vec<Raw> = []
+    for want in [true, false] {
+        for i in r.parts[0].inside { if r.parts[i].raw.is_container == want { out.push(r.folder(i)) } }
+    }
+    out.push(r.parts[0].raw.clone())
+    out
+}
+fn Reader.folder(r: Reader, i: u64) -> Raw {
+    let out = r.parts[i].raw.clone()
+    for x in r.parts[i].inside { out.folders.push(r.folder(x)) }
+    out
+}
+
+struct Tag { name: str, names: Vec<str> = [], values: Vec<str> = [], end: u64 = 0 }
+/// The first one counts when it is there twice.
+fn Tag.value(t: Tag, name: str) -> str {
+    for i in 0..t.names.len() { if t.names[i] == name { return html.decode_entities_in(t.values[i], .Attribute) } }
+    ""
+}
+/// None when the file ends in the middle of it.
+fn read_tag(text: str, from: u64) -> Option<Tag> {
+    let at = from
+    while at < text.len() && !ends_name(text.byte(at)) { at += 1 }
+    let t = Tag { name: text[from..at].lower() }
+    while at < text.len() {
+        let b = text.byte(at)
+        if b == '>' { t.end = at + 1; return .Some(t) }
+        if is_blank(b) || b == '/' { at += 1; continue }
+        let start = at
+        // A sign at the beginning belongs to the name.
+        at += 1
+        while at < text.len() && !ends_name(text.byte(at)) && text.byte(at) != '=' { at += 1 }
+        t.names.push(text[start..at].lower())
+        while at < text.len() && is_blank(text.byte(at)) { at += 1 }
+        if at >= text.len() || text.byte(at) != '=' { t.values.push(""); continue }
+        at += 1
+        while at < text.len() && is_blank(text.byte(at)) { at += 1 }
+        if at >= text.len() { break }
+        let quote = text.byte(at)
+        let is_quoted = quote == 34 || quote == 39
+        if is_quoted { at += 1 }
+        let value = at
+        while at < text.len() {
+            let b = text.byte(at)
+            let is_past = if is_quoted { b == quote } else { is_blank(b) || b == '>' }
+            if is_past { break }
+            at += 1
+        }
+        t.values.push(text[value..at].clone())
+        if is_quoted { at += 1 }
+    }
+    .None
+}
+/// What is in these is not HTML.
+fn has_no_tags(name: str) -> bool {
+    match name { "script" | "style" | "textarea" | "title" | "xmp" | "iframe" | "noembed" | "noframes" => true, _ => false }
+}
+fn skip_to_end(text: str, from: u64, name: str) -> u64 {
+    let at = find_from(text, "</", from)
+    while at < text.len() {
+        let end = at + 2 + name.len()
+        if end <= text.len() && text.is_char_boundary(end) && text[at + 2..end].lower() == name { return at }
+        at = find_from(text, "</", at + 2)
+    }
+    text.len()
+}
+fn find_from(text: str, what: str, from: u64) -> u64 {
+    if from >= text.len() { text.len() } else { std.text.find_from(text, what, from) ?? text.len() }
+}
+fn ends_name(b: u8) -> bool { is_blank(b) || b == '/' || b == '>' }
+fn is_blank(b: u8) -> bool { b == 32 || (b >= 9 && b <= 13 && b != 11) }

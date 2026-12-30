@@ -1,0 +1,427 @@
+/// What Glub asks of Windows itself. Handles and COM objects are plain numbers here.
+namespace win
+
+@repr(C)
+@derive(Copy, Eq)
+pub struct Rect { left: i32, top: i32, right: i32, bottom: i32 }
+pub const EMPTY: Rect = Rect { left: 0, top: 0, right: 0, bottom: 0 }
+@repr(C)
+@derive(Copy, Eq)
+pub struct Point { x: i32, y: i32 }
+@repr(C)
+@derive(Copy)
+pub struct Margins { left: i32, right: i32, top: i32, bottom: i32 }
+@repr(C)
+@derive(Copy)
+pub struct Msg { hwnd: u64, message: u32, w: u64, l: u64, time: u32, x: i32, y: i32, private_: u32 }
+@repr(C)
+@derive(Copy)
+pub struct Class { style: u32, proc: u64, class_extra: i32, window_extra: i32, instance: u64, icon: u64, cursor: u64, background: u64, menu: u64, name: u64 }
+@repr(C)
+@derive(Copy)
+pub struct Placement { length: u32, flags: u32, show: u32, min: Point, max: Point, normal: Rect }
+@repr(C)
+@derive(Copy)
+pub struct RectF { left: f32, top: f32, right: f32, bottom: f32 }
+@repr(C)
+@derive(Copy)
+pub struct Matrix { a: f32, b: f32, c: f32, d: f32, x: f32, y: f32 }
+
+@repr(C)
+@derive(Copy)
+pub struct Startup { size: u32, reserved: u64, desktop: u64, title: u64, x: u32, y: u32, w: u32, h: u32, columns: u32, rows: u32, fill: u32, flags: u32, show: u16, reserved2: u16, reserved3: u64, input: u64, output: u64, errors: u64 }
+pub const STARTUP: Startup = Startup { size: 104, reserved: 0, desktop: 0, title: 0, x: 0, y: 0, w: 0, h: 0, columns: 0, rows: 0, fill: 0, flags: 0, show: 0, reserved2: 0, reserved3: 0, input: 0, output: 0, errors: 0 }
+/// Where the words an input method is composing are shown.
+@repr(C)
+@derive(Copy)
+pub struct Composing { style: u32, at: Point, area: Rect }
+/// Where the list of words of an input method goes.
+@repr(C)
+@derive(Copy)
+pub struct Candidates { index: u32, style: u32, at: Point, keep_free: Rect }
+@repr(C)
+@derive(Copy)
+pub struct Process { process: u64, thread: u64, process_id: u32, thread_id: u32 }
+@repr(C)
+@derive(Copy)
+pub struct Track { size: u32, flags: u32, hwnd: u64, hover: u32 }
+
+pub extern service Win {
+    // memory
+    fn alloc(size: u64) -> u64 = "CoTaskMemAlloc"
+    fn free(p: u64) = "CoTaskMemFree"
+
+    // the program
+    fn module(name: u64) -> u64 = "GetModuleHandleW"
+    fn now() -> u64 = "GetTickCount64"
+    fn file_time(mut t: u64) = "GetSystemTimeAsFileTime"
+    fn local_time(mut t: u64, mut local: u64) -> i32 = "FileTimeToLocalFileTime"
+    fn last_error() -> u32 = "GetLastError"
+    fn sleep(ms: u32) = "Sleep"
+    fn exit(code: u32) = "ExitProcess"
+    fn given() -> u64 = "GetCommandLineW"
+    fn split_given(line: u64, mut n: i32) -> u64 = "CommandLineToArgvW"
+    fn local_free(p: u64) -> u64 = "LocalFree"
+    fn message_of(how: u32, from: u64, code: u32, language: u32, @ptr mut to: [u16], n: u32, args: u64) -> u32 = "FormatMessageW"
+    fn variable(@ptr name: [u16], @ptr mut to: [u16], n: u32) -> u32 = "GetEnvironmentVariableW"
+    fn process_id() -> u32 = "GetCurrentProcessId"
+    fn std_handle(n: i32) -> u64 = "GetStdHandle"
+    fn module_path(module: u64, @ptr mut to: [u16], n: u32) -> u32 = "GetModuleFileNameW"
+    fn create_process(app: u64, @ptr mut command: [u16], process: u64, thread: u64, inherit: i32, flags: u32, env: u64, dir: u64, s: Startup, mut p: Process) -> i32 = "CreateProcessW"
+    fn create_mutex(security: u64, own: i32, @ptr name: [u16]) -> u64 = "CreateMutexW"
+    fn release_mutex(mutex: u64) -> i32 = "ReleaseMutex"
+    fn wait(h: u64, ms: u32) -> u32 = "WaitForSingleObject"
+    fn create_thread(security: u64, stack: u64, move start: std.ffi.CFn<fn(u64) -> u32>, with: u64, flags: u32, id: u64) -> u64 = "CreateThread"
+    fn find_resource(module: u64, name: u64, kind: u64) -> u64 = "FindResourceW"
+    fn load_resource(module: u64, resource: u64) -> u64 = "LoadResource"
+    fn lock_resource(loaded: u64) -> u64 = "LockResource"
+    fn resource_size(module: u64, resource: u64) -> u32 = "SizeofResource"
+
+    // the window
+    fn dpi_awareness(context: i64) -> i32 = "SetProcessDpiAwarenessContext"
+    fn register_class(c: Class) -> u16 = "RegisterClassW"
+    fn create_window(ex: u32, @ptr class: [u16], @ptr title: [u16], style: u32, x: i32, y: i32, w: i32, h: i32, parent: u64, menu: u64, instance: u64, param: u64) -> u64 = "CreateWindowExW"
+    fn destroy_window(hwnd: u64) -> i32 = "DestroyWindow"
+    fn default_proc(hwnd: u64, message: u32, w: u64, l: u64) -> i64 = "DefWindowProcW"
+    fn show_window(hwnd: u64, how: i32) -> i32 = "ShowWindow"
+    fn set_window_pos(hwnd: u64, after: u64, x: i32, y: i32, w: i32, h: i32, flags: u32) -> i32 = "SetWindowPos"
+    fn get_placement(hwnd: u64, mut p: Placement) -> i32 = "GetWindowPlacement"
+    fn set_placement(hwnd: u64, p: Placement) -> i32 = "SetWindowPlacement"
+    fn window_rect(hwnd: u64, mut r: Rect) -> i32 = "GetWindowRect"
+    fn client_rect(hwnd: u64, mut r: Rect) -> i32 = "GetClientRect"
+    fn to_client(hwnd: u64, mut p: Point) -> i32 = "ScreenToClient"
+    fn to_screen(hwnd: u64, mut p: Point) -> i32 = "ClientToScreen"
+    fn is_zoomed(hwnd: u64) -> i32 = "IsZoomed"
+    fn is_iconic(hwnd: u64) -> i32 = "IsIconic"
+    fn is_window(hwnd: u64) -> i32 = "IsWindow"
+    fn is_shown(hwnd: u64) -> i32 = "IsWindowVisible"
+    fn is_child(parent: u64, hwnd: u64) -> i32 = "IsChild"
+    fn window_dpi(hwnd: u64) -> u32 = "GetDpiForWindow"
+    fn input_method(hwnd: u64) -> u64 = "ImmGetContext"
+    fn let_input_method_go(hwnd: u64, method: u64) -> i32 = "ImmReleaseContext"
+    fn place_composing(method: u64, c: Composing) -> i32 = "ImmSetCompositionWindow"
+    fn place_candidates(method: u64, c: Candidates) -> i32 = "ImmSetCandidateWindow"
+    fn metric(index: i32, dpi: u32) -> i32 = "GetSystemMetricsForDpi"
+    fn set_foreground(hwnd: u64) -> i32 = "SetForegroundWindow"
+    fn find_window(parent: u64, after: u64, @ptr class: [u16], title: u64) -> u64 = "FindWindowExW"
+    fn set_prop(hwnd: u64, @ptr name: [u16], value: u64) -> i32 = "SetPropW"
+    fn prop(hwnd: u64, @ptr name: [u16]) -> u64 = "GetPropW"
+    fn remove_prop(hwnd: u64, @ptr name: [u16]) -> u64 = "RemovePropW"
+    fn owner_of(hwnd: u64, mut process: u32) -> u32 = "GetWindowThreadProcessId"
+    fn get_window_long(hwnd: u64, index: i32) -> u64 = "GetWindowLongPtrW"
+    fn set_window_long(hwnd: u64, index: i32, value: u64) -> u64 = "SetWindowLongPtrW"
+    fn set_class_long(hwnd: u64, index: i32, value: u64) -> u64 = "SetClassLongPtrW"
+    fn invalidate(hwnd: u64, rect: u64, erase: i32) -> i32 = "InvalidateRect"
+    fn load_cursor(instance: u64, name: u64) -> u64 = "LoadCursorW"
+    fn set_cursor(cursor: u64) -> u64 = "SetCursor"
+    fn load_image(instance: u64, name: u64, kind: u32, w: i32, h: i32, flags: u32) -> u64 = "LoadImageW"
+    fn solid_brush(color: u32) -> u64 = "CreateSolidBrush"
+    fn delete_object(o: u64) -> i32 = "DeleteObject"
+    fn message_box(hwnd: u64, @ptr text: [u16], @ptr title: [u16], how: u32) -> i32 = "MessageBoxW"
+    fn load_library(@ptr name: [u16]) -> u64 = "LoadLibraryW"
+    fn find_function(library: u64, @ptr name: [u8]) -> u64 = "GetProcAddress"
+    @indirect fn call_dialog(f: u64, config: u64, mut chosen: i32, radio: u64, mut checked: i32) -> i32
+    fn extend_frame(hwnd: u64, m: Margins) -> i32 = "DwmExtendFrameIntoClientArea"
+    fn window_attribute(hwnd: u64, what: u32, @ptr value: [u32], size: u32) -> i32 = "DwmSetWindowAttribute"
+
+    // the monitors
+    fn each_monitor(dc: u64, part: u64, move each: std.ffi.CFn<fn(u64, u64, u64, u64) -> i32>, to: u64) -> i32 = "EnumDisplayMonitors"
+    fn monitor_info(monitor: u64, @ptr mut info: [u32]) -> i32 = "GetMonitorInfoW"
+    fn monitor_dpi(monitor: u64, kind: i32, mut x: u32, mut y: u32) -> i32 = "GetDpiForMonitor"
+    fn monitor_of(hwnd: u64, or: u32) -> u64 = "MonitorFromWindow"
+    fn monitor_at(r: Rect, or: u32) -> u64 = "MonitorFromRect"
+    fn display_sizes(which: u32, mut paths: u32, mut modes: u32) -> i32 = "GetDisplayConfigBufferSizes"
+    fn display_config(which: u32, mut n: u32, @ptr mut paths: [u32], mut modes: u32, @ptr mut mode_info: [u32], topology: u64) -> i32 = "QueryDisplayConfig"
+    fn device_info(@ptr mut info: [u32]) -> i32 = "DisplayConfigGetDeviceInfo"
+
+    // messages
+    fn peek_message(mut m: Msg, hwnd: u64, first: u32, last: u32, how: u32) -> i32 = "PeekMessageW"
+    fn translate(m: Msg) -> i32 = "TranslateMessage"
+    fn dispatch(m: Msg) -> i64 = "DispatchMessageW"
+    fn post(hwnd: u64, message: u32, w: u64, l: u64) -> i32 = "PostMessageW"
+    fn send(hwnd: u64, message: u32, w: u64, l: u64) -> i64 = "SendMessageW"
+    fn send_wait(hwnd: u64, message: u32, w: u64, l: u64, how: u32, ms: u32, mut answer: u64) -> i64 = "SendMessageTimeoutW"
+    fn post_quit(code: i32) = "PostQuitMessage"
+    fn wait_messages(count: u32, handles: u64, all: i32, ms: u32, mask: u32) -> u32 = "MsgWaitForMultipleObjects"
+    fn set_timer(hwnd: u64, id: u64, ms: u32, f: u64) -> u64 = "SetTimer"
+    fn kill_timer(hwnd: u64, id: u64) -> i32 = "KillTimer"
+
+    // the keyboard and the mouse
+    fn active_window() -> u64 = "GetActiveWindow"
+    fn focus() -> u64 = "GetFocus"
+    fn set_focus(hwnd: u64) -> u64 = "SetFocus"
+    fn set_capture(hwnd: u64) -> u64 = "SetCapture"
+    fn release_capture() -> i32 = "ReleaseCapture"
+    fn track_mouse(t: Track) -> i32 = "TrackMouseEvent"
+    fn key_state(@ptr mut to: [u8]) -> i32 = "GetKeyboardState"
+    fn set_key_state(@ptr from: [u8]) -> i32 = "SetKeyboardState"
+    fn keyboard_layout(thread: u32) -> u64 = "GetKeyboardLayout"
+    fn key_text(vk: u32, scan: u32, @ptr state: [u8], @ptr mut to: [u16], n: i32, flags: u32, layout: u64) -> i32 = "ToUnicodeEx"
+
+    // touch and pen
+    fn pointer_type(id: u32, mut kind: u32) -> i32 = "GetPointerType"
+    fn pointer_touch(id: u32, @ptr mut to: [u32]) -> i32 = "GetPointerTouchInfo"
+    fn pointer_pen(id: u32, @ptr mut to: [u32]) -> i32 = "GetPointerPenInfo"
+    fn pointer_rects(device: u64, mut of_device: Rect, mut of_display: Rect) -> i32 = "GetPointerDeviceRects"
+
+    // the clipboard
+    fn open_clipboard(hwnd: u64) -> i32 = "OpenClipboard"
+    fn empty_clipboard() -> i32 = "EmptyClipboard"
+    fn get_clipboard(kind: u32) -> u64 = "GetClipboardData"
+    fn set_clipboard(kind: u32, memory: u64) -> u64 = "SetClipboardData"
+    fn close_clipboard() -> i32 = "CloseClipboard"
+    fn global_alloc(flags: u32, n: u64) -> u64 = "GlobalAlloc"
+    fn global_lock(memory: u64) -> u64 = "GlobalLock"
+    fn global_unlock(memory: u64) -> i32 = "GlobalUnlock"
+
+    // files
+    fn create_file(@ptr path: [u16], access: u32, share: u32, security: u64, how: u32, flags: u32, template: u64) -> u64 = "CreateFileW"
+    fn file_size(file: u64, mut size: i64) -> i32 = "GetFileSizeEx"
+    fn read_file(file: u64, to: u64, n: u32, mut done: u32, overlapped: u64) -> i32 = "ReadFile"
+    fn write_file(file: u64, @ptr from: [u8], n: u32, mut done: u32, overlapped: u64) -> i32 = "WriteFile"
+    fn flush_file(file: u64) -> i32 = "FlushFileBuffers"
+    fn close_handle(h: u64) -> i32 = "CloseHandle"
+    fn move_file(@ptr from: [u16], @ptr to: [u16], flags: u32) -> i32 = "MoveFileExW"
+    fn copy_file(@ptr from: [u16], @ptr to: [u16], keep: i32) -> i32 = "CopyFileW"
+    fn attributes(@ptr path: [u16]) -> u32 = "GetFileAttributesW"
+    fn file_details(@ptr path: [u16], level: i32, @ptr mut to: [u32]) -> i32 = "GetFileAttributesExW"
+    fn make_dir(@ptr path: [u16], security: u64) -> i32 = "CreateDirectoryW"
+    fn delete_file(@ptr path: [u16]) -> i32 = "DeleteFileW"
+    fn remove_dir(@ptr path: [u16]) -> i32 = "RemoveDirectoryW"
+    fn find_first(@ptr pattern: [u16], @ptr mut found: [u16]) -> u64 = "FindFirstFileW"
+    fn find_next(search: u64, @ptr mut found: [u16]) -> i32 = "FindNextFileW"
+    fn find_close(search: u64) -> i32 = "FindClose"
+    fn drive_type(@ptr root: [u16]) -> u32 = "GetDriveTypeW"
+    fn full_path(@ptr path: [u16], n: u32, @ptr mut out: [u16], part: u64) -> u32 = "GetFullPathNameW"
+    fn known_folder(id: com.Id, flags: u32, user: u64, mut path: u64) -> i32 = "SHGetKnownFolderPath"
+    fn to_system_time(mut t: u64, @ptr mut to: [u16]) -> i32 = "FileTimeToSystemTime"
+    fn to_local_time(zone: u64, @ptr from: [u16], @ptr mut to: [u16]) -> i32 = "SystemTimeToTzSpecificLocalTime"
+    fn temp_path(n: u32, @ptr mut to: [u16]) -> u32 = "GetTempPathW"
+    fn file_identity(file: u64, @ptr mut to: [u32]) -> i32 = "GetFileInformationByHandle"
+
+    // the registry
+    fn reg_load(@ptr file: [u16], mut root: u64, access: u32, options: u32, reserved: u32) -> u32 = "RegLoadAppKeyW"
+    fn reg_open(root: u64, @ptr key: [u16], options: u32, access: u32, mut found: u64) -> u32 = "RegOpenKeyExW"
+    fn reg_close(key: u64) -> u32 = "RegCloseKey"
+    fn reg_get(root: u64, @ptr key: [u16], @ptr name: [u16], kinds: u32, kind: u64, @ptr mut to: [u16], mut size: u32) -> u32 = "RegGetValueW"
+    fn reg_set_text(root: u64, @ptr key: [u16], @ptr name: [u16], kind: u32, @ptr from: [u16], size: u32) -> u32 = "RegSetKeyValueW"
+    fn reg_set_number(root: u64, @ptr key: [u16], @ptr name: [u16], kind: u32, @ptr from: [u32], size: u32) -> u32 = "RegSetKeyValueW"
+    fn reg_delete_tree(root: u64, @ptr key: [u16]) -> u32 = "RegDeleteTreeW"
+    fn reg_delete_value(root: u64, @ptr key: [u16], @ptr name: [u16]) -> u32 = "RegDeleteKeyValueW"
+
+    // the internet
+    fn http_open(@ptr agent: [u16], access: u32, proxy: u64, bypass: u64, flags: u32) -> u64 = "WinHttpOpen"
+    fn http_timeouts(session: u64, resolve: i32, connect: i32, send: i32, receive: i32) -> i32 = "WinHttpSetTimeouts"
+    fn http_connect(session: u64, @ptr host: [u16], port: u32, reserved: u32) -> u64 = "WinHttpConnect"
+    fn http_request(server: u64, verb: u64, @ptr path: [u16], version: u64, referrer: u64, types: u64, flags: u32) -> u64 = "WinHttpOpenRequest"
+    fn http_send(request: u64, headers: u64, n: u32, body: u64, size: u32, total: u32, context: u64) -> i32 = "WinHttpSendRequest"
+    fn http_receive(request: u64, reserved: u64) -> i32 = "WinHttpReceiveResponse"
+    fn http_header(request: u64, what: u32, name: u64, mut to: u32, mut size: u32, index: u64) -> i32 = "WinHttpQueryHeaders"
+    fn http_read(request: u64, @ptr mut to: [u8], n: u32, mut got: u32) -> i32 = "WinHttpReadData"
+    fn http_close(h: u64) -> i32 = "WinHttpCloseHandle"
+    fn hash(kind: u64, secret: u64, secret_size: u32, @ptr data: [u8], n: u32, @ptr mut to: [u8], size: u32) -> i32 = "BCryptHash"
+
+    // opening files
+    fn is_dangerous(@ptr extension: [u16]) -> i32 = "AssocIsDangerous"
+    fn shell_execute(info: u64) -> i32 = "ShellExecuteExW"
+    fn shell_open(hwnd: u64, @ptr verb: [u16], @ptr what: [u16], args: u64, dir: u64, show: i32) -> u64 = "ShellExecuteW"
+    fn shell_changed(what: i32, flags: u32, a: u64, b: u64) = "SHChangeNotify"
+    fn shell_item(path: u64) -> u64 = "ILCreateFromPathW"
+    fn free_item(item: u64) = "ILFree"
+    fn show_in_folder(folder: u64, n: u32, items: u64, flags: u32) -> i32 = "SHOpenFolderAndSelectItems"
+
+    // COM, DirectComposition and WebView2
+    fn com_init(reserved: u64, how: u32) -> i32 = "CoInitializeEx"
+    fn com_create(class: com.Id, outer: u64, context: u32, id: com.Id, mut out: u64) -> i32 = "CoCreateInstance"
+    fn engine_version(browser: u64, mut version: u64) -> i32 = "GetAvailableCoreWebView2BrowserVersionString"
+    fn register_drop(hwnd: u64, target: u64) -> i32 = "RegisterDragDrop"
+    fn revoke_drop(hwnd: u64) -> i32 = "RevokeDragDrop"
+    fn release_medium(medium: u64) = "ReleaseStgMedium"
+    fn ole_init(reserved: u64) -> i32 = "OleInitialize"
+    fn dcomp_device(rendering: u64, id: com.Id, mut out: u64) -> i32 = "DCompositionCreateDevice2"
+    fn mem_stream(from: u64, n: u32) -> u64 = "SHCreateMemStream"
+    fn stream_of(@ptr from: [u8], n: u32) -> u64 = "SHCreateMemStream"
+    fn create_environment(browser: u64, @ptr data: [u16], options: u64, done: u64) -> i32 = "CreateCoreWebView2EnvironmentWithOptions"
+    @indirect fn call0(f: u64, this: u64) -> i32
+    @indirect fn call1(f: u64, this: u64, a: u64) -> i32
+    @indirect fn call2(f: u64, this: u64, a: u64, b: u64) -> i32
+    @indirect fn call3(f: u64, this: u64, a: u64, b: u64, c: u64) -> i32
+    @indirect fn call4(f: u64, this: u64, a: u64, b: u64, c: u64, d: u64) -> i32
+    @indirect fn call5(f: u64, this: u64, a: u64, b: u64, c: u64, d: u64, e: u64) -> i32
+    @indirect fn call_f32(f: u64, this: u64, a: f32) -> i32
+    @indirect fn call_f64(f: u64, this: u64, a: f64) -> i32
+    @indirect fn call_rect(f: u64, this: u64, move r: Rect) -> i32
+    @indirect fn call_clip(f: u64, this: u64, r: RectF) -> i32
+    @indirect fn call_matrix(f: u64, this: u64, m: Matrix) -> i32
+    @indirect fn call_query(f: u64, this: u64, id: com.Id, mut out: u64) -> i32
+
+    // ours: see layer.blood
+    fn layer_open(hwnd: u64, dcomp: u64, root: u64, is_test: u32) -> u64 = "glub_layer_open"
+    fn layer_feed(layer: u64, dcomp: u64) = "glub_layer_feed"
+    fn layer_draw(layer: u64, dcomp: u64) -> u32 = "glub_layer_draw"
+    fn layer_close(layer: u64, root: u64) = "glub_layer_close"
+
+    // ours, for others to call
+    @c_symbol("glub_monitor") fn on_monitor() -> std.ffi.CFn<fn(u64, u64, u64, u64) -> i32>
+    @c_symbol("glub_window") fn window_proc() -> std.ffi.CFn<fn(u64, u32, u64, u64) -> i64>
+    @c_symbol("glub_open_file") fn on_open_file() -> std.ffi.CFn<fn(u64) -> u32>
+    @c_symbol("glub_show_file") fn on_show_file() -> std.ffi.CFn<fn(u64) -> u32>
+    @c_symbol("glub_update_work") fn on_update_work() -> std.ffi.CFn<fn(u64) -> u32>
+    @c_symbol("glub_blocking_work") fn on_blocking_work() -> std.ffi.CFn<fn(u64) -> u32>
+    @c_symbol("glub_drag_enter") fn on_drag_enter() -> std.ffi.CFn<fn(u64, u64, u32, u64, u64) -> i32>
+    @c_symbol("glub_drag_over") fn on_drag_over() -> std.ffi.CFn<fn(u64, u32, u64, u64) -> i32>
+    @c_symbol("glub_drag_leave") fn on_drag_leave() -> std.ffi.CFn<fn(u64) -> i32>
+    @c_symbol("glub_drop") fn on_drop() -> std.ffi.CFn<fn(u64, u64, u32, u64, u64) -> i32>
+    @c_symbol("glub_query") fn on_query() -> std.ffi.CFn<fn(u64, u64, u64) -> i32>
+    @c_symbol("glub_add_ref") fn on_add_ref() -> std.ffi.CFn<fn(u64) -> u32>
+    @c_symbol("glub_release") fn on_release() -> std.ffi.CFn<fn(u64) -> u32>
+    @c_symbol("glub_invoke") fn on_invoke() -> std.ffi.CFn<fn(u64, u64, u64) -> i32>
+    @c_symbol("glub_options_query") fn on_options_query() -> std.ffi.CFn<fn(u64, u64, u64) -> i32>
+    @c_symbol("glub_forever") fn on_forever() -> std.ffi.CFn<fn(u64) -> u32>
+    @c_symbol("glub_option_text") fn on_option_text() -> std.ffi.CFn<fn(u64, u64) -> i32>
+    @c_symbol("glub_option_version") fn on_option_version() -> std.ffi.CFn<fn(u64, u64) -> i32>
+    @c_symbol("glub_option_no") fn on_option_no() -> std.ffi.CFn<fn(u64, u64) -> i32>
+    @c_symbol("glub_option_yes") fn on_option_yes() -> std.ffi.CFn<fn(u64, u64) -> i32>
+    @c_symbol("glub_option_set") fn on_option_set() -> std.ffi.CFn<fn(u64, u64) -> i32>
+}
+
+/// Windows counts in tenths of a microsecond, from 1601.
+pub fn since_1970(t: u64) -> u64 { if t < 116444736000000000 { 0 } else { t / 10000 - 11644473600000 } }
+/// The time on the clock, in milliseconds since 1970.
+pub fn wall_clock() -> u64 needs { Win } {
+    let t: u64 = 0
+    Win.file_time(mut t)
+    since_1970(t)
+}
+
+/// How far the clock on the wall is ahead of UTC, in milliseconds.
+pub fn ahead_of_utc() -> i64 needs { Win } {
+    let t: u64 = 0
+    let local: u64 = 0
+    Win.file_time(mut t)
+    if Win.local_time(mut t, mut local) == 0 { 0 } else { (local.to_i64() - t.to_i64()) / 10000 }
+}
+
+/// For Windows: UTF-16 with a zero at the end.
+pub fn wide(s: str) -> Vec<u16> {
+    let w = std.utf16.utf8_to_utf16(s)
+    w.push(0)
+    w
+}
+pub fn text_of(units: [u16]) -> str { std.utf16.utf16_to_utf8_lossy(units) }
+
+/// The text at an address, up to its zero.
+pub fn text_at(p: u64) -> str needs { std.Unsafe } {
+    let units = units_at(p)
+    text_of(units.view_of())
+}
+pub fn units_at(p: u64) -> Vec<u16> needs { std.Unsafe } {
+    if p == 0 { return [] }
+    let from = std.ffi.Ptr.from_raw<u16>(p)
+    let units: Vec<u16> = []
+    let i: u64 = 0
+    while from.read_at(i) != 0 {
+        units.push(from.read_at(i))
+        i += 1
+    }
+    units
+}
+/// What the program was started with, without its own name. A word that is not proper text is None.
+pub fn command_line() -> Vec<Option<str>> needs { std.Unsafe, Win } {
+    let n: i32 = 0
+    let words = Win.split_given(Win.given(), mut n)
+    let out: Vec<Option<str>> = []
+    for i in 1..n.to_u64() {
+        let units = units_at(load(words, i))
+        let text = try std.utf16.utf16_to_utf8_strict(units.view_of())
+        out.push(text.ok())
+    }
+    let _ = Win.local_free(words)
+    out
+}
+pub fn exe_path() -> str needs { Win } {
+    let path: Vec<u16> = Vec.filled(32768, 0)
+    let n = Win.module_path(0, mut path, 32768).to_u64()
+    text_of(path.view_of()[0..n])
+}
+/// Windows said no, and this is its number for why.
+pub struct Failed { code: u32 }
+/// For calls that answer with an HRESULT.
+pub fn check(hr: i32) fails { Failed } {
+    // The ones that wrap a number of Windows' own are that number.
+    let code = hr.to_u32()
+    if hr < 0 { fail Failed { code: if code >> 16 == 0x8007 { code & 0xffff } else { code } } }
+}
+/// What Windows says about one of its numbers, in the user's language.
+pub fn explain(code: u32) -> str needs { Win } {
+    let to: Vec<u16> = Vec.filled(1024, 0)
+    let n = Win.message_of(0x1200, 0, code, 0, mut to, 1024, 0).to_u64()
+    let said = text_of(to.view_of()[0..n])
+    "${std.text.trim(said)} (os error $code)"
+}
+/// For whoever started Glub from a script.
+pub fn complain(why: str) needs { Win } {
+    let done: u32 = 0
+    let bytes = std.bytes.of_str("$why\n")
+    let _ = Win.write_file(Win.std_handle(-12), bytes, bytes.len().to_u32(), mut done, 0)
+}
+/// An environment variable. None when it is not there, or empty.
+pub fn variable(name: str) -> Option<str> needs { Win } {
+    let to: Vec<u16> = Vec.filled(32768, 0)
+    let n = Win.variable(wide(name), mut to, 32768).to_u64()
+    if n == 0 || n >= 32768 { .None } else { .Some(text_of(to.view_of()[0..n])) }
+}
+
+/// Start a program and leave it to itself.
+pub fn start_program(exe: str, args: Vec<str>) -> bool needs { std.Unsafe, Win } {
+    let .Some(process) = launch(exe, args, .None) else { return false }
+    let _ = Win.close_handle(process)
+    true
+}
+/// Start a program, in `dir` when that is given. The caller closes the handle of the process.
+pub fn launch(exe: str, args: Vec<str>, dir: Option<str>) -> Option<u64> needs { std.Unsafe, Win } {
+    let command = quoted(exe)
+    for a in args {
+        command.push(" ")
+        command.push(quoted(a))
+    }
+    let line = wide(command)
+    let p = Process { process: 0, thread: 0, process_id: 0, thread_id: 0 }
+    let place = if dir is .Some(d) { com.lend(d) } else { 0 }
+    let made = Win.create_process(0, mut line, 0, 0, 0, 0, 0, place, STARTUP, mut p)
+    // Letting go of the text may not hide why it failed.
+    if made == 0 { return .None }
+    Win.free(place)
+    let _ = Win.close_handle(p.thread)
+    .Some(p.process)
+}
+/// One word of a command line, however strange. Backslashes only count double in front of a quote.
+pub fn quoted(word: str) -> str {
+    let out = "\""
+    let slashes: u64 = 0
+    for c in word.chars() {
+        if c == '\\' { slashes += 1 } else {
+            if c == '"' { for _ in 0..slashes + 1 { out.push("\\") } }
+            slashes = 0
+        }
+        out.push_char(c)
+    }
+    for _ in 0..slashes { out.push("\\") }
+    out.push("\"")
+    out
+}
+pub fn bytes_at(p: u64, n: u64) -> Vec<u8> needs { std.Unsafe } {
+    let from = std.ffi.Ptr.from_raw<u8>(p)
+    let out = Vec.with_capacity<u8>(n)
+    for i in 0..n { out.push(from.read_at(i)) }
+    out
+}
+pub fn load(p: u64, i: u64) -> u64 needs { std.Unsafe } { std.ffi.Ptr.from_raw<u64>(p).read_at(i) }
+pub fn store(p: u64, i: u64, v: u64) needs { std.Unsafe } { std.ffi.MutPtr.from_raw<u64>(p).write_at(i, v) }
+
+/// The two halves of a message's number, as the signed screen position they hold.
+pub fn point_of(l: u64) -> Point { Point { x: low(l), y: low(l >> 16) } }
+pub fn low(n: u64) -> i32 { n.to_i16().to_i32() }
+/// How COM methods take a point: both numbers in one.
+pub fn packed(p: Point) -> u64 { p.x.to_u32().to_u64() | (p.y.to_u32().to_u64() << 32) }
+pub fn inside(r: Rect, p: Point) -> bool { p.x >= r.left && p.x < r.right && p.y >= r.top && p.y < r.bottom }

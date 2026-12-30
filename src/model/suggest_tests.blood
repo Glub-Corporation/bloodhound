@@ -1,0 +1,215 @@
+namespace suggest_tests
+
+const NOW: i64 = 1769817600000
+const DAY: i64 = 86400000
+
+/// A visit. Without a title of its own it still has the one of the page before.
+fn visit(url: str, title: str, days: i64) -> visits.Visit {
+    visits.Visit {
+        id: "$url $days", page: "gone", area: "area-1", from: "", url: url.clone(), canonical: visits.canonical(url)
+        title: if title == "" { "The page before" } else { title.clone() }, has_page_title: title != "", at: NOW - days * DAY, how: .InPlace
+    }
+}
+fn seen(events: Vec<visits.Visit>) -> visits.State { visits.State { events: events.clone() } }
+fn found(query: str, s: trail.State, v: visits.State) -> Vec<suggest.Suggestion> {
+    let ix = suggest.new_index()
+    ix.find(query, s, v, NOW)
+}
+fn addresses(query: str, v: visits.State) -> Vec<str> { [f.address.clone() for f in found(query, trail.new_state(), v)] }
+fn kinds(query: str, s: trail.State, v: visits.State) -> Vec<suggest.Kind> { [f.kind for f in found(query, s, v)] }
+
+fn two() -> visits.State {
+    seen([visit("https://www.github.com/glub/pond", "Pond keeping: issues", 0), visit("https://docs.example.org/guide", "A guide to herons", 0)])
+}
+test "nothing is offered for an empty field or a bare scheme" {
+    for q in ["", "   ", "https://", "https://www."] { assert(addresses(q, two()).is_empty()) }
+}
+test "a page is found by its address, with or without the usual beginning" {
+    for q in ["git", "github.com/glub", "https://github.com", "www.github.com", "GITHUB", " github.com/ "] {
+        assert(addresses(q, two()) == ["github.com/glub/pond"])
+    }
+}
+test "every word has to be in the title or in the address" {
+    assert(addresses("issues github", two()) == ["github.com/glub/pond"])
+    assert(addresses("issues herons", two()).is_empty())
+}
+test "addresses read the way people write them, but never hide a character" {
+    assert(addresses("zürich", seen([visit("https://wiki.test/Z%C3%BCrich", "", 0)])) == ["wiki.test/Zürich"])
+    // Turns the text around, half a letter, an escaped slash, and a space nobody would see at the end.
+    for path in ["%E2%80%AEgpj", "%C3", "a%2Fb", "a%20"] {
+        assert(addresses("wiki", seen([visit("https://wiki.test/$path", "", 0)])) == ["wiki.test/$path"])
+    }
+    assert(addresses("wiki", seen([visit("https://wiki.test/%C3%BC%2F%41", "", 0)])) == ["wiki.test/ü%2FA"])
+}
+test "http, https, www and places within a page are one row" {
+    let v = seen([visit("http://pond.test/", "Pond", 3), visit("https://www.pond.test/", "Pond", 2), visit("https://pond.test/#reeds", "Pond", 1)])
+    let f = found("pond", trail.new_state(), v)
+    assert(f.len() == 1)
+    assert(f[0].kind == .History && f[0].url == "https://pond.test/#reeds" && f[0].id == "history:pond.test")
+}
+test "pages that are not on the web, and ones that were only restored, are left out" {
+    let back = visit("https://blank.test/", "blank", 0)
+    back.how = .Restore
+    assert(addresses("blank", seen([visit("about:blank", "blank", 0), back])).is_empty())
+}
+test "a title that belongs to the page before is not shown" {
+    let v = seen([visit("https://pond.test/", "", 0)])
+    assert(found("pond", trail.new_state(), v)[0].title == "pond.test")
+    assert(addresses("before", v).is_empty())
+}
+test "the name of a closed page comes from the history map" {
+    let s = trail.new_state()
+    let _ = samples.page(mut s, "https://pond.test/", "All about frogs", "")
+    let f = found("frogs", s, seen([visit("https://pond.test/", "", 0)]))
+    assert(f.len() == 1 && f[0].kind == .History && f[0].title == "All about frogs")
+}
+
+test "how well a page matches comes first" {
+    let v = seen([
+        visit("https://a.test/respond", "Answers", 0)
+        visit("https://b.test/pond", "Water", 0)
+        visit("https://c.test/", "The pond", 0)
+        visit("https://pond.test/", "Home", 200)
+    ])
+    assert(addresses("pond", v) == ["pond.test", "c.test", "b.test/pond", "a.test/respond"])
+}
+test "then how recent and how frequent" {
+    let v = seen([
+        visit("https://pond.test/old", "", 200)
+        visit("https://pond.test/often", "", 1)
+        visit("https://pond.test/often", "", 2)
+        visit("https://pond.test/often", "", 3)
+        visit("https://pond.test/today", "", 0)
+        visit("https://pond.test/week", "", 7)
+    ])
+    assert(addresses("pond", v) == ["pond.test/often", "pond.test/today", "pond.test/week", "pond.test/old"])
+}
+test "the list stays short, with the best rows in it" {
+    let events: Vec<visits.Visit> = []
+    for day in 0i64..40 { events.push(visit("https://pond.test/${40 - day}", "", 40 - day)) }
+    let f = addresses("pond", seen(events))
+    assert(f.len() == suggest.MAX && f[0] == "pond.test/1" && f[1] == "pond.test/2")
+}
+test "words start after a sign, and an accent of its own is not a letter" {
+    let v = seen([
+        visit("https://a.test/1", "carpond", 0)
+        visit("https://a.test/2", "x-pond", 0)
+        visit("https://a.test/3", "éPond", 0)
+    ])
+    let f = addresses("pond", v)
+    assert(f[0] == "a.test/2")
+    // The same rank for both, so the shorter address and then the name decide.
+    assert(f[1] == "a.test/1" && f[2] == "a.test/3")
+}
+
+fn held() -> trail.State {
+    let s = trail.new_state()
+    let open = samples.page(mut s, "https://pond.test/open", "Open pond", "")
+    let stashed = samples.page(mut s, "https://pond.test/stashed", "pond.test", "")
+    let marked = samples.page(mut s, "https://pond.test/marked", "pond.test", "")
+    let current = samples.page(mut s, "https://pond.test/current", "pond.test", "")
+    s.stashed = [trail.Stashed { id: "stash-1", page: stashed, from: "area-1", at: NOW }]
+    let _ = s.nodes.modify(marked) { mut n => n.landmark = .Some(trail.Landmark { pinned_at: NOW, tags: ["frogs"] }) }
+    s.tiles = samples.layout([[open], [current.clone()]])
+    samples.go_to(mut s, current)
+    s
+}
+fn held_visits() -> visits.State {
+    seen([visit("https://pond.test/$p", "", 0) for p in ["open", "stashed", "marked", "current", "seen"]])
+}
+test "each page is offered once as what it is, and not the one you are on" {
+    let f = found("pond", held(), held_visits())
+    let rows = ["${r.address} ${r.page}${r.stash}" for r in f]
+    assert(kinds("pond", held(), held_visits()) == [.Open, .Stash, .Landmark, .History])
+    assert(rows == ["pond.test/open trail-1", "pond.test/stashed trail-2stash-1", "pond.test/marked trail-3", "pond.test/seen "])
+    assert(f[0].title == "Open pond" && f[0].workspace == "")
+    assert([r.id.clone() for r in f] == ["open:trail-1", "stash:stash-1", "landmark:trail-3", "history:pond.test/seen"])
+}
+test "a landmark is found by its tags" {
+    assert(kinds("frogs", held(), held_visits()) == [.Landmark])
+}
+test "a page that is open in another Workspace names it" {
+    let s = held()
+    let _ = s.areas.modify("area-1") { mut a => a.title = "Garden" }
+    let _ = samples.next_area(mut s, "Side")
+    let f = found("pond.test/open", s, held_visits())
+    assert(f[0].kind == .Open && f[0].workspace == "Garden")
+}
+test "an empty tile is not offered" {
+    let s = trail.new_state()
+    let one = samples.page(mut s, "https://pond.test/", "Pond", "")
+    let start = samples.page(mut s, "https://www.google.com/", "New window", "")
+    let _ = s.nodes.modify(start) { mut n => n.is_start = true }
+    s.tiles = samples.layout([[one], [start]])
+    assert(found("google", s, seen([])).is_empty())
+    assert(found("new window", s, seen([])).is_empty())
+}
+
+fn birds() -> Option<trail.Shelf> {
+    samples.shelf("Birds", [
+        samples.bookmark("b1", "Heron watching", "https://birds.test/heron", "")
+        samples.bookmark("b2", "The same page", "http://www.birds.test/heron/", "Again")
+    ])
+}
+test "a bookmark is offered once, by name or address, and before its own history" {
+    let s = trail.new_state()
+    s.shelf = birds()
+    for q in ["heron", "birds.test"] {
+        let f = found(q, s, seen([visit("https://birds.test/heron", "Old name", 0)]))
+        assert(f.len() == 1)
+        assert(f[0].kind == .Bookmark && f[0].address == "birds.test/heron" && f[0].title == "Heron watching" && f[0].id == "bookmark:b1")
+    }
+}
+test "the page is offered instead of its bookmark when it is open" {
+    let s = trail.new_state()
+    s.shelf = birds()
+    s.tiles = samples.layout([[samples.page(mut s, "https://birds.test/heron", "Heron", "")]])
+    assert(kinds("birds.test", s, seen([])) == [.Open])
+}
+test "an index that is kept notices new visits, new titles and bookmarks" {
+    let s = trail.new_state()
+    let ix = suggest.new_index()
+    let v = seen([visit("https://pond.test/", "", 1)])
+    assert(ix.find("frogs", s, v, NOW).is_empty())
+    saved.name_visit(mut v, "gone", "https://pond.test/#top", "Frogs")
+    assert(ix.find("frogs", s, v, NOW).len() == 1)
+    v.events.push(visit("https://frogs.test/", "", 0))
+    assert(ix.find("frogs", s, v, NOW).len() == 2)
+    s.shelf = birds()
+    assert(ix.find("heron", s, v, NOW).len() == 1)
+    s.shelf = .None
+    v.events = []
+    assert(ix.find("heron", s, v, NOW).is_empty() && ix.find("frogs", s, v, NOW).is_empty())
+}
+
+/// The milliseconds of the first key, and of the slowest one after it.
+fn timed(pages: u64) -> (u64, u64) {
+    let s = trail.new_state()
+    let v = visits.State {}
+    for i in 0..visits.MAX {
+        let p = i % pages
+        let e = visit("https://site${p % 900}.test/articles/$p?from=feed", "Article $p", 0)
+        e.id = "$i"
+        v.events.push(e)
+    }
+    for i in 0..2000 { let _ = samples.page(mut s, "https://site$i.test/articles/$i", "Page $i", "") }
+    let ix = suggest.new_index()
+    let slowest: u64 = 0
+    let start = std.perf.now_ns()
+    let _ = ix.find("a", s, v, NOW)
+    let first = std.perf.now_ns() - start
+    for q in ["ar", "art", "article 4", "nothing like it"] {
+        let from = std.perf.now_ns()
+        let _ = ix.find(q, s, v, NOW)
+        let took = std.perf.now_ns() - from
+        slowest = std.num.max(slowest, took)
+    }
+    (first / 1000000, slowest / 1000000)
+}
+test "it stays quick with the longest history there is" {
+    // Generous limits, for a busy machine. Typing feels slow from about 100 ms.
+    for pages in [2000u64, visits.MAX] {
+        let t = timed(pages)
+        assert(t.0 < 600 && t.1 < 100)
+    }
+}

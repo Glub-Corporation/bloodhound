@@ -1,0 +1,148 @@
+/// Files, straight through Windows: a save has to be on the disk before the old file is replaced.
+namespace files
+
+const READ: u32 = 0x80000000
+const WRITE: u32 = 0x40000000
+const NONE: u64 = 0xffff_ffff_ffff_ffff
+const MISSING: u32 = 0xffffffff
+
+pub fn join(dir: str, name: str) -> str { if dir.ends_with("\\") { "$dir$name" } else { "$dir\\$name" } }
+
+pub fn read(path: str) -> Option<Vec<u8>> needs { std.Unsafe, win.Win } {
+    let f = win.Win.create_file(win.wide(path), READ, 7, 0, 3, 0x80, 0)
+    if f == NONE { return .None }
+    defer close(f)
+    let size: i64 = 0
+    if win.Win.file_size(f, mut size) == 0 || size > 0x7fff_ffff { return .None }
+    let n = size.to_u64()
+    let to = win.Win.alloc(n + 1)
+    defer win.Win.free(to)
+    let done: u32 = 0
+    if win.Win.read_file(f, to, n.to_u32(), mut done, 0) == 0 { return .None }
+    let from = std.ffi.Ptr.from_raw<u8>(to)
+    let out = Vec.with_capacity<u8>(done.to_u64())
+    for i in 0..done.to_u64() { out.push(from.read_at(i)) }
+    .Some(out)
+}
+fn close(f: u64) needs { win.Win } { let _ = win.Win.close_handle(f) }
+
+/// The whole file or nothing: written beside it, brought to the disk, then put in its place.
+pub fn replace(path: str, content: [u8]) -> bool needs { win.Win } {
+    let draft = "$path.tmp"
+    let f = win.Win.create_file(win.wide(draft), WRITE, 0, 0, 2, 0x80, 0)
+    if f == NONE { return false }
+    let done: u32 = 0
+    let written = win.Win.write_file(f, content, content.len().to_u32(), mut done, 0) != 0 && done.to_u64() == content.len() && win.Win.flush_file(f) != 0
+    close(f)
+    written && win.Win.move_file(win.wide(draft), win.wide(path), 1) != 0
+}
+fn check(worked: i32) needs { win.Win } fails { win.Failed } { if worked == 0 { fail win.Failed { code: win.Win.last_error() } } }
+/// All of it, on the disk when this returns.
+pub fn write(path: str, content: [u8]) needs { win.Win } fails { win.Failed } {
+    let f = win.Win.create_file(win.wide(path), WRITE, 0, 0, 2, 0x80, 0)
+    if f == NONE { fail win.Failed { code: win.Win.last_error() } }
+    defer close(f)
+    let done: u32 = 0
+    check(win.Win.write_file(f, content, content.len().to_u32(), mut done, 0))?
+    check(win.Win.flush_file(f))?
+}
+/// Removing a file that is not there is fine.
+pub fn remove(path: str) needs { win.Win } fails { win.Failed } {
+    if win.Win.delete_file(win.wide(path)) != 0 { return }
+    let code = win.Win.last_error()
+    if code != 2 && code != 3 { fail win.Failed { code } }
+}
+pub fn rename(from: str, to: str) needs { win.Win } fails { win.Failed } { check(win.Win.move_file(win.wide(from), win.wide(to), 1))? }
+/// Whether two names lead to one file.
+pub fn is_same(a: str, b: str) -> bool needs { win.Win } {
+    let one = identity(a)
+    one.is_some() && one == identity(b)
+}
+/// The number of the volume, and that of the file on it.
+fn identity(path: str) -> Option<[u32; 3]> needs { win.Win } {
+    let f = win.Win.create_file(win.wide(path), 0, 7, 0, 3, 0x80, 0)
+    if f == NONE { return .None }
+    defer close(f)
+    let d: Vec<u32> = Vec.filled(13, 0)
+    if win.Win.file_identity(f, mut d) == 0 { .None } else { .Some([d[7], d[11], d[12]]) }
+}
+pub fn temp_dir() -> str needs { win.Win } {
+    let to: Vec<u16> = Vec.filled(1024, 0)
+    let n = win.Win.temp_path(1024, mut to).to_u64()
+    win.text_of(to.view_of()[0..n])
+}
+pub fn copy(from: str, to: str) -> bool needs { win.Win } { win.Win.copy_file(win.wide(from), win.wide(to), 0) != 0 }
+pub fn exists(path: str) -> bool needs { win.Win } { win.Win.attributes(win.wide(path)) != MISSING }
+pub fn is_file(path: str) -> bool needs { win.Win } {
+    let a = win.Win.attributes(win.wide(path))
+    a != MISSING && a & 0x10 == 0
+}
+/// WIN32_FILE_ATTRIBUTE_DATA in words: the date of the last change at 5, the size at 7, high half first.
+fn details(path: str) -> Option<Vec<u32>> needs { win.Win } {
+    let d: Vec<u32> = Vec.filled(9, 0)
+    if win.Win.file_details(win.wide(path), 0, mut d) == 0 || d[0] & 0x10 != 0 { .None } else { .Some(d) }
+}
+/// When a file was last written, in milliseconds since 1970. None when there is no such file.
+pub fn changed_at(path: str) -> Option<u64> needs { win.Win } {
+    let .Some(d) = details(path) else { return .None }
+    .Some(win.since_1970(d[5].to_u64() | (d[6].to_u64() << 32)))
+}
+pub fn size_of(path: str) -> Option<u64> needs { win.Win } {
+    let .Some(d) = details(path) else { return .None }
+    .Some((d[7].to_u64() << 32) | d[8].to_u64())
+}
+pub fn make_dirs(path: str) needs { win.Win } {
+    if exists(path) { return }
+    if parent(path) is .Some(up) { make_dirs(up) }
+    let _ = win.Win.make_dir(win.wide(path), 0)
+}
+pub fn parent(path: str) -> Option<str> {
+    let at: Option<u64> = .None
+    for i in 0..path.len() { if path.byte(i) == '\\' { at = .Some(i) } }
+    if at is .Some(i) && i > 2 { .Some(path[0..i].clone()) } else { .None }
+}
+/// What is in a folder: names, and whether each is a folder itself.
+pub struct Item { name: str, is_dir: bool, is_link: bool }
+pub fn list(dir: str) -> Vec<Item> needs { win.Win } {
+    let out: Vec<Item> = []
+    // WIN32_FIND_DATAW in halves of a word: attributes first, the name from 22.
+    let found: Vec<u16> = Vec.filled(296, 0)
+    let search = win.Win.find_first(win.wide(join(dir, "*")), mut found)
+    if search == NONE { return out }
+    let more = true
+    while more {
+        let end: u64 = 22
+        while found[end] != 0 { end += 1 }
+        let name = win.text_of(found.view_of()[22..end])
+        if name != "." && name != ".." { out.push(Item { name, is_dir: found[0] & 0x10 != 0, is_link: found[0] & 0x400 != 0 }) }
+        more = win.Win.find_next(search, mut found) != 0
+    }
+    let _ = win.Win.find_close(search)
+    out
+}
+/// A folder and all that is in it. A link to another folder goes, what it leads to stays.
+pub fn remove_tree(dir: str) needs { win.Win } {
+    for item in list(dir) {
+        let path = join(dir, item.name)
+        if !item.is_dir { let _ = win.Win.delete_file(win.wide(path)) }
+        else if item.is_link { let _ = win.Win.remove_dir(win.wide(path)) }
+        else { remove_tree(path) }
+    }
+    let _ = win.Win.remove_dir(win.wide(dir))
+}
+/// Windows' numbers for folders that every user has.
+pub const LOCAL_DATA: com.Id = com.Id { lo: 0x4FCF_6FBA_F1B3_2785, hi: 0x9170_157F_8E7B_559D }
+pub const DOWNLOADS: com.Id = com.Id { lo: 0x4565_123F_374D_E290, hi: 0x7B46_5E92_C439_6491 }
+pub fn known_folder(id: com.Id) -> Option<str> needs { std.Unsafe, win.Win } {
+    let p: u64 = 0
+    let hr = win.Win.known_folder(id, 0, 0, mut p)
+    let path = win.text_at(p)
+    win.Win.free(p)
+    if hr < 0 || path.is_empty() { .None } else { .Some(path) }
+}
+/// One spelling, without `..`.
+pub fn absolute(path: str) -> Option<str> needs { win.Win } {
+    let out: Vec<u16> = Vec.filled(32768, 0)
+    let n = win.Win.full_path(win.wide(path), 32768, mut out, 0).to_u64()
+    if n == 0 || n >= 32768 { .None } else { .Some(win.text_of(out.view_of()[0..n])) }
+}

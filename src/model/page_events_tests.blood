@@ -1,0 +1,116 @@
+namespace page_events
+
+const START: str = "https://example.com/start"
+/// One page in one tile, in use.
+fn state(node: trail.Node) -> trail.State {
+    let s = trail.new_state()
+    s.active = node.id.clone()
+    s.roots = [node.id.clone()]
+    let _ = s.tiles.panes.insert("pane-1", trail.Pane { id: "pane-1", page: node.id.clone() })
+    s.nodes.insert(node.id.clone(), node.clone())
+    s
+}
+fn node(id: str, url: str) -> trail.Node { trail.Node { id: id.clone(), title: "Example", url: url.clone() } }
+fn on(s: trail.State, e: Event) -> Vec<Outcome> {
+    let w = Watch {}
+    w.on(s, "trail-1", START, e)
+}
+
+test "a page that goes elsewhere by itself takes its address along" {
+    let s = state(node("trail-1", START))
+    let to = "https://example.com/next"
+    let want: Vec<Outcome> = [.SetAddress { page: "trail-1", url: to.clone() }, .AddVisit { page: "trail-1", from: "", url: to.clone(), how: .InPlace }]
+    assert(on(s, .Navigated("$to")) == want)
+    assert(on(s, .Navigated("")) == [])
+    // A jump within the page is no visit.
+    assert(on(s, .Moved("$START#details")) == [])
+}
+test "a page that is not in use tells its title and icon, but makes no history" {
+    let s = state(node("trail-2", START))
+    s.nodes.insert("trail-1", node("trail-1", "https://example.com/other"))
+    assert(on(s, .Navigated("https://example.com/next")) == [])
+    let want: Vec<Outcome> = [.SetTitle { page: "trail-1", title: "Pond" }]
+    assert(on(s, .Title("Pond")) == want)
+    assert(on(s, .Editable(true)) == [])
+}
+test "titles and icons are for the page they came from" {
+    let s = state(node("trail-1", START))
+    let want: Vec<Outcome> = [.SetTitle { page: "trail-1", title: " Updated Example " }, .NameVisit { page: "trail-1", title: "Updated Example", url: START.clone() }]
+    assert(on(s, .Title(" Updated Example ")) == want)
+    assert(on(s, .Title("   ")) == [])
+    let icon: Vec<Outcome> = [.SetIcon { page: "trail-1", icon: "https://example.com/favicon.ico" }]
+    assert(on(s, .Icon("https://example.com/favicon.ico")) == icon)
+}
+test "a page says whether the caret is in a field" {
+    let s = state(node("trail-1", START))
+    let yes: Vec<Outcome> = [.SetTyping(true)]
+    let no: Vec<Outcome> = [.SetTyping(false)]
+    assert(on(s, .Editable(true)) == yes)
+    assert(on(s, .Editable(false)) == no)
+}
+
+test "a link becomes a page beside the one it is on" {
+    let s = state(node("trail-1", START))
+    let w = Watch {}
+    assert(w.on_new_window(s, "trail-9", "https://example.com/other") == .None)
+    assert(w.on_new_window(s, "trail-1", "https://example.com/popup") == .Some(.Open { parent: "trail-1", url: "https://example.com/popup" }))
+}
+test "a page that is open already is shown instead of opened twice" {
+    let s = state(node("trail-1", START))
+    s.nodes.insert("folder", trail.Node { is_folder: true, ..node("folder", "https://example.com/next") })
+    s.nodes.insert("trail-2", node("trail-2", "https://example.com/next"))
+    let w = Watch {}
+    assert(w.on_new_window(s, "trail-1", "HTTPS://example.com/next") == .Some(.Show { page: "trail-2" }))
+    // Another copy of the page itself is wanted.
+    assert(w.on_new_window(s, "trail-1", START) == .Some(.Open { parent: "trail-1", url: START.clone() }))
+}
+test "the first load of an opened page changes no address while that one is still in use" {
+    let s = state(node("trail-1", START))
+    s.nodes.modify("trail-1") { mut n => n.parent = "trail-0" }
+    let w = Watch {}
+    let url = "https://example.com/popup-followup"
+    let _ = w.on_new_window(s, "trail-1", url)
+    let want: Vec<Outcome> = [.AddVisit { page: "trail-1", from: "trail-0", url: url.clone(), how: .Branch }]
+    assert(w.on(s, "trail-1", START, .Navigated(url.clone())) == want)
+    // Only once.
+    assert(w.on(s, "trail-1", START, .Navigated(url.clone())).len() == 2)
+}
+test "nothing is expected any more once another page is in use" {
+    let s = state(node("trail-1", START))
+    let w = Watch {}
+    let url = "https://example.com/child"
+    let _ = w.on_new_window(s, "trail-1", url)
+    s.nodes.insert("trail-2", trail.Node { parent: "trail-1", ..node("trail-2", url) })
+    s.active = "trail-2"
+    let out = w.on(s, "trail-2", url, .Navigated(url.clone()))
+    assert(out.len() == 2)
+    assert(out[1] == .AddVisit { page: "trail-2", from: "", url: url.clone(), how: .InPlace })
+}
+
+test "a page takes the whole window and closes its own tile" {
+    let s = state(node("trail-1", START))
+    let fill: Vec<Outcome> = [.FillWindow { tile: "pane-1" }]
+    let leave: Vec<Outcome> = [.LeaveWindow { tile: "pane-1" }]
+    let close: Vec<Outcome> = [.CloseTile { tile: "pane-1" }]
+    assert(on(s, .FullScreen(true)) == fill)
+    assert(on(s, .FullScreen(false)) == leave)
+    assert(on(s, .ClosedItself) == close)
+    s.tiles.panes.shift_remove("pane-1")
+    assert(on(s, .FullScreen(true)) == [])
+    assert(on(s, .ClosedItself) == [])
+}
+test "a page that was only a file goes back to the one with the link" {
+    let s = state(node("trail-1", START))
+    let empty: Vec<Outcome> = [.MakeEmpty { page: "trail-1" }]
+    assert(on(s, .BecameDownload) == empty)
+    s.nodes.modify("trail-1") { mut n => n.parent = "trail-0" }
+    let back: Vec<Outcome> = [.GoBackTo { parent: "trail-0", forget: "trail-1", had_keyboard: true }]
+    assert(on(s, .BecameDownload) == back)
+    // Its own pages would hang in the air.
+    s.nodes.modify("trail-1") { mut n => n.children = ["trail-3"] }
+    assert(on(s, .BecameDownload) == empty)
+}
+test "space around a title goes, also the wide kind" {
+    assert(address.trim("\u{3000} a b\n") == "a b")
+    assert(address.trim(" \u{a0}") == "")
+}

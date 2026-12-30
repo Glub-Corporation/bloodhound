@@ -1,0 +1,62 @@
+namespace page_picture
+
+test "the full width of the page is taken once it has settled" {
+    let w = Watch {}
+    assert(w.take(0) == .None)
+    w.on(.LoadFinished, 100)
+    assert(w.wake() == .Some(900))
+    assert(w.take(899) == .None)
+    let number = w.take(900) ?? 0
+    assert(w.is_current(number))
+    // Once for each load.
+    assert(w.take(2000) == .None && w.wake() == .None)
+    assert(cut(1344, 1000, 1344.0, 1000.0) == .Some(Cut { height: 756, to_width: 336, to_height: 189 }))
+    // On a 150% screen the picture has more pixels, and becomes just as large.
+    assert(cut(2016, 1500, 1344.0, 1000.0) == .Some(Cut { height: 1134, to_width: 336, to_height: 189 }))
+}
+test "a narrow tile is not enlarged" {
+    assert(cut(200, 600, 200.0, 600.0) == .Some(Cut { height: 113, to_width: 200, to_height: 113 }))
+    assert(cut(200, 50, 200.0, 50.0) == .Some(Cut { height: 50, to_width: 200, to_height: 50 }))
+    assert(cut(200, 600, 0.0, 600.0) == .None)
+}
+test "the picture is dropped when the page changes first" {
+    let w = Watch {}
+    w.on(.LoadFinished, 0)
+    w.on(.LoadStarted, 100)
+    assert(w.take(5000) == .None)
+    w.on(.LoadFinished, 5000)
+    let number = w.take(5800) ?? 0
+    w.on(.Pressed, 5810)
+    assert(w.is_current(number))
+    w.on(.LoadStarted, 5820)
+    assert(!w.is_current(number))
+}
+/// Red above, blue below, as the host gives it.
+fn page(w: u32, h: u32, red: u32) -> Vec<u8> {
+    let pixels: Vec<u8> = []
+    for y in 0..h {
+        for _ in 0..w { for b in (if y < red { [220u8, 20, 20, 255] } else { [20u8, 20, 220, 255] }) { pixels.push(b) } }
+    }
+    image.jpeg_encode_420(image.Image { w, h, pixels }, 90) ?? []
+}
+test "it is the top of the page, small" {
+    let taken = page(672, 800, 378)
+    assert(shrink(taken, 672.0, 800.0).starts_with("data:image/jpeg;base64,/9j/"))
+    let bytes = small(taken, 672.0, 800.0) ?? []
+    let made = image.jpeg_decode(bytes, image.Caps.default(), 8) ?? image.Image { w: 0, h: 0, pixels: [] }
+    assert(made.w == 336 && made.h == 189)
+    // Nothing of what is below.
+    let last = made.pixels.len() - 4
+    assert(made.pixels[0] > 180 && made.pixels[last] > 180 && made.pixels[last + 2] < 80)
+    assert(shrink([1, 2, 3], 672.0, 800.0) == "")
+    assert(shrink(page(8, 8, 4), 0.0, 8.0) == "")
+}
+test "the shape of a picture is read from its first bytes" {
+    let made = try image.jpeg_encode_420(image.Image { w: 200, h: 113, pixels: Vec.filled(200 * 113 * 4, 120u8) }, 70)
+    let .Ok(jpeg) = made else { return assert(false) }
+    let shape = shape_of("data:image/jpeg;base64,${std.enc.base64_str(jpeg, .Standard)}")
+    assert((shape - 200.0 / 113.0).abs() < 0.001)
+    for other in ["", "data:image/jpeg;base64,", "data:image/jpeg;base64,/9j/", "https://a.test/b.png"] {
+        assert((shape_of(other) - 16.0 / 9.0).abs() < 0.001)
+    }
+}

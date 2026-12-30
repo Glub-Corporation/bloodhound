@@ -1,0 +1,36 @@
+/// The methods and ids of Windows' own interfaces: DirectComposition, the shell, drag and drop, and streams.
+namespace slot
+
+pub const ASSOC_ID: com.Id = com.Id { lo: 5510125631113988874, hi: 1956852315672587427 }
+pub const ASSOC_QUERY_CURRENT_DEFAULT: u64 = 3
+pub const DATA_GET_DATA: u64 = 3
+pub const DATA_QUERY_GET_DATA: u64 = 5
+pub const DCOMP_COMMIT: u64 = 3
+pub const DCOMP_CREATE_TARGET_FOR_HWND: u64 = 24
+pub const DCOMP_CREATE_VISUAL: u64 = 6
+pub const DCOMP_ID: com.Id = com.Id { lo: 5528201563904291838, hi: 168391524966364556 }
+pub const DROPTARGET_ID: com.Id = com.Id { lo: 290, hi: 5044031582654955712 }
+pub const ITEM_GET_DISPLAY_NAME: u64 = 5
+pub const LINK_ID: com.Id = com.Id { lo: 136441, hi: 5044031582654955712 }
+pub const LINK_SET_DESCRIPTION: u64 = 7
+pub const LINK_SET_PATH: u64 = 20
+pub const LINK_SET_WORKING_DIRECTORY: u64 = 9
+pub const PERSIST_ID: com.Id = com.Id { lo: 267, hi: 5044031582654955712 }
+pub const PERSIST_SAVE: u64 = 6
+pub const PICKFILE_GET_OPTIONS: u64 = 10
+pub const PICKFILE_GET_RESULT: u64 = 20
+pub const PICKFILE_ID: com.Id = com.Id { lo: 5145596417346925192, hi: 6978664715645682366 }
+pub const PICKFILE_SET_FILE_TYPES: u64 = 4
+pub const PICKFILE_SET_OPTIONS: u64 = 9
+pub const PICKFILE_SHOW: u64 = 3
+pub const STREAM_READ: u64 = 3
+pub const STREAM_SEEK: u64 = 5
+pub const TARGET_SET_ROOT: u64 = 3
+pub const UNKNOWN_ID: com.Id = com.Id { lo: 0, hi: 5044031582654955712 }
+pub const VISUAL_ADD_VISUAL: u64 = 16
+pub const VISUAL_REMOVE_VISUAL: u64 = 17
+pub const VISUAL_SET_CLIP2: u64 = 14
+pub const VISUAL_SET_CONTENT: u64 = 15
+pub const VISUAL_SET_OFFSET_X2: u64 = 4
+pub const VISUAL_SET_OFFSET_Y2: u64 = 6
+pub const VISUAL_SET_TRANSFORM2: u64 = 8

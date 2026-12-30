@@ -1,0 +1,243 @@
+/// The letters over the links and buttons of a page, and the sound of pages.
+namespace desk
+
+/// A click on the page takes the letters away, and only the page knows.
+const LETTERS_LOOK_MS: i64 = 600
+/// The engine goes on hearing a page for a moment after it was paused.
+const JUST_PAUSED_MS: i64 = 4000
+
+// ---------- letters ----------
+
+fn kind_of(t: commands.Target) -> page_scripts.Target { if t == .Action { .Buttons } else { .Links } }
+fn ask_page(mut s: face.State, page: str, ask: page_scripts.Ask) {
+    let files = s.scripts.clone()
+    let run: Option<page_scripts.Run> = .None
+    let _ = s.pages.modify(page) { mut p => run = p.turns.ask(files, ask) }
+    if run is .Some(r) { s.order(page, .Run(r)) }
+}
+/// Whether letters were asked for that are not there yet. Then an answer about the ones before counts no more.
+fn is_drawing(s: face.State, page: str) -> bool {
+    let .Some(p) = s.pages.get_view_str(page) else { return false }
+    p.turns.tasks.any({ t => t.ask is .ShowHints(_) })
+}
+
+/// `before` is the kind of letters that was there. It comes back when the page has none of the other.
+fn show_letters(mut s: face.State, target: commands.Target, before: Option<commands.Target>) {
+    let page = s.page()
+    let bar: Option<face.Edge> = if before.is_some() { s.hints.bar } else { .None }
+    s.hints = face.Hints { target, before, bar }
+    if !s.pages.contains_str(page) {
+        no_letters(mut s)
+        return
+    }
+    s.desk.lettered = page.clone()
+    ask_page(mut s, page, .ShowHints(kind_of(target)))
+}
+fn no_letters(mut s: face.State) {
+    let does = if s.hints.target == .Action { "No buttons or fields here" } else { "No links here" }
+    if s.hints.before is .Some(t) {
+        s.show_key(does, "Tab")
+        show_letters(mut s, t, .None)
+        return
+    }
+    s.show_key(does, if s.hints.target == .Action { "I" } else { "F" })
+    leave_letters(mut s)
+}
+fn leave_letters(mut s: face.State) {
+    s.hints.typed = ""
+    if s.context == .Hints { s.context = .Normal }
+}
+/// However the letters are left, and in whichever tile they were: they go.
+fn clear_letters(mut s: face.State) {
+    let page = std.mem.take(mut s.desk.lettered)
+    s.hints.bar = .None
+    s.hints.typed = ""
+    ask_page(mut s, page, .ClearHints)
+}
+/// Looks for the label that was typed.
+fn look_up(mut s: face.State, typed: str) {
+    s.hints.typed = typed.clone()
+    if s.desk.lettered == "" { return }
+    ask_page(mut s, s.desk.lettered.clone(), .PickHint { typed: typed.clone(), target: kind_of(s.hints.target) })
+}
+
+/// A page answered a script for its letters.
+fn on_said(mut s: face.State, page: str, said: Option<std.json.Value>) {
+    let files = s.scripts.clone()
+    let done: Option<page_scripts.Done> = .None
+    let run: Option<page_scripts.Run> = .None
+    let _ = s.pages.modify(page) { mut p =>
+        let t = p.turns.on_answer(files, said, p.look.url.clone())
+        done = t.done.clone()
+        run = t.run.clone()
+    }
+    if run is .Some(r) { s.order(page, .Run(r)) }
+    let .Some(d) = done else { return }
+    if s.context != .Hints || s.desk.lettered != page || is_drawing(s, page) { return }
+    match d.ask {
+        .ShowHints(_) => match d.answer {
+            .Hints { count, bar_on_top } => {
+                if count == 0 { no_letters(mut s) } else {
+                    s.hints.bar = .Some(if bar_on_top { .Top } else { .Bottom })
+                    s.desk.letters_look = s.now + LETTERS_LOOK_MS
+                }
+            }
+            _ => leave_letters(mut s)
+        }
+        .PickHint { typed, target } => match d.answer {
+            .Hit { href, is_editable, tag } => pick(mut s, page, href, is_editable, tag)
+            .Miss { is_over } => {
+                if is_over { leave_letters(mut s) }
+                else if page_scripts.without_miss(typed, s.hints.typed) is .Some(next) { look_up(mut s, next) }
+            }
+            .Failed => leave_letters(mut s)
+            _ => {}
+        }
+        .AreHintsGone => if d.answer == .Gone(true) { leave_letters(mut s) }
+        _ => {}
+    }
+}
+fn pick(mut s: face.State, page: str, href: str, is_editable: bool, tag: str) {
+    s.hints.typed = ""
+    s.context = .Normal
+    if href != "" && s.page() == page {
+        let child = s.trail.add_child(page, href)
+        s.save()
+        if s.hints.target == .TileSpawn {
+            // It loads while its place is chosen.
+            s.kept.push(child.clone())
+            s.waiting = child
+            s.context = .TileDirection
+        } else {
+            s.captured = if s.trail.page(child) is .Some(n) { n.title.clone() } else { "" }
+            s.captured_until = s.now + CAPTURED_MS
+        }
+    } else if is_editable || tag is "INPUT" | "TEXTAREA" | "SELECT" {
+        give_to(mut s, page)
+        s.context = .Insert
+    }
+}
+/// Asks whether the letters are still there. It is time for it when they show and `letters_look` has come.
+fn watch_letters(mut s: face.State) {
+    if s.context != .Hints || s.hints.bar.is_none() || s.desk.letters_look > s.now { return }
+    s.desk.letters_look = s.now + LETTERS_LOOK_MS
+    ask_page(mut s, s.desk.lettered.clone(), .AreHintsGone)
+}
+
+// ---------- sound ----------
+
+/// A page with sound, for the player of Page Control.
+pub struct Playing { page: str, title: str, url: str, favicon: str, is_playing: bool }
+/// The one whose sound was just controlled, then one that plays before one that is paused, then the latest.
+pub fn sound(s: face.State) -> Option<Playing> {
+    let page = ""
+    let best: Option<face.Sound> = .None
+    for id in s.sounds.keys_view() {
+        let .Some(x) = s.sounds.get_cloned_str(id) else { continue }
+        let is_better = if best is .Some(b) {
+            if page == s.held_sound { false } else if id == s.held_sound { true }
+            else if x.is_playing != b.is_playing { x.is_playing } else { x.at > b.at }
+        } else { true }
+        if !is_better { continue }
+        page = id.clone()
+        best = .Some(x)
+    }
+    let .Some(x) = best else { return .None }
+    let .Some(n) = s.trail.page(page) else { return .None }
+    let title = moves.display_title(n.icon, n.title)
+    .Some(Playing { page, title, url: n.url.clone(), favicon: n.favicon.clone(), is_playing: x.is_playing })
+}
+fn paused_at(s: face.State, page: str) -> i64 { if s.sounds.get_cloned_str(page) is .Some(x) { x.paused_at } else { 0 } }
+/// Only for a page that is known to have a sound.
+fn hold_sound(mut s: face.State, page: str, is_playing: bool) {
+    let now = s.now
+    let _ = s.sounds.modify(page) { mut x =>
+        x.is_playing = is_playing
+        x.at = now
+    }
+}
+
+/// Asks every page that is alive for its sound, so that `s.sounds` is right.
+pub fn ask_for_sound(mut s: face.State) {
+    for id in alive(s) {
+        // The answer to a button must not be mixed up with this.
+        if s.desk.players.get_view_str(id) is .Some(p) { if p.task.ask is .Control(_) { continue } }
+        ask_player(mut s, id, .ProbeMedia)
+    }
+}
+/// Plays, pauses or stops the sound of `sound(s)`, or goes to its next or previous piece.
+pub fn control_sound(mut s: face.State, m: page_scripts.Media) {
+    let .Some(x) = sound(s) else { return }
+    s.held_sound = x.page.clone()
+    let at = match m { .Pause | .Stop => s.now, .Play => 0, _ => paused_at(s, x.page) }
+    let _ = s.sounds.modify(x.page) { mut y => y.paused_at = at }
+    ask_player(mut s, x.page, .Control(m))
+}
+fn ask_player(mut s: face.State, page: str, ask: page_scripts.Ask) {
+    s.desk.players_asked += 1
+    let task = page_scripts.new_task(s.scripts, ask)
+    let run = task.script()
+    s.desk.players.insert(page.clone(), Player { n: s.desk.players_asked, task })
+    run_player(mut s, page, run)
+}
+fn run_player(mut s: face.State, page: str, run: page_scripts.Run) {
+    let n = if s.desk.players.get_view_str(page) is .Some(p) { p.n } else { return }
+    s.ask(.Player { page: page.clone(), n, run: run.clone() })
+}
+fn on_player(mut s: face.State, page: str, n: u64, said: Option<std.json.Value>) {
+    let url = if s.pages.get_view_str(page) is .Some(p) { p.look.url.clone() } else { return }
+    let files = s.scripts.clone()
+    let next: Option<page_scripts.Next> = .None
+    let ask: page_scripts.Ask = .ProbeMedia
+    let _ = s.desk.players.modify(page) { mut p => if p.n == n {
+        ask = p.task.ask.clone()
+        next = .Some(p.task.on_answer(files, said, url))
+    } }
+    let .Some(next) = next else { return }
+    match next {
+        .Run(r) => run_player(mut s, page, r)
+        .Done(answer) => {
+            let _ = s.desk.players.shift_remove(page)
+            match answer {
+                .Players { has_media, is_playing } => probed(mut s, page, is_playing)
+                .Media(status) => if ask is .Control(m) { controlled(mut s, page, m, status) }
+                _ => {}
+            }
+        }
+    }
+}
+/// The page only knows of the players in it, and the engine hears every sound.
+fn probed(mut s: face.State, page: str, is_playing: bool) {
+    let is_heard = if s.pages.get_view_str(page) is .Some(p) { p.look.is_playing } else { false }
+    let is_on = is_playing || (is_heard && s.now - paused_at(s, page) >= JUST_PAUSED_MS)
+    if s.sounds.get_cloned_str(page) is .Some(x) {
+        if x.is_playing == is_on { return }
+        let at = if is_on { s.now } else { x.at }
+        s.sounds.insert(page.clone(), face.Sound { is_playing: is_on, at, paused_at: x.paused_at })
+    } else if is_on { s.sounds.insert(page.clone(), face.Sound { is_playing: true, at: s.now }) }
+}
+fn controlled(mut s: face.State, page: str, m: page_scripts.Media, status: str) {
+    match status {
+        "" | "unavailable" => match m {
+            .Next => s.show_key("This page has no next button", "N")
+            .Previous => s.show_key("This page has no previous button", "B")
+            .Play => s.show_key("This page did not start to play", "P")
+            .Pause => s.show_key("Nothing to pause here", "P")
+            .Stop => s.show_key("Nothing to stop here", "Z")
+        }
+        "advanced" => {}
+        "stopped" => { let _ = s.sounds.shift_remove(page) }
+        _ => hold_sound(mut s, page, status == "played")
+    }
+}
+
+/// Mutes a page, or gives it its sound back.
+pub fn toggle_mute(mut s: face.State, page: str) { let _ = muted.toggle(mut s.muted, page) }
+fn mute_others(mut s: face.State, page: str) {
+    let sounds = [muted.Sound { page: id.clone(), is_playing: is_heard(s, id) } for id in alive(s)]
+    let a = muted.toggle_others(mut s.muted, page, sounds)
+    let pages = "${a.count} other ${if a.count == 1 { "page" } else { "pages" }}"
+    let does = if a.count == 0 { "No other page plays sound" } else if a.is_muted { "Muted $pages" } else { "Unmuted $pages" }
+    s.show_key(does, "Alt+Shift+M")
+}
+fn is_heard(s: face.State, page: str) -> bool { if s.pages.get_view_str(page) is .Some(p) { p.look.is_playing } else { false } }

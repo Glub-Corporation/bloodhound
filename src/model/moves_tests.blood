@@ -1,0 +1,46 @@
+namespace moves
+
+test "W goes from browsing to the tiles, to the Workspaces and back" {
+    assert(Overview.Closed.next() == .Tiles)
+    assert(Overview.Tiles.next() == .Workspaces)
+    assert(Overview.Workspaces.next() == .Closed)
+}
+test "the overview starts on the active tile, or the first one there is" {
+    let l = samples.layout([["trail-1", "trail-2"], ["trail-3"]])
+    l.active = "tile-pane-3"
+    assert(first_pane(l) == "tile-pane-3")
+    l.active = "gone"
+    let _ = l.columns.modify("tile-column-1") { mut c => c.active = "tile-pane-2" }
+    assert(first_pane(l) == "tile-pane-2")
+    let _ = l.columns.modify("tile-column-1") { mut c => c.active = "" }
+    assert(first_pane(l) == "tile-pane-1")
+    assert(first_pane(trail.Layout {}) == "")
+}
+test "the way to a page begins with the first page of its branch" {
+    let s = trail.new_state()
+    let one = samples.page(mut s, "https://one.test/", "One", "")
+    let two = samples.page(mut s, "https://two.test/", "", one)
+    let three = samples.page(mut s, "https://three.test/", "Three", two)
+    let _ = samples.next_area(mut s, "Garden")
+    let four = samples.page(mut s, "https://four.test/", "Four", "")
+    assert(titles_to(s, three) == ["One", "", "Three"] && titles_to(s, four) == ["Four"])
+    assert(trunk_of(s, three) == one && trunk_of(s, one) == one)
+    assert(trunk_of(s, "") == "" && trunk_of(s, "gone") == "")
+    assert(all_below(s, [one.clone()]) == [one, two, three])
+}
+test "pages that point at each other do not hang it" {
+    let s = trail.new_state()
+    let one = samples.page(mut s, "https://one.test/", "One", "")
+    let two = samples.page(mut s, "https://two.test/", "Two", one)
+    let _ = s.nodes.modify(one) { mut n => n.parent = "trail-2" }
+    let _ = s.nodes.modify(two) { mut n => n.children = ["trail-1"] }
+    assert(trunk_of(s, two) != "")
+    assert(all_below(s, [one]).len() == 2)
+}
+test "it says what links from other apps did" {
+    assert(opened_links(["https://www.linked.test/from-mail"], true) == "Opened from another app on the right: linked.test")
+    assert(opened_links(["https://linked.test/"], false) == "Opened from another app: linked.test")
+    assert(opened_links(["https://a.test/", "https://b.test/"], true) == "Opened 2 links from another app on the right.")
+    assert(opened_links(["https://${std.text.repeat("a", 200)}.test/"], true).len() < 110)
+    assert(display_title("🐸", "Pond") == "🐸 Pond" && display_title("", "Pond") == "Pond")
+}

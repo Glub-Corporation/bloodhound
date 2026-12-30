@@ -1,0 +1,222 @@
+namespace commands
+
+/// `C-S-n` is Ctrl+Shift+N, `A-h` is Alt+H.
+fn key(s: str) -> Key {
+    let k = Key { name: "" }
+    let at: u64 = 0
+    while s.len() - at > 2 && s.byte(at + 1) == '-' {
+        match s.byte(at) {
+            'C' => k.ctrl = true
+            'A' => k.alt = true
+            _ => k.shift = true
+        }
+        at += 2
+    }
+    k.name = s[at..s.len()].clone()
+    k
+}
+fn says(s: str, context: Context) -> Option<Command> {
+    let waiting = ""
+    let c = read(key(s), context, mut waiting)
+    assert waiting == ""
+    c
+}
+fn after(first: str, s: str) -> Option<Command> {
+    let waiting = first.clone()
+    let c = read(key(s), .Normal, mut waiting)
+    assert waiting == ""
+    c
+}
+
+test "help and what opens the big surfaces" {
+    assert says("C-/", .Normal) == .Some(.ToggleHelp)
+    assert says("C-S-?", .MindMap) == .Some(.ToggleHelp)
+    assert says("C-,", .Normal) == .Some(.ToggleSettings)
+    assert says("C-S-N", .Normal) == .Some(.TogglePrivateMode)
+    assert says("T", .Normal) == .Some(.OpenCenterNavigator)
+    assert says("C-h", .Normal) == .Some(.ToggleHistory)
+    assert says("S-H", .Normal) == .Some(.ToggleHistory)
+    assert says("S-B", .Normal) == .Some(.ToggleSiteBlocking)
+    assert says("D", .Normal) == .Some(.ToggleDownloads)
+    assert says("C-f", .Normal) == .Some(.OpenFind)
+    assert says("W", .Normal) == .Some(.ToggleTileOverview)
+    assert says("C-A-m", .Normal) == .Some(.OpenMonitorPicker)
+    assert says("C-S-m", .Normal) == .Some(.OpenMonitorPicker)
+    for k in ["C-j", "C-s", "C-o", "C-m", "C-n", "C-t", "C-S-L"] { assert says(k, .Normal).is_none() }
+}
+
+test "keys while browsing, and pairs of them" {
+    assert says("j", .Normal) == .Some(.Scroll(.Down))
+    assert says(" ", .Normal) == .Some(.Scroll(.PageDown))
+    assert says("S- ", .Normal) == .Some(.Scroll(.PageUp))
+    assert says("$$", .Normal) == .Some(.ScrollTo(.Right))
+    let waiting = ""
+    assert read(key("g"), .Normal, mut waiting).is_none()
+    assert waiting == "g"
+    assert read(key("g"), .Normal, mut waiting) == .Some(.ScrollTo(.Top))
+    assert waiting == ""
+    assert after("]", "]") == .Some(.NextPage)
+    assert after("[", "[") == .Some(.PreviousPage)
+    assert after("g", "u") == .Some(.NavigateUpPath)
+    // Not a pair, and the second key does not count on its own either.
+    assert after("g", "j").is_none()
+    assert after("]", "[").is_none()
+    assert after("g", "]").is_none()
+    for k in ["f", "F"] { assert says(k, .Normal) == .Some(.StartHints(.TileSpawn)) }
+    assert says("i", .Normal) == .Some(.StartHints(.Action))
+    assert says("t", .Normal) == .Some(.StartRootTile)
+    assert says("O", .Normal).is_none()
+}
+
+test "letters on a page" {
+    assert says("Tab", .Hints) == .Some(.SwitchHints)
+    assert says("Backspace", .Hints) == .Some(.HintBackspace)
+    assert says("a", .Hints) == .Some(.HintInput('A'))
+    assert says("7", .Hints) == .Some(.HintInput('7'))
+    assert says("Enter", .Hints).is_none()
+    assert says("é", .Hints).is_none()
+    assert says("Escape", .Hints) == .Some(.CloseSurface)
+}
+
+test "tiles while browsing" {
+    assert says("A-l", .Normal) == .Some(.FocusTile(.Right))
+    assert says("A-ArrowUp", .Normal) == .Some(.FocusTile(.Up))
+    assert says("A-w", .Normal) == .Some(.CloseActiveTile)
+    assert says("A-h", .Insert) == .Some(.FocusTile(.Left))
+    assert says("A-S-L", .Normal) == .Some(.ResizeTile(.Right))
+    assert says("A-S-ArrowUp", .Normal) == .Some(.ResizeTile(.Up))
+    assert says("A-Enter", .Normal) == .Some(.ToggleTileFullscreen)
+    assert says("A-=", .Normal) == .Some(.ResetTileSizes)
+    assert says("C-A-l", .Normal) == .Some(.SwapTile(.Right))
+    assert says("C-A-ArrowUp", .Insert) == .Some(.SwapTile(.Up))
+    for k in ["A-S-W", "A-f", "A-g"] { assert says(k, .Normal).is_none() }
+}
+
+test "the side for a new tile" {
+    assert says("Enter", .TileDirection) == .Some(.OpenTileSpawnInCurrent)
+    assert says("h", .TileDirection) == .Some(.ChooseTileDirection(.Left))
+    assert says("ArrowDown", .TileDirection) == .Some(.ChooseTileDirection(.Down))
+    for k in ["x", "S-H", "A-h"] { assert says(k, .TileDirection).is_none() }
+}
+
+test "the overview of tiles" {
+    assert says("T", .TileOverview) == .Some(.OpenCenterNavigator)
+    assert says("S-W", .TileOverview) == .Some(.ToggleTileOverview)
+    assert says("ArrowRight", .TileOverview) == .Some(.MoveOverviewSelection(.Right))
+    assert says("h", .TileOverview) == .Some(.MoveOverviewSelection(.Left))
+    assert says("Enter", .TileOverview) == .Some(.ActivateOverviewSelection)
+    assert says("-", .TileOverview) == .Some(.ZoomOverviewOut)
+    for k in ["x", "Delete", "Backspace"] { assert says(k, .TileOverview) == .Some(.CloseOverviewTile) }
+    assert says("m", .TileOverview) == .Some(.StartOverviewTileMove)
+    assert says("s", .TileOverview) == .Some(.StashOverviewTile)
+    assert says("e", .TileOverview) == .Some(.ToggleOverviewLayoutEditing)
+    assert says("i", .TileOverview) == .Some(.OpenSiteControls)
+    assert says("S-L", .TileOverview) == .Some(.SwapTile(.Right))
+    assert says("A-l", .TileOverview) == .Some(.ResizeTile(.Right))
+    assert says("0", .TileOverview) == .Some(.ResetTileSizes)
+    for k in ["S-X", "A-S-L", "C-x", "A-Enter"] { assert says(k, .TileOverview).is_none() }
+}
+
+test "Workspaces" {
+    assert says("T", .MindMap) == .Some(.OpenCenterNavigator)
+    assert says("W", .MindMap) == .Some(.ToggleTileOverview)
+    assert says("ArrowRight", .MindMap) == .Some(.MoveMindMapSelection(.Right))
+    assert says("K", .MindMap) == .Some(.MoveMindMapSelection(.Up))
+    assert says("Enter", .MindMap) == .Some(.ActivateMindMapSelection)
+    assert says("-", .MindMap) == .Some(.ZoomOverviewOut)
+    assert says("=", .MindMap) == .Some(.ZoomOverviewIn)
+    assert says("S-+", .MindMap) == .Some(.FocusMindMapRoot)
+    assert says("n", .MindMap) == .Some(.CreateMindMapBranch)
+    for k in ["a", "S-A"] { assert says(k, .MindMap) == .Some(.NewArea) }
+    assert says("r", .MindMap) == .Some(.RenameWorkspace)
+    for k in ["c", "S-C"] { assert says(k, .MindMap) == .Some(.ToggleWorkspaceStash) }
+    assert says("s", .MindMap) == .Some(.ToggleStashFocus)
+    for k in ["A-m", "e"] { assert says(k, .MindMap).is_none() }
+}
+
+test "typing in a page keeps its letters, except escape" {
+    for k in ["j", "g", "T", "Enter"] { assert says(k, .Insert).is_none() }
+    assert says("Escape", .Insert) == .Some(.FocusBrowser)
+}
+
+test "a page is muted, or the others, wherever a page can be seen" {
+    for context in [Context.Normal, Context.Insert, Context.TileOverview] {
+        assert says("A-m", context) == .Some(.ToggleMute)
+        assert says("A-S-M", context) == .Some(.ToggleMuteOthers)
+    }
+    assert says("m", .TileOverview) == .Some(.StartOverviewTileMove)
+}
+
+test "finding, and surfaces that read their own keys" {
+    assert says("Enter", .Find) == .Some(.FindNext)
+    assert says("S-Enter", .Find) == .Some(.FindPrevious)
+    assert says("j", .Find).is_none()
+    for context in [Context.CenterNavigator, Context.Help, Context.History] {
+        assert says("j", context).is_none()
+        assert says("Escape", context) == .Some(.CloseSurface)
+    }
+}
+
+test "search and address from the interface" {
+    let s = Keys {}
+    let at = Where { context: .Normal }
+    assert s.unused(key("C-k"), at) == .Run(.OpenCenterSearch)
+    assert s.unused(key("C-l"), at) == .Run(.OpenUrl)
+}
+
+test "closed pages come back over Page Control, which gets the other keys" {
+    let s = Keys {}
+    let at = Where { context: .CenterNavigator }
+    assert s.taken(key("C-z"), at) == .Run(.ReopenClosed)
+    assert s.taken(key("C-S-T"), at) == .Run(.ReopenClosed)
+    assert s.taken(key("C-S-M"), at) == .Run(.OpenMonitorPicker)
+    for k in ["j", "Escape", "C-k", "C-/"] { assert s.taken(key(k), at) == .ForNavigator }
+    // Escape that Page Control did not use still closes it.
+    assert s.unused(key("Escape"), at) == .Run(.CloseSurface)
+}
+
+test "what the corner says" {
+    assert hud(.OpenCenterSearch) == .Some(Hud { action: "Search pages", combo: "Ctrl+K", shown_for: 1400 })
+    assert hud(.SwapTile(.Left)) == .Some(Hud { action: "Swap tile with neighbor", combo: "Ctrl+Alt+HJKL" })
+    assert hud(.Reload).is_none()
+}
+
+test "letters belong to the field with the caret" {
+    let s = Keys {}
+    assert s.unused(key("g"), Where { context: .Normal }) == .Nothing
+    assert s.unused(key("j"), Where { context: .Normal, is_typing: true }) == .Nothing
+    assert s.unused(key("C-k"), Where { context: .Normal, is_typing: true }) == .Nothing
+    // Typing between the two keys of a pair does not part them.
+    assert s.unused(key("g"), Where { context: .Normal }) == .Run(.ScrollTo(.Top))
+}
+
+test "a dialog holds the commands, except escape and the key that opened it" {
+    let s = Keys { waiting: "g" }
+    let at = Where { context: .Normal, is_held: true }
+    assert s.taken(key("C-k"), at) == .Nothing
+    assert s.waiting == ""
+    assert s.unused(key("C-k"), at) == .Nothing
+    assert s.taken(key("Escape"), at) == .Run(.CloseSurface)
+    let help = Where { context: .Help, is_held: true, closing: .Some(.ToggleHelp) }
+    assert s.taken(key("C-/"), help) == .Run(.ToggleHelp)
+    assert s.taken(key("C-h"), help) == .Nothing
+    let history = Where { context: .History, is_held: true, closing: .Some(.ToggleHistory) }
+    assert s.taken(key("C-h"), history) == .Run(.ToggleHistory)
+    // The letter alone is for the dialog.
+    assert s.taken(key("S-H"), history) == .Nothing
+    assert s.unused(key("C-h"), history) == .Nothing
+}
+
+test "without a page only what needs none" {
+    let s = Keys {}
+    let at = Where { context: .Normal, has_page: false }
+    for k in ["j", "f", "A-h", "C-f", "C-A-j", "A-m"] { assert s.taken(key(k), at) == .Nothing }
+    assert s.taken(key("t"), at) == .Run(.StartRootTile)
+    assert s.taken(key("o"), at) == .Run(.SearchInTile)
+    assert s.taken(key("W"), at) == .Run(.ToggleTileOverview)
+    assert s.taken(key("T"), at) == .Run(.OpenCenterNavigator)
+    assert s.taken(key("C-z"), at) == .Run(.ReopenClosed)
+    let map = Where { context: .MindMap, has_page: false }
+    assert s.taken(key("n"), map) == .Run(.CreateMindMapBranch)
+    assert s.taken(key("/"), map) == .Nothing
+}

@@ -1,0 +1,105 @@
+/// Suggestions under the address fields, and the choice of search engine. Part of the main run: it needs
+/// the history that run has made, read back from its file after the restart.
+namespace glub.selftest
+
+/// Ctrl+L, then `words` in place of the address that is there.
+fn Test.type_in_address_box(t: Test, words: str) needs { std.Unsafe, win.Win, Os } {
+    t.hold([VK_CONTROL], 0x4C)
+    let _ = t.until_panel(.Address) && t.until_typing()
+    t.hold([VK_CONTROL], 0x41)
+    t.type_text(words)
+}
+
+fn Test.suggestions(mut t: Test) needs { std.Unsafe, win.Win, Os } {
+    // --- a page that is already open, asked for from a new tile ---
+    let here = t.open("/keys?pond")
+    let before = t.pages().len()
+    t.key(0x54) // t, then j for "below"
+    t.key(0x4A)
+    let _ = t.until_start_field()
+    t.idle(500)
+    let empty = show_rect(t.place(t.on()))
+    t.type_text("localhost")
+    let _ = t.until_list()
+    for _ in 0..9u64 { t.key(0x28) }
+    t.shot("suggest-1-short-tile")
+    // Half a tile is not enough for every row, so the list scrolls to the one that is chosen.
+    let list = t.place("Suggestions")
+    let row = t.place(t.chosen_offer())
+    let n = t.state { s => s.start.items.len() }
+    let fits = height(row) > 0 && list.bottom <= height(window.client(t.a.hwnd)) && row.top >= list.top && row.bottom <= list.bottom
+    t.check("a long list stays inside a short tile, with the chosen row in view", fits && n == 6, "$n ${show_rect(list)} ${show_rect(row)} ${t.words_of("Suggestions")}")
+    t.hold([VK_CONTROL], 0x41)
+    t.type_text("keys?pond")
+    let listed = t.until_list()
+    t.idle(300)
+    t.shot("suggest-1b-new-tile")
+    let rows = t.words_of("Suggestions")
+    t.check("typing in a new tile offers the open page, and says it is open", listed && rows.contains("Keys") && rows.contains("Go to open page"), rows)
+    t.check("nothing is chosen for the user, and nothing moves", t.chosen_offer() == "" && show_rect(t.place(t.on())) == empty, "${t.chosen_offer()} ${show_rect(t.place(t.on()))} $empty")
+    t.key(0x1B)
+    t.check("Escape closes the list and keeps the field", !t.is_list_open() && t.is_on_start_field(), t.words_of("Suggestions"))
+    t.key(0x28)
+    let was_open = t.is_list_open()
+    t.key(0x09)
+    t.idle(200)
+    t.check("Tab closes the list, which would lie over what comes next", was_open && !t.is_list_open() && t.on() == "Go", "$was_open ${t.on()}")
+    t.hold([VK_SHIFT], 0x09)
+    t.idle(200)
+    t.key(0x28)
+    t.check("Down opens it again on the first row", t.chosen_offer().contains("Go to open page"), t.chosen_offer())
+    t.key(0x0D)
+    t.idle(1200)
+    let hits = t.pages_hit("/keys?pond").len()
+    t.shot("suggest-2-went-there")
+    t.check("Enter goes to that page, without a second copy or an empty tile", focused(t) == here.id && t.pages().len() == before && hits == 1, "${focused(t)} ${here.id} ${t.pages().len()} $before $hits")
+
+    // --- a page from history, in the address box ---
+    t.type_in_address_box("target?second")
+    let offered = t.until_list()
+    t.key(0x28)
+    t.idle(300)
+    t.shot("suggest-3-address-box")
+    let chosen = t.chosen_offer()
+    t.check("the address box offers history after a restart, under the page's own title", offered && chosen.contains("Target ") && chosen.contains("History"), "$chosen / ${t.words_of("Suggestions")}")
+    t.key(0x0D)
+    let p = t.expect_page("/target?second")
+    t.check("a page from history opens in the same tile", p.id == here.id, "${p.id} ${here.id}")
+    t.search_engine()
+}
+
+/// Nothing answers at .invalid, so no words leave this PC.
+fn Test.search_engine(mut t: Test) needs { std.Unsafe, win.Win, Os } {
+    t.hold([VK_CONTROL], 0xBC) // Ctrl+,
+    let _ = t.until_panel(.Settings)
+    t.idle(300)
+    let _ = t.go_on("Search engine")
+    t.key(0x23) // End: the last choice
+    t.key(0x09)
+    t.type_text("https://search.invalid/find?q=%s")
+    t.idle(300)
+    t.shot("suggest-4-search-engine")
+    t.check("Settings takes another search address by keyboard", t.shows("Searches go to search.invalid"), t.panel_words())
+    t.key(0x1B)
+    t.idle(400)
+    t.type_in_address_box("target")
+    let listed = t.until_list()
+    t.key(0x0D)
+    t.idle(900)
+    t.check("Enter with nothing chosen searches for the typed word there", listed && t.sources().contains("https://search.invalid/find?q=target"), t.sources())
+
+    // --- private mode ---
+    t.hold([VK_CONTROL, VK_SHIFT], 0x4E)
+    let private = t.until_private(true)
+    t.idle(900)
+    t.type_in_address_box("target")
+    t.idle(600)
+    t.shot("suggest-5-private")
+    t.check("private mode offers nothing from normal browsing", private && !t.is_list_open() && t.value() == "target", "${t.value()} ${t.words_of("Suggestions")}")
+    t.key(0x1B)
+    // What runs next expects the normal Workspace.
+    t.hold([VK_CONTROL, VK_SHIFT], 0x4E)
+    let left = t.until_private(false)
+    t.check("the same keys leave private mode", left, "")
+    t.idle(900)
+}

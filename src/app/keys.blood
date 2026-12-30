@@ -1,0 +1,128 @@
+/// Which keys belong to Glub and which belong to the page. `desk` decides what they do.
+namespace keys
+
+@derive(Copy, Eq)
+pub enum Mode { Normal, Insert, Hints, CenterNavigator, TileDirection, TileOverview, MindMap, Passthrough }
+
+/// Whether this key is for Glub, and not for the surface that has the keyboard.
+pub fn shortcut(k: commands.Key, mode: Mode) -> bool {
+    let lower = std.text.ascii_lower_str(k.name)
+    k.ctrl && (k.alt || k.shift) && lower == "m" || is_glub_key(k, lower, mode)
+}
+/// Shortcuts that work anywhere but only need catching while a page has the keyboard.
+pub fn page_shortcut(k: commands.Key) -> bool { k.ctrl && !k.alt && !k.meta && std.text.ascii_lower_str(k.name) == (if k.shift { "n" } else { "," }) }
+/// Moves the keyboard to a site's question. It is only Glub's while there is one.
+pub fn permission_shortcut(k: commands.Key) -> bool { k.alt && !k.ctrl && !k.meta && !k.shift && (k.name == "p" || k.name == "P") }
+
+fn is_direction(key: str) -> bool {
+    match key {
+        "h" | "j" | "k" | "l" | "ArrowLeft" | "ArrowDown" | "ArrowUp" | "ArrowRight" => true
+        _ => false
+    }
+}
+fn is_letter(key: str) -> bool { key.len() == 1 && std.text.is_ascii_alpha(key.byte(0)) }
+
+fn is_glub_key(k: commands.Key, lower: str, mode: Mode) -> bool {
+    // Letters ignore case; named keys such as ArrowLeft keep their exact name.
+    let key = if k.name.len() == 1 { lower.clone() } else { k.name.clone() }
+
+    if k.ctrl {
+        let anywhere = match lower {
+            "/" | "?" | "2" | "f" | "h" | "k" => true
+            _ => false
+        }
+        if anywhere || !k.shift && lower == "l" { return true }
+        // Text can be typed in these two modes, and there Ctrl+Z is to undo.
+        if lower == "z" { return mode != .Insert && mode != .Passthrough }
+        // So reopening a closed page has a key that also works while typing, and right after the last page closed.
+        if k.shift && !k.alt && lower == "t" { return true }
+    }
+    if k.alt && !k.meta && !(k.ctrl && k.shift) {
+        if is_direction(key) { return true }
+        if !k.ctrl && !k.shift && (key == "Enter" || key == "=" || key == "w") { return true }
+        if !k.ctrl && key == "m" { return true } // mute, and with Shift the other pages
+    }
+    if k.alt || k.ctrl || k.meta { return false }
+
+    match mode {
+        .Passthrough => false
+        .Insert => key == "Escape"
+        .Hints => match key {
+            "Escape" | "Backspace" | "Tab" => true
+            _ => is_letter(key) || key.len() == 1 && std.text.is_ascii_digit(key.byte(0))
+        }
+        .CenterNavigator => match key {
+            "Escape" | "Enter" | "Backspace" | "ArrowDown" | "ArrowUp" => true
+            _ => is_letter(key)
+        }
+        .TileDirection => key == "Escape" || key == "Enter" || is_direction(k.name)
+        .TileOverview => is_overview_key(k, key)
+        .MindMap => is_overview_key(k, key) || key == "c" || key == "n"
+        .Normal => match k.name {
+            "Escape" | "Tab" | "Backspace" | "B" | "D" | "H" | "T" | "W" | "F" | "G" | "N" | "R" | " " | "$" | "+" | "-" | "=" | "/" | "0" | "[" | "]" => true
+            "d" | "f" | "g" | "h" | "i" | "j" | "k" | "l" | "n" | "o" | "r" | "t" | "u" => true
+            _ => false
+        }
+    }
+}
+fn is_overview_key(k: commands.Key, key: str) -> bool {
+    match k.name {
+        "D" | "T" | "W" => return true
+        _ => {}
+    }
+    match key {
+        "Escape" | "Enter" | "-" | "+" | "=" | "Delete" | "Backspace" | "x" => true
+        _ => is_direction(key)
+    }
+}
+
+pub const SHIFT: u64 = 0x10
+pub const CONTROL: u64 = 0x11
+/// Alt.
+pub const MENU: u64 = 0x12
+const RIGHT_MENU: u64 = 0xA5
+
+/// A key of Windows by the name that browsers have for it, using the keyboard layout and state given.
+pub fn from_vk(vk: u32, scan: u32, state: [u8]) -> commands.Key needs { win.Win } {
+    let ctrl = is_down(state, CONTROL)
+    let alt = is_down(state, MENU)
+    let shift = is_down(state, SHIFT)
+    let meta = is_down(state, 0x5B) || is_down(state, 0x5C)
+    let named = match vk {
+        0x1B => "Escape"
+        0x0D => "Enter"
+        0x09 => "Tab"
+        0x08 => "Backspace"
+        0x2E => "Delete"
+        0x25 => "ArrowLeft"
+        0x27 => "ArrowRight"
+        0x26 => "ArrowUp"
+        0x28 => "ArrowDown"
+        0x20 => " "
+        0x24 => "Home"
+        0x23 => "End"
+        0x21 => "PageUp"
+        0x22 => "PageDown"
+        _ => ""
+    }
+    if !named.is_empty() { return commands.Key { name: named, alt, ctrl, shift, meta } }
+    // AltGr arrives as Ctrl+Alt. When it types a character it is not a shortcut.
+    if ctrl && is_down(state, RIGHT_MENU) {
+        let typed = character(vk, scan, state)
+        if !typed.is_empty() { return commands.Key { name: typed, shift, meta } }
+    }
+    let plain = state.to_vec()
+    for v in [CONTROL, MENU, 0xA2, 0xA3, 0xA4, RIGHT_MENU] { plain[v] = 0 }
+    commands.Key { name: character(vk, scan, plain), alt, ctrl, shift, meta }
+}
+fn is_down(state: [u8], key: u64) -> bool { state[key] & 0x80 != 0 }
+
+/// Empty when the key types nothing.
+fn character(vk: u32, scan: u32, state: [u8]) -> str needs { win.Win } {
+    let units: Vec<u16> = Vec.filled(8, 0)
+    // 4 = do not change the keyboard state, so dead keys still work for the page.
+    let n = win.Win.key_text(vk, scan, state, mut units, 8, 4, win.Win.keyboard_layout(0))
+    if n <= 0 { return "" }
+    for i in 0..n.to_u64() { if units[i] < 0x20 || units[i] >= 0x7F && units[i] < 0xA0 { return "" } }
+    win.text_of(units.view_of()[0..n.to_u64()])
+}

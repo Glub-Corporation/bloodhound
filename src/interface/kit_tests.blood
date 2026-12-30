@@ -1,0 +1,255 @@
+namespace kit.tests
+
+@derive(Eq, Show) enum Msg { Close, One, Never, Check, Choose(u64), Typed(str) }
+struct App { look: theme.Look, last: Option<Msg>, count: u64, at: u64, checked: bool, typed: str }
+
+const HIGH: f32 = 600.0
+
+fn draw(s: App, mut v: ui.View<Msg>) {
+    let l = s.look
+    kit.backdrop(mut v, "d", l, .Close) { mut v =>
+        kit.panel(mut v, "p", kit.Panel { title: "A dialog", icon: "icon:x", w: .Fixed { pt: 500.0 } }, l) { mut v =>
+            kit.button(mut v, "one", "One", .Soft, l, .One)
+            kit.button(mut v, "never", "Never", .Soft, l, .Never, false)
+            kit.check(mut v, "check", s.checked, "Check", "", 500.0, l, .Check)
+            kit.field(mut v, "field", "Name", s.typed, .Boxed, l) { move text => .Typed(text) }
+            kit.scroll(mut v, "list", l, ui.Insets.zero(), 0.0, .Fixed { pt: 100.0 }) { mut v =>
+                for i in 0..12u64 { kit.row(mut v, "row$i", "Row $i", .Pick, i == s.at, l,
+                    .Choose(i)) { mut v => kit.row_words(mut v, "w", "Row $i", "", 300.0, l) } }
+            }
+        }
+    }
+}
+fn on(mut s: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match msg {
+        .Check => { s.checked = !s.checked }
+        .Choose(i) => { s.at = i }
+        .Typed(text) => { s.typed = text.clone() }
+        _ => {}
+    }
+    s.last = .Some(msg)
+    s.count += 1
+    move cmds
+}
+
+fn app() -> App { App { look: theme.default_look(), last: .None, count: 0, at: 0, checked: false, typed: "" } }
+fn scene() -> ui.Scene<Msg> {
+    let w = ui.Scene.open<Msg>(256, 800.0, HIGH)
+    w.prefer(.Instant)
+    w
+}
+/// What the layer of the app does for every frame, twice, so that what was scrolled or ringed is drawn too.
+fn step(mut w: ui.Scene<Msg>, mut s: App) {
+    let shell = ui.FakeShell {}
+    for _ in 0..3u64 {
+        let _ = w.step_with(s, mut shell, ui.OutlineText {}, draw)
+        kit.follow(mut w, mut s.look)
+    }
+}
+fn panel() -> ui.Id { ui.Id.root().child("d").child("middle").child("p") }
+fn list() -> ui.Id { panel().child("list").child("area") }
+fn row(i: u64) -> ui.Id { list().child("row$i") }
+fn place(w: ui.Scene<Msg>, id: ui.Id) -> ui.Rect { w.rect_of(id) ?? ui.Rect.zero() }
+fn click(mut w: ui.Scene<Msg>, mut s: App, x: f32, y: f32) {
+    w.input_with(mut s, .Move { x, y }, draw, on)
+    w.input_with(mut s, .Down { x, y }, draw, on)
+    w.input_with(mut s, .Up { x, y }, draw, on)
+    step(mut w, mut s)
+}
+fn click_on(mut w: ui.Scene<Msg>, mut s: App, id: ui.Id) {
+    let r = place(w, id)
+    click(mut w, mut s, r.x + r.w / 2.0, r.y + r.h / 2.0)
+}
+fn press(mut w: ui.Scene<Msg>, mut s: App, key: ui.KeyIn) {
+    w.input_with(mut s, .Key { key }, draw, on)
+    step(mut w, mut s)
+}
+fn is_in_view(w: ui.Scene<Msg>, id: ui.Id) -> bool {
+    let area = place(w, list())
+    let r = place(w, id)
+    r.h > 0.0 && r.y >= area.y - 0.1 && r.y + r.h <= area.y + area.h + 0.1
+}
+
+test "a press with the mouse says what the control was given, and leaves no ring" {
+    let s = app()
+    let w = scene()
+    step(mut w, mut s)
+    click_on(mut w, mut s, panel().child("one"))
+    assert s.last == .Some(.One)
+    assert s.look.seen.focus.is_none()
+    click_on(mut w, mut s, panel().child("check"))
+    assert s.checked
+    click_on(mut w, mut s, row(1))
+    assert s.at == 1
+}
+test "a control that is off cannot be pressed" {
+    let s = app()
+    let w = scene()
+    step(mut w, mut s)
+    click_on(mut w, mut s, panel().child("never"))
+    assert s.count == 0
+}
+test "beside a dialog is a press" {
+    let s = app()
+    let w = scene()
+    step(mut w, mut s)
+    click(mut w, mut s, 5.0, 5.0)
+    assert s.last == .Some(.Close)
+}
+test "a press between the controls of a dialog does nothing" {
+    let s = app()
+    let w = scene()
+    step(mut w, mut s)
+    let r = place(w, panel())
+    click(mut w, mut s, r.x + r.w - 20.0, r.y + 20.0)
+    click(mut w, mut s, r.x + r.w - 20.0, r.y + 70.0)
+    assert s.count == 0
+}
+test "Enter and Space press the control with the ring" {
+    let s = app()
+    let w = scene()
+    step(mut w, mut s)
+    w.input_with(mut s, .Focus { id: panel().child("one") }, draw, on)
+    step(mut w, mut s)
+    assert s.look.seen.focus == panel().child("one")
+    press(mut w, mut s, .Enter)
+    assert s.last == .Some(.One) && s.count == 1
+    press(mut w, mut s, .Space)
+    assert s.count == 2
+    w.input_with(mut s, .Focus { id: panel().child("check") }, draw, on)
+    press(mut w, mut s, .Space)
+    assert s.checked
+}
+test "a field takes what is typed" {
+    let s = app()
+    let w = scene()
+    step(mut w, mut s)
+    click_on(mut w, mut s, panel().child("field"))
+    w.input_with(mut s, .Commit { text: "ab" }, draw, on)
+    step(mut w, mut s)
+    assert s.typed == "ab"
+    assert s.look.seen.focus == panel().child("field").child("in").child("text")
+}
+test "the selected row is scrolled to, and no further than needed" {
+    let s = app()
+    let w = scene()
+    step(mut w, mut s)
+    assert w.scroll_of(list()) == 0.0
+    s.at = 1
+    w.invalidate()
+    step(mut w, mut s)
+    assert w.scroll_of(list()) == 0.0
+    s.at = 7
+    w.invalidate()
+    step(mut w, mut s)
+    assert is_in_view(w, row(7)) && !is_in_view(w, row(3))
+    s.at = 11
+    w.invalidate()
+    step(mut w, mut s)
+    assert is_in_view(w, row(11))
+    s.at = 0
+    w.invalidate()
+    step(mut w, mut s)
+    assert w.scroll_of(list()) == 0.0
+}
+test "a list that was scrolled by hand stays where it is" {
+    let s = app()
+    let w = scene()
+    step(mut w, mut s)
+    let r = place(w, list())
+    w.input_with(mut s, .Wheel { x: r.x + 20.0, y: r.y + 20.0, dy: 60.0 }, draw, on)
+    step(mut w, mut s)
+    let at = w.scroll_of(list())
+    assert at > 0.0
+    step(mut w, mut s)
+    assert w.scroll_of(list()) == at
+}
+test "the bar of a list shows only when there is something to scroll" {
+    let s = app()
+    let w = scene()
+    step(mut w, mut s)
+    let bar = panel().child("list").child("bar").child("thumb")
+    assert w.rect_of(bar) is .Some(_)
+    let short = ui.Scene.open<Msg>(256, 800.0, HIGH)
+    let shell = ui.FakeShell {}
+    for _ in 0..3u64 {
+        let _ = short.step_with(s, mut shell, ui.OutlineText {}, draw_short)
+        kit.follow(mut short, mut s.look)
+    }
+    assert short.rect_of(ui.Id.root().child("list").child("area")) is .Some(_)
+    assert short.rect_of(ui.Id.root().child("list").child("bar").child("thumb")) is .None
+}
+test "a list that is opened again starts at the top" {
+    let s = app()
+    // No row is selected, which would be scrolled to.
+    s.at = 99
+    let w = scene()
+    step(mut w, mut s)
+    kit.scroll_by(mut s.look, 60.0)
+    step(mut w, mut s)
+    assert w.scroll_of(list()) > 0.0
+    let shell = ui.FakeShell {}
+    for _ in 0..2u64 {
+        w.invalidate()
+        let _ = w.step_with(s, mut shell, ui.OutlineText {}, draw_short)
+        kit.follow(mut w, mut s.look)
+    }
+    w.invalidate()
+    step(mut w, mut s)
+    assert w.scroll_of(list()) == 0.0
+}
+fn draw_short(s: App, mut v: ui.View<Msg>) {
+    kit.scroll(mut v, "list", s.look, ui.Insets.zero(), 0.0,
+        .Fixed { pt: 100.0 }) { mut v => kit.note(mut v, "n", "One line.", 300.0, s.look) }
+}
+test "text is cut and broken where it has to be" {
+    let v = ui.View.new<Msg>(64, 800.0, HIGH)
+    let font = ui.Font.sized(12.0, ui.FACE_REGULAR)
+    let whole = "The quick brown fox jumps over the lazy dog"
+    let wide = v.measure_text(whole, font)
+    assert kit.cut(mut v, whole, font, wide + 1.0) == whole
+    let part = kit.cut(mut v, whole, font, wide / 2.0)
+    assert part.ends_with("…") && part.len() < whole.len()
+    assert v.measure_text(part, font) <= wide / 2.0
+    assert kit.cut(mut v, "ÄÄÄÄÄÄÄÄ", font, 30.0).ends_with("…")
+    let lines = kit.lines_of(mut v, "$whole\nNext", font, wide * 0.6)
+    assert lines.len() == 3
+    assert lines[2] == "Next"
+    assert "${lines[0]} ${lines[1]}" == whole
+}
+
+fn draw_question(s: App, mut v: ui.View<Msg>) {
+    let q = kit.Question { title: "Delete it?", text: [kit.Part { text: "It is gone after that." }], safe: "Keep it", yes: if s.checked { "" } else { "Delete" } }
+    kit.question(mut v, "q", q, s.look, 800.0, .Check, .One, .Close)
+}
+fn answer(name: str, only_safe: bool = false) -> App {
+    let s = app()
+    s.checked = only_safe
+    let w = ui.Scene.open<Msg>(256, 800.0, HIGH)
+    w.prefer(.Instant)
+    let shell = ui.FakeShell {}
+    for _ in 0..3u64 { let _ = w.step_with(s, mut shell, ui.OutlineText {}, draw_question) }
+    let r = place(w, ui.Id.root().child("q").child("middle").child("question").child("answers").child(name))
+    if r.w > 0.0 {
+        let (x, y) = (r.x + r.w / 2.0, r.y + r.h / 2.0)
+        w.input_with(mut s, .Down { x, y }, draw_question, on)
+        w.input_with(mut s, .Up { x, y }, draw_question, on)
+    }
+    move s
+}
+test "a question has its two answers, or only the safe one" {
+    assert answer("safe").last == .Some(.One)
+    assert answer("yes").last == .Some(.Close)
+    assert answer("yes", true).last == .None
+    assert answer("safe", true).last == .Some(.One)
+}
+test "a color that is seen through ends up as in a browser" {
+    // Over black, a color at half strength is half of each number, not half of the light.
+    let half = kit.through(0xffffff, 0.5)
+    let numbers = std.f64.pow(half.r.to_f64() * half.a.to_f64(), 1.0 / 2.2)
+    assert (numbers - 0.5).abs() < 0.03
+}
+test "counts have commas" {
+    assert kit.grouped(0) == "0" && kit.grouped(999) == "999" && kit.grouped(1000) == "1,000" && kit.grouped(12345678) == "12,345,678"
+    assert kit.count_of(1, "bookmark") == "1 bookmark" && kit.count_of(1234, "bookmark") == "1,234 bookmarks"
+}

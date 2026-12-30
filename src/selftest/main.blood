@@ -1,0 +1,259 @@
+/// End-to-end checks: the real window, the real interface and real pages, driven by window messages. They run on
+/// a separate desktop that is never shown, so they cannot take the keyboard or mouse from whoever is using the
+/// computer.
+///
+/// Messages are posted to our own window, above Windows' input queue. That covers everything Glub does with a
+/// key, but not the keyboard driver, an IME, or a real pointer.
+///
+/// `tools\glub.cmd selftest` builds it and runs all of it, or the parts that are named.
+namespace glub.selftest
+
+pub fn main() -> u8 needs { std.sys.Env } {
+    let args = std.os.args()
+    let hidden = args.len() > 0 && args[0] == "on-hidden-desktop"
+    let rest = std.text.join(args, " ")
+    provide { Os } { if hidden { Os.run(com_text(rest)) } else { Os.hide(com_text(rest)) } }
+}
+/// What the parts of the test are asked for, as one UTF-16 text.
+fn com_text(s: str) -> Vec<u16> { win.wide(s) }
+
+
+pub extern service Os {
+    // Only the app's own `main` may open unsafe code by itself, and a function that C can call.
+    fn run(@ptr args: [u16]) -> u8 = "glub_selftest_run"
+    fn hide(@ptr args: [u16]) -> u8 = "glub_selftest_hide"
+
+    fn create_desktop(@ptr name: [u16], device: u64, mode: u64, flags: u32, access: u32, security: u64) -> u64 = "CreateDesktopW"
+    fn close_desktop(d: u64) -> i32 = "CloseDesktop"
+    fn std_handle(n: i32) -> u64 = "GetStdHandle"
+
+    fn exit_code(h: u64, mut code: u32) -> i32 = "GetExitCodeProcess"
+    fn stop_process(h: u64, code: u32) -> i32 = "TerminateProcess"
+
+    fn process_id() -> u32 = "GetCurrentProcessId"
+    fn open_process(access: u32, inherit: i32, id: u32) -> u64 = "OpenProcess"
+    fn memory_of(process: u64, @ptr mut to: [u64], n: u32) -> i32 = "K32GetProcessMemoryInfo"
+    fn temp_path(n: u32, @ptr mut to: [u16]) -> u32 = "GetTempPathW"
+
+    fn get_dc(hwnd: u64) -> u64 = "GetDC"
+    fn release_dc(hwnd: u64, dc: u64) -> i32 = "ReleaseDC"
+    fn memory_dc(dc: u64) -> u64 = "CreateCompatibleDC"
+    fn delete_dc(dc: u64) -> i32 = "DeleteDC"
+    fn dib(dc: u64, @ptr info: [u32], usage: u32, mut bits: u64, section: u64, offset: u32) -> u64 = "CreateDIBSection"
+    fn select(dc: u64, o: u64) -> u64 = "SelectObject"
+    fn print_window(hwnd: u64, dc: u64, how: u32) -> i32 = "PrintWindow"
+    fn flush() -> i32 = "GdiFlush"
+    fn top_window(parent: u64) -> u64 = "GetTopWindow"
+    fn next_window(hwnd: u64, how: u32) -> u64 = "GetWindow"
+    fn class_name(hwnd: u64, @ptr mut to: [u16], n: i32) -> i32 = "GetClassNameW"
+    fn title(hwnd: u64, @ptr mut to: [u16], n: i32) -> i32 = "GetWindowTextW"
+    fn set_variable(@ptr name: [u16], value: u64) -> i32 = "SetEnvironmentVariableW"
+    fn set_file_time(file: u64, made: u64, read: u64, mut written: u64) -> i32 = "SetFileTime"
+    fn thread_code(thread: u64, mut code: u32) -> i32 = "GetExitCodeThread"
+    @c_symbol("glub_selftest_cancel") fn on_cancel() -> std.ffi.CFn<fn(u64) -> u32>
+    fn data_object(folder: u64, n: u32, items: u64, inner: u64, id: com.Id, mut out: u64) -> i32 = "SHCreateDataObject"
+    fn clipboard_format(@ptr name: [u16]) -> u32 = "RegisterClipboardFormatW"
+    fn call_proc(proc: u64, hwnd: u64, message: u32, w: u64, l: u64) -> i64 = "CallWindowProcW"
+    fn counter(mut n: i64) -> i32 = "QueryPerformanceCounter"
+    fn map_key(code: u32, how: u32) -> u32 = "MapVirtualKeyW"
+
+    fn start_sockets(version: u16, to: u64) -> i32 = "WSAStartup"
+    fn socket(family: i32, kind: i32, protocol: i32) -> u64 = "socket"
+    fn bind(socket: u64, address: u64, n: i32) -> i32 = "bind"
+    fn listen(socket: u64, n: i32) -> i32 = "listen"
+    fn name_of(socket: u64, to: u64, mut n: i32) -> i32 = "getsockname"
+    fn socket_mode(socket: u64, what: u32, mut value: u32) -> i32 = "ioctlsocket"
+    fn accept(socket: u64, address: u64, n: u64) -> u64 = "accept"
+    fn receive(socket: u64, @ptr mut to: [u8], n: i32, flags: i32) -> i32 = "recv"
+    fn send(socket: u64, @ptr from: [u8], n: i32, flags: i32) -> i32 = "send"
+    fn end_sending(socket: u64, how: i32) -> i32 = "shutdown"
+    fn close_socket(socket: u64) -> i32 = "closesocket"
+    fn socket_error() -> i32 = "WSAGetLastError"
+}
+
+/// How long a run may take, in seconds. Pictures wait for real sites.
+fn limit(what: str) -> u32 { if what.contains("pictures") || what.contains("memory") { 600 } else { 400 } }
+
+@c_fn("glub_selftest_hide")
+pub fn hide(args: u64) -> u8 {
+    provide { std.Unsafe } { provide { win.Win, Os } { on_hidden_desktop(win.text_at(args)) } }
+}
+fn on_hidden_desktop(rest: str) -> u8 needs { std.Unsafe, win.Win, Os } {
+    // What the test itself starts, as setup, as the installed Glub or with a link, is Glub.
+    let root = win.variable("GLUB_TEST_PLACES")
+    if root.is_some() { return glub.run(open.read(win.command_line()), root) }
+    // One for each run, so that several can run at the same time.
+    let place = "GlubTest${Os.process_id()}"
+    let desktop = Os.create_desktop(win.wide(place), 0, 0, 0, 0x1000_0000, 0)
+    let command = win.wide("\"${win.exe_path()}\" on-hidden-desktop $rest")
+    let name = com.lend(place)
+    let out = Os.std_handle(-11)
+    let s = win.Startup { desktop: name, flags: 0x100, output: out, errors: out, ..win.STARTUP }
+    let p = win.Process { process: 0, thread: 0, process_id: 0, thread_id: 0 }
+    if win.Win.create_process(0, mut command, 0, 0, 1, 0, 0, 0, s, mut p) == 0 { return 8 }
+    let code: u32 = 9
+    // It hung. Nothing else ends it.
+    if win.Win.wait(p.process, limit(rest) * 1000) != 0 { let _ = Os.stop_process(p.process, 9) }
+    let _ = win.Win.wait(p.process, 5000)
+    let _ = Os.exit_code(p.process, mut code)
+    if code == 9 { say("FAIL | watchdog: the test hung") }
+    let _ = Os.close_desktop(desktop)
+    code.to_u8()
+}
+
+@c_fn("glub_selftest_run")
+pub fn run(args: u64) -> u8 {
+    provide { std.Unsafe } { provide { win.Win, Os } { on_this_desktop(win.text_at(args).split(" ")) } }
+}
+fn on_this_desktop(args: Vec<str>) -> u8 needs { std.Unsafe, win.Win, Os } {
+    let temp: Vec<u16> = Vec.filled(1024, 0)
+    let n = Os.temp_path(1024, mut temp).to_u64()
+    let dir = files.join(win.text_of(temp.view_of()[0..n]), "glub-selftest-${Os.process_id()}")
+    // Windows gives numbers out again, and a run that was cut short leaves its data.
+    files.remove_tree(dir)
+    let .Some(a) = launch(dir) else {
+        say("FAIL | Glub does not start")
+        return 1
+    }
+    let t = Test { a, failed: 0, dir, site: open_site() }
+    let part = if args.len() > 1 { args[1].clone() } else { "pages" }
+    match part {
+        "pages" => { t.run() }
+        "shell" => { t.shell() }
+        "downloads" => { t.downloads() }
+        "input" => { t.input() }
+        "sleep" => { t.sleep_alone() }
+        "status" => { t.page_status() }
+        "placing" => { t.placing_alone() }
+        "bookmarks" => { t.bookmarks() }
+        "themes" => { t.themes() }
+        "motion" => { t.motion() }
+        "data" => { t.data() }
+        "keyboard" => { t.keyboard() }
+        "tour" => { t.tour() }
+        "docs" => { t.docs() }
+        "blocking" => { t.blocking() }
+        "pictures" => { t.pictures() }
+        "memory" => { t.memory() }
+        "links" => { t.links_alone() }
+        "update" => { t.update() }
+        "permissions" => { t.permissions() }
+        "reader" => { t.reader() }
+        _ => t.check("there is a part called $part", false, "")
+    }
+    // It stops waiting for the engine after eight seconds.
+    let start = win.Win.now()
+    window.shut_down(t.a)
+    let took = win.Win.now() - start
+    t.check("Glub ends at once", took < 5000, "$took ms")
+    say(if t.failed == 0 { "ALL PASSED" } else { "${t.failed} FAILED" })
+    files.remove_tree(t.dir)
+    if t.failed == 0 { 0 } else { 1 }
+}
+
+pub fn say(line: str) needs { std.Unsafe, win.Win, Os } {
+    let done: u32 = 0
+    let bytes = std.bytes.of_str("$line\n")
+    let _ = win.Win.write_file(Os.std_handle(-11), bytes, bytes.len().to_u32(), mut done, 0)
+}
+pub fn launch(dir: str) -> Option<glub.App> needs { std.Unsafe, win.Win } {
+    launch_with(dir, .None)
+}
+pub fn launch_with(dir: str, updates: Option<update.Settings>) -> Option<glub.App> needs { std.Unsafe, win.Win } {
+    // The pictures show Glub as people have it. Every other run keeps to lists of its own.
+    let lists = if win.command_line().contains(.Some("pictures")) { blocking.official_lists() } else { [] }
+    let r = try window.start(window.Options { data: dir.clone(), import: .None, update: updates.clone(), lists, browsers: .Some(files.join(dir, "browsers")), background: false, is_test: true, open: .None })
+    r.ok()
+}
+
+pub struct Test { a: glub.App, failed: u32, dir: str, site: u64 }
+
+pub fn Test.check(mut t: Test, name: str, ok: bool, seen: str) needs { std.Unsafe, win.Win, Os } {
+    if ok { say("pass | $name") } else {
+        t.failed += 1
+        say("FAIL | $name | saw $seen")
+    }
+}
+pub fn Test.idle(t: Test, ms: u64) needs { std.Unsafe, win.Win, Os } {
+    let start = win.Win.now()
+    while win.Win.now() - start < ms { if !t.turn() { return } }
+}
+/// What a script returns, as JSON. `null` when it fails or does not answer in five seconds.
+pub fn Test.eval(t: Test, v: view.View, script: str) -> str needs { std.Unsafe, win.Win, Os } {
+    let said = std.hot.box_new<Option<str>>(.None)
+    let done = com.handler(t.a, slot.ID_EXECUTE_SCRIPT_COMPLETED_HANDLER, .Done(.Test(said)))
+    let text = com.lend(script)
+    let _ = com.call2(v.wv, slot.WV_EXECUTE_SCRIPT, text, done)
+    win.Win.free(text)
+    com.release(done)
+    let start = win.Win.now()
+    let answer: Option<str> = .None
+    while answer.is_none() && win.Win.now() - start < 5000 {
+        let _ = t.turn()
+        answer = std.hot.with_box<Option<str>, Option<str>>(said) { s => s.clone() }
+    }
+    // One that is still to come would write into it, so only then is it kept.
+    if answer.is_some() { std.hot.box_drop<Option<str>>(said) }
+    answer.unwrap_or("null")
+}
+/// The interface has read the Workspaces and is on screen.
+pub fn Test.until_shell(t: Test) -> bool needs { std.Unsafe, win.Win, Os } { t.wait(20_000) { => t.state { s => s.is_ready } } }
+pub fn focus_window(t: Test) -> u64 needs { win.Win } {
+    let f = win.Win.focus()
+    if f == 0 { t.a.hwnd } else { f }
+}
+
+/// Escape on the welcome card leaves the caret in the start field.
+pub fn Test.skip_welcome(t: Test) -> bool needs { std.Unsafe, win.Win, Os } {
+    let _ = t.until_panel(.Welcome)
+    t.idle(300) // the window itself is still settling; nobody answers a card this fast
+    t.key(0x1B)
+    let ready = t.until_start_field()
+    t.idle(300)
+    ready
+}
+
+pub struct Picture { width: i32, height: i32, pixels: Vec<u8> }
+/// The window as it looks on screen, blue first, without a gap between the rows.
+pub fn picture(hwnd: u64) -> Picture needs { std.Unsafe, win.Win, Os } {
+    let r = window.rect_of(hwnd)
+    let width = r.right - r.left
+    let height = r.bottom - r.top
+    let screen = Os.get_dc(0)
+    let dc = Os.memory_dc(screen)
+    let info: Vec<u32> = [40, width.to_u32(), (-height).to_u32(), 1 | (32 << 16), 0, 0, 0, 0, 0, 0, 0]
+    let bits: u64 = 0
+    let bmp = Os.dib(dc, info, 0, mut bits, 0, 0)
+    let old = Os.select(dc, bmp)
+    let _ = Os.print_window(hwnd, dc, 2)
+    let _ = Os.flush()
+    let n = (width * height * 4).to_u64()
+    let pixels: Vec<u8> = Vec.with_capacity(n)
+    let from = std.ffi.Ptr.from_raw<u8>(bits)
+    for i in 0..n { pixels.push(from.read_at(i)) }
+    let _ = Os.select(dc, old)
+    let _ = win.Win.delete_object(bmp)
+    let _ = Os.delete_dc(dc)
+    let _ = Os.release_dc(0, screen)
+    Picture { width, height, pixels }
+}
+pub fn Test.shot(t: Test, name: str) needs { std.Unsafe, win.Win, Os } { shot_of(t.a.hwnd, name) }
+pub fn shot_of(hwnd: u64, name: str) needs { std.Unsafe, win.Win, Os } {
+    let p = picture(hwnd)
+    let out = std.bytes.Bytes.new()
+    let n = p.pixels.len().to_u32()
+    out.push_str("BM")
+    for word in [54 + n, 0, 54, 40, p.width.to_u32(), (-p.height).to_u32(), 1 | (32 << 16), 0, n, 0, 0, 0, 0] { out.push_u32_le(word) }
+    out.push_bytes(p.pixels.view_of())
+    files.make_dirs("target\\selftest")
+    let _ = files.replace("target\\selftest\\$name.bmp", out.view_of())
+}
+/// The colour on screen at a point in the window, as 0xRRGGBB.
+pub fn Test.pixel(t: Test, x: i32, y: i32) -> u32 needs { std.Unsafe, win.Win, Os } {
+    color_at(picture(t.a.hwnd), x, y)
+}
+fn color_at(p: Picture, x: i32, y: i32) -> u32 {
+    if x < 0 || y < 0 || x >= p.width || y >= p.height { return 0 }
+    let i = ((y * p.width + x) * 4).to_u64()
+    (p.pixels[i + 2].to_u32() << 16) | (p.pixels[i + 1].to_u32() << 8) | p.pixels[i].to_u32()
+}

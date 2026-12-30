@@ -1,0 +1,65 @@
+/// The longer pages of the test sites. `{port}` and the like are filled in by `filled`.
+namespace glub.selftest
+
+const PAGE_WATCH: str = r##"<script>window.__changes=[];new MutationObserver(l=>{for(const m of l)__changes.push(m.type+' '+(m.target.nodeName))}).observe(document,{subtree:true,childList:true,attributes:true,characterData:true})</script>"##
+const PAGE_PARAGRAPH: str = r##"A pond in summer is a loud place, with frogs calling over each other and insects working the reeds from first light. Then one week it goes quiet, and most people who walk past every day could not tell you when it happened."##
+const PAGE_ARTICLE: str = r##"<!doctype html><html lang=en><title>Why ponds go quiet - The Daily Pond</title><meta http-equiv=Content-Security-Policy content="require-trusted-types-for 'script'"><meta name=author content='Wren Reed'>{WATCH}<style>body{margin:0;font:15px Georgia;background:#fff}nav{background:#c22;color:#fff;padding:14px;font:700 18px Arial}.wrap{display:flex;gap:20px}main{flex:1;padding:20px}aside{width:300px;background:#ffeb99;padding:16px}.cookie{position:fixed;left:0;right:0;bottom:0;background:#222;color:#fff;padding:26px;font:16px Arial}img{max-width:100%}.ad{background:#f0a;color:#fff;padding:30px;font:700 24px Arial}</style>
+<nav>Menu <a href=/>Home</a> <a href=/a>News</a> <a href=/b>Sport</a> <a href=/c>Trending</a></nav><div class=wrap><main><article><h1>Why ponds go quiet</h1><p class=byline>By Wren Reed</p>
+<p>{PARAGRAPH} <a href='http://b.localhost:{port}/target?read=1'>The survey of 300 ponds</a> put a date on it.<sup><a href='#note1' id=ref1>1</a></sup></p><div class='ad advertisement'>Subscribe now and save 50%</div>
+<p>{PARAGRAPH} See also <a href='http://b.localhost:{port}/target?read=2'>what the herons do next</a>, which is a longer story.</p>
+<figure><img src='http://b.localhost:{port}/reader-photo.png' alt='A pond at dusk'><figcaption>The pond at dusk, a week before.</figcaption></figure>
+<h2>What the numbers say</h2><p>{PARAGRAPH}</p><ul><li>Frogs stop first, usually within three nights.</li><li>Then the dragonflies leave the open water.</li><li>The fish stay, but nobody sees them.</li></ul>
+<table><tr><th>Week</th><th>Calls an hour</th></tr><tr><td>1</td><td>412</td></tr><tr><td>2</td><td>57</td></tr></table>
+<blockquote><p>You do not hear it stop. You only notice, days later, that you have been thinking more clearly.</p></blockquote><p>{PARAGRAPH}</p><img class=lazy src='data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw==' data-src='http://b.localhost:{port}/reader-photo.png?late' alt='The same pond later'>
+<h2>How to listen</h2><p>{PARAGRAPH}</p><pre><code>stand still
+  count to sixty
+write down what you heard</code></pre><p>{PARAGRAPH}</p><p>{PARAGRAPH}</p><p>The last paragraph is as calm as the first.</p><p id=note1><small>1. Counted at dusk, over two summers. <a href='#ref1'>Back</a></small></p></article>
+<section class=comments><h3>Comments</h3><form><textarea id=comment style='width:400px;height:90px'></textarea><button>Send</button></form></section></main><aside class=sidebar><h3>Trending</h3><ul><li><a href=/x>Ten ponds you must see</a><li><a href=/y>Is your pond ageing you?</a></ul><div class=ad>WIN A PHONE</div></aside></div><div class=cookie>We and our 842 partners value cookies. <button>Accept</button></div><div style=height:900px></div>"##
+const PAGE_HOSTILE_RUN: str = r##"fetch('http://a.localhost:{port}/pwned?'+location.hostname,{mode:'no-cors'})"##
+const PAGE_HOSTILE: str = r##"<!doctype html><title>Hostile &lt;img src=x onerror=1&gt;</title><article><h1>Hostile</h1><p onclick="{run}" style="background:url(/pwned?inline)">Honest text one. {long}</p>
+<script>{run}</script><img src="x:" onerror="{run}"><svg onload="{run}"><script>{run}</script><a href="javascript:{run}"><text>svg link</text></a></svg>
+<p>{long} <a href="javascript:{run}">plain</a> <a href=" java&#10;script:{run}">split</a> <a href="JaVaScRiPt:{run}">case</a> <a href="data:text/html,<script>{run}</script>">data</a> <a href="vbscript:x">vb</a> <a href="file:///c:/windows/win.ini">file</a> <a href="edge://settings">edge</a></p>
+<iframe srcdoc="<script>{run}</script>"></iframe><iframe src="https://www.youtube.com/embed/x" onload="{run}"></iframe><object data="/pwned?object"></object><embed src="/pwned?embed">
+<form action="/pwned?form"><input name=childNodes><input name=localName><input name=attributes><input name=nodeType><p>Honest text in a form. {long}</p><input type=password placeholder="Your password"><button onclick="{run}">Go</button></form>
+<math><mtext><table><mglyph><style><!--</style><img title="--&gt;&lt;img src=1 onerror={run}&gt;"></mglyph></table></mtext><annotation-xml encoding="text/html"><img src=x: onerror="{run}"></annotation-xml></math>
+<style>body{background:url(/pwned?style)}</style><noscript><p title="</noscript><img src=x: onerror={run}>">n</p></noscript><template><img src=x: onerror="{run}"></template>
+<p id="__glubRead">Honest text two. {long}</p><p>{long}</p><details ontoggle="{run}" open><summary>More</summary><p>{long}</p></details><video src="javascript:{run}" onerror="{run}"></video><p>{long}</p></article>"##
+const PAGE_DROP: str = r##"<!doctype html><title>Drop</title><style>body{margin:0;height:3000px;font:16px sans-serif}body>*{position:absolute;left:20px;width:300px;box-sizing:border-box}</style><div id=zone style='top:20px;height:180px;background:#cdf'>drop here</div><textarea id=field style='top:220px;height:60px'></textarea><input id=file type=file style='top:300px;height:30px'><div id=grab draggable=true style='top:360px;height:40px;background:#fdc'>drag me</div><script>window.__seen=[];window.__drops=[];for(const t of ['dragenter','dragleave'])zone.addEventListener(t,e=>{e.preventDefault();__seen.push(t)});document.addEventListener('dragover',()=>window.__overs=(window.__overs||0)+1,true);zone.addEventListener('dragover',e=>{e.preventDefault();e.dataTransfer.dropEffect='copy'});zone.addEventListener('drop',async e=>{e.preventDefault();const d=e.dataTransfer,f=d.files[0],r={x:e.clientX,y:e.clientY,text:d.getData('text/plain'),link:d.getData('text/uri-list'),name:f?.name};r.content=f?await f.text():null;__drops.push(r)});grab.addEventListener('dragstart',e=>e.dataTransfer.setData('text/plain','from inside'));if(location.search.includes('window')){addEventListener('dragover',e=>e.preventDefault());addEventListener('drop',e=>{e.preventDefault();__drops.push({name:e.dataTransfer.files[0]?.name})})}if(location.search.includes('stop'))document.body.addEventListener('dragover',e=>e.stopPropagation())</script>"##
+const PAGE_TOUCH: str = r##"<!doctype html><title>Touch</title><style>body{margin:0;height:4000px;font:16px sans-serif}body>*{position:absolute;left:20px;width:300px;box-sizing:border-box}</style><button id=b style='top:20px;height:60px'>tap me</button><input id=i style='top:100px;height:40px'><div id=pad style='top:160px;height:200px;background:#cdf;touch-action:none'>draw here</div><script>window.__log=[];window.__clicks=0;b.onclick=()=>__clicks++;for(const t of ['pointerdown','pointermove','pointerup','pointercancel','pointerleave','mousedown','dblclick'])document.addEventListener(t,e=>__log.push({t,k:e.pointerType,x:Math.round(e.clientX),y:Math.round(e.clientY),p:e.pressure,tilt:e.tiltX,b:e.buttons,n:e.getCoalescedEvents?.().length}),true)</script>"##
+const PAGE_SOUND: str = r##"<!doctype html><title>Sound</title><body style='height:900px'><h1>A page that plays</h1><a href='/status/sound?followed' style='position:absolute;left:20px;top:200px;width:200px;height:40px;background:#cdf'>more</a><script>
+            const n=8000,w=new DataView(new ArrayBuffer(44+n*2)),t=(o,s)=>[...s].forEach((c,i)=>w.setUint8(o+i,c.charCodeAt()));
+            t(0,'RIFF');w.setUint32(4,36+n*2,1);t(8,'WAVEfmt ');w.setUint32(16,16,1);w.setUint16(20,1,1);w.setUint16(22,1,1);w.setUint32(24,n,1);w.setUint32(28,n*2,1);w.setUint16(32,2,1);w.setUint16(34,16,1);t(36,'data');w.setUint32(40,n*2,1);
+            for(let i=0;i<n;i++)w.setInt16(44+i*2,100*Math.sin(2*Math.PI*20*i/n),1);
+            const a=new Audio(URL.createObjectURL(new Blob([w],{type:'audio/wav'})));a.loop=true;window.__plays=()=>!a.paused;a.play().catch(()=>{});onmousedown=()=>{a.play()}</script>"##
+
+fn filled(page: str, port: u32) -> str {
+    page.replace("{WATCH}", PAGE_WATCH).replace("{run}", PAGE_HOSTILE_RUN).replace("{PARAGRAPH}", PAGE_PARAGRAPH).replace("{long}", PAGE_PARAGRAPH).replace("{port}", "$port")
+}
+/// The part of an address after its question mark.
+fn query_of(path: str) -> str {
+    let end = path.len()
+    let from = std.num.min((path.find("?") ?? end) + 1, end)
+    path[from..end].clone()
+}
+
+fn reader_none(port: u32) -> str {
+    let out = "<!doctype html><title>Search</title>$PAGE_WATCH<body style='font:18px sans-serif;padding:40px'><h1>Results</h1><form><input value=ponds><button>Search</button></form><ul>"
+    for n in 0..14u64 { out.push("<li><a href='/target?$n'>Result number $n: a page about ponds and the things that live in them</a></li>") }
+    out.push("</ul>")
+    out
+}
+fn reader_long(path: str) -> str {
+    let out = "<!doctype html><title>Long</title><article><h1>Long</h1>"
+    let one = "<p>$PAGE_PARAGRAPH</p>"
+    for _ in 0..std.num.parse_i64(query_of(path)) ?? 10 { out.push(one) }
+    out.push("</article>")
+    out
+}
+
+/// Buttons 60 apart, a text field, and a frame of another site.
+fn permission_page(port: u32) -> str {
+    let notify = "Notification.requestPermission().then(r=>document.title=r)"
+    "<!doctype html><title>Permissions</title><body style='height:900px'><button style='${box_at(20)}' onclick=\"$notify\">notify</button><button style='${box_at(80)}' onclick=\"$WHERE_AM_I\">where</button><button style='${box_at(140)}' onclick=\"setTimeout(()=>{$notify},1500)\">later</button><input id=field style='${box_at(200)}'><iframe id=frame allow=geolocation style='position:absolute;left:20px;top:260px;width:400px;height:120px' src='http://b.localhost:$port/permissions-frame'></iframe>"
+}
+fn permission_frame() -> str { "<!doctype html><title>frame</title><body style='margin:0'><button style='${box_at(20)}' onclick=\"$WHERE_AM_I\">where</button>" }
+const WHERE_AM_I: str = "navigator.geolocation.getCurrentPosition(()=>document.title='allowed',e=>document.title='refused '+e.code)"

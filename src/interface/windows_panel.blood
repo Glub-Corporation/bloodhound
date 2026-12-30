@@ -1,0 +1,356 @@
+/// Window Overview: the tiles made smaller, with their names, and the keys for them. The live pages stay visible below
+/// the interface, so all of it is drawn around them.
+namespace windows_panel
+
+pub struct State {
+    /// The selected tile.
+    pane: str = ""
+    /// The Workspace whose layout is edited, "" for none.
+    is_editing: str = ""
+    /// A tile that waits for the Workspace it goes to.
+    moving: Option<Moving> = .None
+}
+@derive(Eq)
+pub struct Moving { pane: str, from: str, page: str }
+@derive(Eq)
+pub enum Msg { Pick(str) }
+
+pub fn on(mut s: face.State, move m: Msg) {
+    match move m {
+        .Pick(pane) => {
+
+            s.trail.focus_pane(pane)
+            s.windows.pane = pane
+            s.save()
+        }
+    }
+}
+
+// ---------- where things are ----------
+
+/// How much smaller the tiles are than in their Workspace, in a window of this size. Everything on them shrinks along.
+pub fn scale(wide: f32, high: f32) -> f32 {
+    std.num.clamp(std.num.min((high - 152.0) / high, (wide - 80.0) / wide), 0.05, 1.0)
+}
+// From the edge of a tile to its page, before it is made smaller.
+const INSET: f32 = 7.0
+/// Where the page goes inside the frame of a tile.
+pub fn inside(t: face.Tile, shrink: f32 = 0.86) -> labels.Area {
+    let edge = INSET * shrink
+    labels.Area { x: t.x + edge, y: t.y + edge, w: std.num.max(t.w - edge * 2.0, 0.0),
+        h: std.num.max(t.h - edge * 2.0, 0.0) }
+}
+
+/// The pages in the overview are live, so the mouse is for them. `r` is the control at this place: something else than
+/// the tile can lie over a page.
+pub fn is_on_page(s: face.State, r: ui.Rect, x: f32, y: f32) -> bool {
+    if s.overview != .Tiles { return false }
+    let k = scale(s.wide, s.high)
+    s.tiles.any { t =>
+        let a = inside(t, k)
+        std.f32.abs(r.x - t.x) < 1.0 && std.f32.abs(r.y - t.y) < 1.0 && std.f32.abs(r.w - t.w) < 1.0 && std.f32.abs(r.h - t.h) < 1.0
+            && x >= a.x && y >= a.y && x < a.x + a.w && y < a.y + a.h
+    }
+}
+
+// ---------- the picture ----------
+
+pub fn draw(mut v: ui.View<face.Msg>, s: face.State) {
+    let k = scale(s.wide, s.high)
+    v.stack("windows", ui.Box.fill()) { mut v =>
+        // The selected one is last: its ring lies over the tiles beside it.
+        for i in 0..s.tiles.len() { if s.tiles[i].pane != s.windows.pane { tile(mut v, s, i, k) } }
+        for i in 0..s.tiles.len() { if s.tiles[i].pane == s.windows.pane { tile(mut v, s, i, k) } }
+        grid(mut v, s)
+        // Site Controls shows its own keys.
+        if bars_panel.has_key_bar(s) { draw_bar(mut v, s, hints.windows(s.windows.is_editing != "", s.tiles.len() > 0),
+            kit.through(s.look.canvas, 0.9, s.look.ground)) }
+    }
+}
+
+const GRID: f32 = 32.0
+// The faint lines behind the tiles. The pages are below the interface, so the lines are left out over them.
+fn grid(mut v: ui.View<face.Msg>, s: face.State) {
+    let left = s.wide
+    let top = s.high
+    let right: f32 = 0.0
+    let bottom: f32 = 0.0
+    for t in s.tiles {
+        left = std.num.min(left, t.x)
+        top = std.num.min(top, t.y)
+        right = std.num.max(right, t.x + t.w)
+        bottom = std.num.max(bottom, t.y + t.h)
+    }
+    let ink = kit.through(s.look.second, 0.025)
+    let (wide, high) = (s.wide, s.high)
+    let line = ui.canvas.StrokeStyle { width: 1.0, ink }
+    v.canvas("grid", ui.Size { w: wide, h: high }) { mut c, _ =>
+        let x: f32 = 1.5
+        while x < wide {
+            if x < left || x > right { c.line(ui.canvas.Pt.new(x, 0.0), ui.canvas.Pt.new(x, high), line) } else {
+                c.line(ui.canvas.Pt.new(x, 0.0), ui.canvas.Pt.new(x, top), line)
+                c.line(ui.canvas.Pt.new(x, bottom), ui.canvas.Pt.new(x, high), line)
+            }
+            x += GRID
+        }
+        let y: f32 = 1.5
+        while y < high {
+            if y < top || y > bottom { c.line(ui.canvas.Pt.new(0.0, y), ui.canvas.Pt.new(wide, y), line) } else {
+                c.line(ui.canvas.Pt.new(0.0, y), ui.canvas.Pt.new(left, y), line)
+                c.line(ui.canvas.Pt.new(right, y), ui.canvas.Pt.new(wide, y), line)
+            }
+            y += GRID
+        }
+    }
+    v.decorative()
+}
+
+fn tile(mut v: ui.View<face.Msg>, s: face.State, i: u64, k: f32) {
+    let t = s.tiles[i]
+    let l = s.look
+    let node = s.trail.page(t.page)
+    let title = if node is .Some(n) { n.title.clone() } else { "" }
+    let is_landmark = if node is .Some(n) { n.landmark is .Some(_) } else { false }
+    let is_selected = t.pane == s.windows.pane
+    let is_current = t.page == s.trail.active
+    kit.placed(mut v, "tile-${t.pane}", ui.Rect.new(t.x, t.y, t.w, t.h)) { mut v =>
+        let all = ui.Rect.new(0.0, 0.0, t.w, t.h)
+        if is_selected { around_selected(mut v, all, k, l) } else if is_current { around_current(mut v, all, k, l) }
+        v.on_click(.Windows(.Pick(t.pane.clone())))
+        v.describe_label("${if t.is_active { "Active tile pane" } else { "Tile pane" }}: $title")
+        v.describe(if is_selected { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
+        if is_selected {
+            let dark = v.style(ui.Style { radius: 16.0 * k, shadow_blur: 54.0 * k, shadow_dy: 18.0 * k,
+                shadow_alpha: 0.42 * l.depth })
+            v.rect("shadow", ui.Box { w: .Fill, h: .Fill, style: dark })
+            v.decorative()
+        }
+        let page = inside(t, k)
+        kit.placed(mut v, "frame", ui.Rect.new(page.x - t.x, page.y - t.y, page.w, page.h)) { mut v =>
+            frame(mut v, ui.Rect.new(0.0, 0.0, page.w, page.h), is_current, is_selected, is_landmark, k, l)
+        }
+        name(mut v, s, title, is_current, s.muted.ids.contains_str(t.page), t.w, k)
+    }
+}
+fn around_selected(mut v: ui.View<face.Msg>, all: ui.Rect, k: f32, l: theme.Look) {
+    let round = 14.0 * k
+    kit.glow(mut v, all, round, l.accent, [[54.0 * k, 0.22], [30.0 * k, 0.13]], 10.0 * k)
+    kit.outline(mut v, all, 10.0 * k, 3.0 * k, round, kit.through(l.accent, 0.2))
+    kit.outline(mut v, all, 7.0 * k, 4.0 * k, round, kit.color(l.accent))
+    kit.outline(mut v, all, 3.0 * k, k, round, kit.color(l.canvas))
+    kit.outline(mut v, all, 2.0 * k, 3.0 * k, round, kit.color(l.accent))
+    kit.outline(mut v, all, -3.0 * k, k, round, kit.through(l.text, 0.38))
+}
+fn around_current(mut v: ui.View<face.Msg>, all: ui.Rect, k: f32, l: theme.Look) {
+    let round = 14.0 * k
+    kit.glow(mut v, all, round, l.accent, [[34.0 * k, 0.21]], 5.0 * k)
+    kit.outline(mut v, all, 5.0 * k, 3.0 * k, round, kit.through(l.accent, 0.46))
+    kit.outline(mut v, all, 2.0 * k, 2.0 * k, round, kit.through(l.deep, 0.92))
+    kit.outline(mut v, all, -3.0 * k, k, round, kit.through(l.text, 0.32))
+}
+// The line around the page, and what the page is, in its lower corner.
+fn frame(mut v: ui.View<face.Msg>, at: ui.Rect, is_current: bool, is_selected: bool, is_landmark: bool, k: f32,
+    l: theme.Look) {
+    let round = 6.8 * k
+    // The tiles that are neither in use nor selected step back a little.
+    let dim: f64 = if is_selected { 0.0 } else if is_current { 0.04 } else { 0.16 }
+    let line = theme.mix(l.second, 0, dim)
+    let dark = theme.mix(l.canvas, 0, dim)
+    let good = theme.mix(l.good, 0, dim)
+    let mark = theme.mix(l.mark, 0, dim)
+    kit.outline(mut v, at, 0.0, k, round, kit.through(line, 0.19))
+    kit.outline(mut v, at, 0.0 - k, k, round, kit.through(dark, 0.48))
+    if is_current {
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(round * 0.3, 0.0, at.w - round * 0.6, 3.0 * k),
+            fill: kit.color(theme.mix(l.link, 0, dim)) })
+    }
+    // A green dot for an open page, and a yellow diamond above it for a landmark.
+    let dot = 8.8 * k
+    let corner = ui.Rect.new(at.w - dot * 2.0 - k, at.h - dot * 2.0 - k, dot, dot)
+    kit.outline(mut v, corner, 2.0 * k, 2.0 * k, dot / 2.0, kit.through(good, 0.2))
+    let _ = v.paint_rect(ui.PaintRect { at: corner, fill: kit.color(good), radius: dot / 2.0, border_w: 2.0 * k,
+        border_color: kit.color(dark) })
+    if is_landmark {
+        let side = 8.0 * k
+        let x = at.w - 10.56 * k - side - k
+        let y = at.h - 26.4 * k - side - k
+        kit.placed(mut v, "landmark", ui.Rect.new(x - side, y - side, side * 3.0, side * 3.0)) { mut v =>
+            turned(mut v, "halo", side + 4.0 * k, side * 3.0, kit.through(mark, 0.16))
+            turned(mut v, "edge", side, side * 3.0, kit.color(dark))
+            turned(mut v, "in", side - 4.0 * k, side * 3.0, kit.color(mark))
+        }
+    }
+}
+// A square on its corner, in the middle of a place `room` wide.
+fn turned(mut v: ui.View<face.Msg>, id: str, side: f32, room: f32, ink: ui.Color) {
+    let half = side * 0.35355
+    let middle = room / 2.0
+    v.canvas(id, ui.Size { w: room, h: room }) { mut c, _ => c.line(ui.canvas.Pt.new(middle - half, middle - half),
+        ui.canvas.Pt.new(middle + half, middle + half), ui.canvas.StrokeStyle { width: side, ink }) }
+    v.decorative()
+}
+fn name(mut v: ui.View<face.Msg>, s: face.State, title: str, is_current: bool, is_muted: bool, wide: f32, k: f32) {
+    let l = s.look
+    let at = 10.2 * k
+    let size = kit.TINY * k
+    let high = 26.5 * k
+    let words = ui.Font.sized(size, ui.FACE_BOLD)
+    let first = ui.Font.sized(size, kit.FACE_BLACK)
+    let lead = if is_current { v.measure_text("Current · ", first) } else { 0.0 }
+    let sign = if is_muted { 27.2 * k } else { 0.0 }
+    let room = std.num.min(352.0 * k, wide - at * 2.0 - sign) - 17.4 * k - lead
+    let shown = kit.cut(mut v, title, words, room)
+    let box = v.style(ui.Style { bg: .Some(kit.through(l.canvas, 0.85)), border: .Some(kit.over(l.canvas, l.second, 0.18)),
+        border_w: 1.0,
+        radius: kit.RADIUS_XS * k, shadow_blur: 12.0 * k, shadow_dy: 4.0 * k, shadow_alpha: 0.22 * l.depth })
+    let ink = v.style(ui.Style { font: words, color: .Some(kit.color(l.text)) })
+    let ink_first = v.style(ui.Style { font: first, color: .Some(kit.color(l.link)) })
+    kit.placed(mut v, "name", ui.Rect.new(at, at, std.num.max(wide - at * 2.0, 1.0), high)) { mut v =>
+        v.row("in", ui.Box { w: .Hug, gap: 5.6 * k, align: .Center }) { mut v =>
+            v.row("title", ui.Box { w: .Hug, h: .Fixed { pt: high }, align: .Center, style: box,
+                pad: ui.Insets.xy(8.68 * k, 0.0) }) { mut v =>
+                if is_current { v.row("current", ui.Box { w: .Fixed { pt: lead } }) { mut v => v.text("t", "Current ·",
+                    ink_first) } }
+                v.text("t", shown, ink)
+            }
+            if is_muted {
+                let sign_box = v.style(ui.Style { bg: .Some(kit.color(l.ground)), radius: 6.4 * k })
+                v.row("muted", ui.Box { w: .Hug, pad: ui.Insets.all(4.0 * k), style: sign_box }) { mut v =>
+                    kit.symbol(mut v, "icon", "icon:volume-x", 13.6 * k, l.text)
+                }
+                v.describe_label("Muted")
+            }
+        }
+        v.decorative()
+    }
+}
+
+// ---------- the keys along the bottom ----------
+
+struct Shape {
+    /// The room beside the bar, inside of it, and beside the words of a group.
+    edge: f32
+    pad: ui.Insets
+    side: f32
+    /// Between two groups, and between two lines of them.
+    gap: f32
+    line_gap: f32
+    split_high: f32
+    split_side: f32
+    is_folding: bool = false
+    is_narrow: bool = false
+    has_names: bool = true
+}
+fn shape_of(wide: f32) -> Shape {
+    let edge = std.num.clamp(wide * 0.024, 16.0, 40.0)
+    let full = Shape { edge, pad: ui.Insets.xy(14.4, 10.88), side: 10.88, gap: 4.48, line_gap: 7.2, split_high: 37.6,
+        split_side: 6.08 }
+    if wide > 1120.0 { return full }
+    let folding = Shape { edge: 16.0, pad: ui.Insets.xy(11.2, 9.28), side: 8.0, is_folding: true, ..full }
+    if wide > 736.0 { return folding }
+    let small = Shape { gap: 3.2, line_gap: 6.4, split_high: 30.4, split_side: 2.88, is_narrow: true, ..folding }
+    if wide > 608.0 { small } else { Shape { edge: 12.0, has_names: false, ..small } }
+}
+const NAME_APART: f32 = 0.75
+const WORD_GAP: f32 = 8.8
+fn command_width(mut v: ui.View<face.Msg>, c: hints.Command, is_first: bool) -> f32 {
+    let words = v.measure_text(c.does, ui.Font.sized(kit.SMALL, ui.FACE_REGULAR))
+    kit.key_width(mut v, c.keys) + WORD_GAP + words + 3.84 + if is_first { 0.0 } else { 6.08 }
+}
+/// The bar of keys below an overview, in the middle of the lower edge. A press goes through it. `back` is its
+/// color: what is behind it is not blurred, so over cards with letters it has to cover them.
+pub fn draw_bar(mut v: ui.View<face.Msg>, s: face.State, bar: hints.Bar, back: ui.Color) {
+    let l = s.look
+    let p = shape_of(s.wide)
+    let most = s.wide - p.edge * 2.0
+    let room = most - p.pad.left * 2.0 - 2.0
+    // Which groups stand in which line, and how wide each is.
+    let lines: Vec<Vec<u64>> = [[]]
+    let used: f32 = 0.0
+    for i in 0..bar.groups.len() {
+        let w = group_width(mut v, bar.groups[i], p) + if i > 0 { 1.0 + p.split_side * 2.0 } else { 0.0 }
+        let last = lines.len() - 1
+        if p.is_folding && !lines[last].is_empty() && used + p.gap + w > room {
+            lines.push([i])
+            used = w
+        } else {
+            used += w + if lines[last].is_empty() { 0.0 } else { p.gap }
+            lines[last].push(i)
+        }
+    }
+    let box = v.style(ui.Style { bg: .Some(back), border: .Some(kit.border(l)), border_w: 1.0,
+        radius: kit.RADIUS_MD, shadow_blur: 24.0, shadow_dy: 8.0, shadow_alpha: 0.24 * l.depth })
+    bars_panel.draw_hud(mut v, s)
+    v.col("keys", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .End,
+        pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 16.0 + s.strip } }) { mut v =>
+        v.col("bar", ui.Box { w: if p.is_folding { .Fixed { pt: most } } else { .Hug }, gap: p.line_gap, align: .Center,
+            style: box,
+            pad: ui.Insets { left: p.pad.left + 1.0, top: p.pad.top + 1.0, right: p.pad.right + 1.0,
+                bottom: p.pad.bottom + 1.0 } }) { mut v =>
+            for n in 0..lines.len() {
+                v.row_ix(n, ui.Box { w: .Hug, gap: p.gap, align: .Center }) { mut v =>
+                    for i in lines[n] { section(mut v, bar.groups[i], i, room, p, l) }
+                }
+            }
+        }
+        v.describe_label("${bar.title} commands")
+    }
+}
+fn group_width(mut v: ui.View<face.Msg>, g: hints.Group, p: Shape) -> f32 {
+    let w = p.side * 2.0 + 11.2 * (g.commands.len() - 1).to_f32()
+    if p.has_names { w += kit.caps_width(mut v, g.label, kit.TINY, NAME_APART) + 4.48 + 11.2 }
+    for i in 0..g.commands.len() { w += command_width(mut v, g.commands[i], i == 0) }
+    w
+}
+fn section(mut v: ui.View<face.Msg>, g: hints.Group, at: u64, room: f32, p: Shape, l: theme.Look) {
+    let quiet = v.style(kit.plain(l.second, kit.SMALL))
+    v.row_ix(at, ui.Box { w: .Hug, align: .Center }) { mut v =>
+        let before: f32 = if at > 0 { 1.0 + p.split_side * 2.0 } else { 0.0 }
+        if at > 0 {
+            let line = v.style(ui.Style { bg: .Some(kit.over(l.canvas, l.accent, 0.52)) })
+            let dark = v.style(ui.Style { bg: .Some(kit.over(l.canvas, l.shade, (0.55 * l.depth).to_f64())) })
+            v.row("split", ui.Box { w: .Fixed { pt: before }, pad: ui.Insets { left: p.split_side, top: 0.0, right: 0.0,
+                bottom: 0.0 } }) { mut v =>
+                v.rect("line", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fixed { pt: p.split_high }, style: line })
+                v.rect("dark", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fixed { pt: p.split_high }, style: dark })
+            }
+            v.decorative()
+        }
+        // On a small window the keys of a group take more than one line. Its name counts as the first of them.
+        let lines: Vec<Vec<u64>> = [[]]
+        let used = if p.has_names { kit.caps_width(mut v, g.label, kit.TINY, NAME_APART) + 4.48 } else { 0.0 }
+        let inside = room - before - p.side * 2.0
+        for i in 0..g.commands.len() {
+            let w = command_width(mut v, g.commands[i], i == 0)
+            let last = lines.len() - 1
+            if p.is_narrow && used > 0.0 && used + 11.2 + w > inside {
+                lines.push([i])
+                used = w
+            } else {
+                used += w + if used > 0.0 { 11.2 } else { 0.0 }
+                lines[last].push(i)
+            }
+        }
+        v.col("group", ui.Box { w: .Hug, min_h: 45.6, gap: 7.68, align: .Center, justify: .Center,
+            pad: ui.Insets.xy(p.side, 6.08) }) { mut v =>
+            for n in 0..lines.len() {
+                v.row_ix(n, ui.Box { w: .Hug, gap: 11.2, align: .Center }) { mut v =>
+                    if n == 0 && p.has_names {
+                        v.row("name", ui.Box { w: .Hug, pad: ui.Insets { left: 0.0, top: 0.0, right: 4.48,
+                            bottom: 0.0 } }) { mut v =>
+                            kit.caps(mut v, "in", g.label, kit.color(l.muted), kit.TINY, NAME_APART)
+                        }
+                    }
+                    for i in lines[n] {
+                        v.row_ix(i, ui.Box { w: .Hug, gap: WORD_GAP, align: .Center,
+                            pad: ui.Insets { left: if i == 0 { 1.92 } else { 8.0 }, top: 0.0, right: 1.92,
+                                bottom: 0.0 } }) { mut v =>
+                            kit.key(mut v, "key", g.commands[i].keys, l)
+                            v.text("does", g.commands[i].does, quiet)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

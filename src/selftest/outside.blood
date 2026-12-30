@@ -1,0 +1,189 @@
+/// What reaches Glub from outside it: links from other programs, Windows' list of browsers, and the monitors.
+namespace glub.selftest
+
+
+fn Test.no_default_browser(mut t: Test) needs { std.Unsafe, win.Win, Os } {
+    t.hold([VK_CONTROL], 0xBC)
+    let open = t.until_panel(.Settings)
+    t.idle(800)
+    t.check("a copy that is not installed does not offer to be the default browser", open && t.shows("Search engine") && !t.shows("Default browser"), t.panel_words())
+    t.key(0x1B)
+}
+
+/// `placing`: only the two below.
+pub fn Test.placing_alone(mut t: Test) needs { std.Unsafe, win.Win, Os } {
+    let _ = t.start_page("/target")
+    let _ = t.open_right("/target?right")
+    t.monitors()
+    t.placing()
+}
+
+fn Test.own_rect(t: Test) -> win.Rect needs { win.Win } { window.rect_of(t.a.hwnd) }
+fn Test.is_on(t: Test, id: u64) -> bool needs { win.Win } { if monitors.of(t.a.hwnd) is .Some(m) { m.id == id } else { false } }
+fn Test.put_window(t: Test, r: win.Rect) needs { win.Win } { for _ in 0..2u64 { placing.put(t.a.hwnd, r) } }
+fn width(r: win.Rect) -> i32 { r.right - r.left }
+fn height(r: win.Rect) -> i32 { r.bottom - r.top }
+fn gap(a: f64, b: f64) -> f64 { std.f64.abs(a - b) }
+
+fn Test.monitors(mut t: Test) needs { std.Unsafe, win.Win, Os } {
+    let all = monitors.all()
+    say("      monitors: ${std.text.join(["${show_rect(m.bounds)} at ${m.dpi * 100 / 96}%" for m in all], ", ")}")
+    if all.len() < 2 {
+        say("      skipped: moving between monitors needs two")
+        return
+    }
+    let home = t.own_rect()
+    for n in 0..all.len() { t.go_to_monitor(all, n) }
+    // A maximized window, and one that covers the whole screen.
+    let .Some(from) = monitors.of(t.a.hwnd) else { return }
+    let to = all[0].clone()
+    let _ = win.Win.show_window(t.a.hwnd, 3)
+    t.idle(500)
+    let moved = monitors.move_to(t.a.hwnd, to.id)
+    t.idle(800)
+    t.shot("monitors-maximized")
+    let inner = win.EMPTY
+    let _ = win.Win.client_rect(t.a.hwnd, mut inner)
+    t.check("a maximized window is maximized there too", moved && win.Win.is_zoomed(t.a.hwnd) != 0 && inner.right == width(to.work) && inner.bottom == height(to.work), "$moved ${show_rect(t.own_rect())}")
+    let _ = win.Win.show_window(t.a.hwnd, 9)
+    t.idle(400)
+    t.check("and has its normal size on that monitor", t.is_on(to.id), show_rect(t.own_rect()))
+    t.put_window(to.bounds)
+    let over = monitors.move_to(t.a.hwnd, from.id)
+    t.idle(500)
+    t.check("a window over the whole screen covers the other one", over && t.own_rect() == from.bounds, "${show_rect(t.own_rect())} ${show_rect(from.bounds)}")
+    t.check("a monitor that is gone is refused", !monitors.move_to(t.a.hwnd, 12345), "")
+    t.put_window(home)
+    t.idle(500)
+}
+fn Test.go_to_monitor(mut t: Test, all: Vec<monitors.Monitor>, n: u64) needs { std.Unsafe, win.Win, Os } {
+    let to = all[n].clone()
+    let .Some(from) = monitors.of(t.a.hwnd) else { return }
+    if from.id == to.id { return }
+    let want = monitors.place(t.own_rect(), from, to)
+    // The key with Alt works too, but other programs often take that one for themselves.
+    t.hold([VK_CONTROL, if n == 1 { VK_ALT } else { VK_SHIFT }], 0x4D)
+    let shown = t.until_panel(.Monitors)
+    t.idle(500)
+    t.shot("monitors-${n + 1}-picker")
+    if n == 1 {
+        let drawn: Vec<labels.Area> = []
+        for c in t.controls() { if c.name.starts_with("${drawn.len() + 1} ") { drawn.push(c.area) } }
+        let k = width(all[0].bounds).to_f64()
+        let is_right = drawn.len() == all.len()
+        for i in 0..drawn.len() {
+            if !is_right { break }
+            let x = (drawn[i].x - drawn[0].x).to_f64() / drawn[0].w.to_f64()
+            let y = (drawn[i].y - drawn[0].y).to_f64() / drawn[0].w.to_f64()
+            if gap(x, (all[i].bounds.left - all[0].bounds.left).to_f64() / k) >= 0.02 || gap(y, (all[i].bounds.top - all[0].bounds.top).to_f64() / k) >= 0.02 { is_right = false }
+        }
+        t.check("the picker draws the monitors where they are", is_right, "${drawn.len()} ${std.text.join([ c.name.clone() for c in t.controls() ], ", ")}")
+    }
+    t.key(0x31 + n.to_u32())
+    let moved = t.wait(4000) { => t.is_on(to.id) }
+    t.idle(900)
+    let bar = t.panel() == .Placing
+    t.key(0x0D)
+    let ratio = layer.peek(t.a) { l => l.scale.to_f64() }
+    let filled = t.wide()
+    t.shot("monitors-${n + 1}-moved")
+    let now = t.own_rect()
+    let is_scaled = gap(ratio, to.dpi.to_f64() / 96.0) < 0.01 && gap(filled, width(now).to_f64()) < 3.0
+    t.check("Ctrl+Shift+M and ${n + 1} move Glub there, with the right size and scaling", shown && moved && bar && now == want && is_scaled && t.panel() == .None, "$shown $bar $moved ${show_rect(now)} ${show_rect(want)} $ratio $filled")
+}
+
+/// How wide the interface is, in pixels.
+fn Test.wide(t: Test) -> f64 { layer.peek(t.a) { l => (l.state.wide * l.scale).to_f64() } }
+
+/// Moving and sizing the window with the keys, on the monitor it is on.
+fn Test.open_placing(t: Test) -> bool needs { std.Unsafe, win.Win, Os } {
+    t.hold([VK_CONTROL, VK_SHIFT], 0x4D)
+    if monitors.all().len() > 1 {
+        let _ = t.until_panel(.Monitors)
+        t.key(0x0D)
+    }
+    let ok = t.until_panel(.Placing)
+    t.idle(300)
+    ok
+}
+fn Test.placing(mut t: Test) needs { std.Unsafe, win.Win, Os } {
+    let home = t.own_rect()
+    let .Some(m) = monitors.of(t.a.hwnd) else { return }
+    let work = m.work
+    let step = 40 * m.dpi / 96
+    let from = win.Rect { left: work.left + 2 * step, top: work.top + 2 * step, right: work.left + 1080 * m.dpi / 96, bottom: work.top + 780 * m.dpi / 96 }
+    t.put_window(from)
+    t.idle(400)
+    let opened = t.open_placing()
+    t.shot("placing-1-bar")
+    t.key(0x4C)
+    t.key(0x4A)
+    let moved = t.own_rect()
+    let want = win.Rect { left: from.left + step, right: from.right + step, top: from.top + step, bottom: from.bottom + step }
+    t.check("Ctrl+Shift+M, then L and J move the window", opened && moved == want, "$opened ${show_rect(moved)} ${show_rect(want)}")
+    t.hold([VK_SHIFT], 0x4C)
+    t.hold([VK_SHIFT], 0x4B)
+    t.idle(400)
+    let sized = t.own_rect()
+    let said = t.words_of("Move and resize Glub")
+    t.check("Shift+L makes it wider and Shift+K lower", sized == win.Rect { right: want.right + step, bottom: want.bottom - step, ..want } && said.contains("1040 × 660"), "${show_rect(sized)} $said")
+    let filled = t.wide()
+    t.check("and the interface fills the new size", gap(filled, width(sized).to_f64()) < 3.0, "$filled")
+    t.shot("placing-2-sized")
+    let presses: u64 = 0
+    while presses < 200 && t.own_rect().right < work.right {
+        t.key_down_up(0x4C)
+        t.idle(30)
+        presses += 1
+    }
+    t.key(0x4C)
+    let at_side = t.own_rect()
+    t.hold([VK_SHIFT], 0x48)
+    t.idle(300)
+    let grown = t.own_rect()
+    t.check("it stops at the side of the monitor, and grows to the left from there", at_side.right == work.right && width(at_side) == width(sized) && grown == win.Rect { left: at_side.left - step, ..at_side }, "${show_rect(at_side)} ${show_rect(grown)}")
+    t.shot("placing-3-side")
+    t.key(0x43)
+    let r = t.own_rect()
+    let middle = gap((r.left - work.left).to_f64(), (work.right - r.right).to_f64()) < 2.0 && gap((r.top - work.top).to_f64(), (work.bottom - r.bottom).to_f64()) < 2.0
+    t.check("C centers it", middle, show_rect(r))
+    t.key(0x46)
+    t.idle(500)
+    let full = win.Win.is_zoomed(t.a.hwnd) != 0
+    t.shot("placing-4-filled")
+    t.hold([VK_SHIFT], 0x48)
+    t.idle(400)
+    let less = t.own_rect()
+    t.check("F fills the monitor, and Shift+H makes it narrower from there", full && less == win.Rect { right: work.right - step, ..work }, "$full ${show_rect(less)}")
+    t.key(0x1B)
+    t.idle(500)
+    t.check("Escape puts it back where it was", t.own_rect() == from && t.panel() == .None, "${show_rect(t.own_rect())} ${show_rect(from)}")
+
+    let _ = t.open_placing()
+    t.key(0x4C)
+    t.key(0x0D)
+    let kept = t.own_rect()
+    t.key(0x4C)
+    t.check("Enter keeps it, and the keys are the page's again", kept.left == from.left + step && t.own_rect() == kept && t.panel() == .None && mode_of(t) == .Normal, "${show_rect(kept)} ${show_rect(t.own_rect())}")
+
+    let _ = win.Win.show_window(t.a.hwnd, 3)
+    t.idle(500)
+    let _ = t.open_placing()
+    t.key(0x4C)
+    let loose = win.Win.is_zoomed(t.a.hwnd) == 0
+    let gone = false
+    for o in monitors.all() {
+        if o.id != m.id && !gone {
+            gone = monitors.move_to(t.a.hwnd, o.id)
+            t.idle(700)
+        }
+    }
+    t.key(0x1B)
+    t.idle(700)
+    t.check("Escape maximizes a window again that was, on its own monitor", loose && win.Win.is_zoomed(t.a.hwnd) != 0 && t.is_on(m.id), "$loose ${show_rect(t.own_rect())}")
+    let _ = win.Win.show_window(t.a.hwnd, 9)
+    t.idle(400)
+    t.check("and its normal size is the one it had", t.own_rect() == kept, "${show_rect(t.own_rect())} ${show_rect(kept)}")
+    t.put_window(home)
+    t.idle(500)
+}

@@ -1,0 +1,201 @@
+/// The tiles of a Workspace: columns side by side, and in each column tiles from top to bottom.
+namespace trail
+
+/// What one tile takes from the other.
+const SIZE_STEP: f64 = 0.13
+
+/// Sizes are kept to two decimals and within bounds, so no tile can be squeezed away.
+pub fn tidy_size(size: f64) -> f64 { std.num.clamp((size * 100.0).round() / 100.0, 0.4, 3.0) }
+
+/// Where a tile is: its column, and its place in that column.
+@derive(Copy, Eq)
+pub struct Spot { column: u64, row: u64 }
+pub fn Layout.spot(l: Layout, pane: str) -> Option<Spot> {
+    for column in 0..l.order.len() {
+        let .Some(c) = l.columns.get_view_str(l.order[column]) else { continue }
+        for row in 0..c.panes.len() { if c.panes[row] == pane { return .Some(Spot { column, row }) } }
+    }
+    .None
+}
+/// The tile that shows a page, or "".
+pub fn Layout.pane_of(l: Layout, page: str) -> str {
+    for p in l.panes.values_view() { if p.page == page { return p.id.clone() } }
+    ""
+}
+pub fn Layout.page_in(l: Layout, pane: str) -> str { if l.panes.get_view_str(pane) is .Some(p) { p.page.clone() } else { "" } }
+/// The page in the active tile, or "".
+pub fn Layout.active_page(l: Layout) -> str { l.page_in(l.active) }
+
+/// The tile at this height in a column, or the lowest one there is.
+fn pane_at(l: Layout, column: u64, row: u64) -> str {
+    let .Some(id) = l.order.get_view(column) else { return "" }
+    let .Some(c) = l.columns.get_view_str(id) else { return "" }
+    if c.panes.is_empty() { "" } else { c.panes[std.num.min(row, c.panes.len() - 1)].clone() }
+}
+
+pub fn Layout.focus(mut l: Layout, pane: str) {
+    let .Some(at) = l.spot(pane) else { return }
+    l.active = pane.clone()
+    let column = l.order[at.column].clone()
+    let _ = l.columns.modify(column) { mut c => c.active = pane.clone() }
+}
+/// Shows a page: in the tile it already has, else in place of the active page, else in a first tile.
+pub fn Layout.show(mut l: Layout, page: str) {
+    let own = l.pane_of(page)
+    if own != "" {
+        l.focus(own)
+        return
+    }
+    let active = l.active.clone()
+    if l.panes.modify(active, { mut p => p.page = page.clone() }) { return }
+    let next = l.next
+    l = Layout { next }
+    add_column(mut l, page, 0)
+}
+/// Opens a tile for a page beside the active one.
+pub fn Layout.add(mut l: Layout, page: str, way: Way) {
+    let .Some(at) = l.spot(l.active) else {
+        l.show(page)
+        return
+    }
+    match way {
+        .Left => add_column(mut l, page, at.column)
+        .Right => add_column(mut l, page, at.column + 1)
+        .Up => add_pane(mut l, page, at.column, at.row)
+        .Down => add_pane(mut l, page, at.column, at.row + 1)
+    }
+}
+fn new_pane(mut l: Layout, page: str) -> str {
+    let id = "tile-pane-${l.next}"
+    l.panes.insert(id.clone(), Pane { id: id.clone(), page: page.clone(), created_at: l.next })
+    l.next += 1
+    id
+}
+fn add_column(mut l: Layout, page: str, place: u64) {
+    let id = "tile-column-${l.next}"
+    let pane = new_pane(mut l, page)
+    l.active = pane.clone()
+    l.columns.insert(id.clone(), Column { id: id.clone(), panes: [pane.clone()], active: pane })
+    put(mut l.order, place, id)
+}
+fn add_pane(mut l: Layout, page: str, column: u64, row: u64) {
+    let pane = new_pane(mut l, page)
+    let id = l.order[column].clone()
+    let _ = l.columns.modify(id) { mut c => put(mut c.panes, row, pane.clone()) }
+    l.focus(pane)
+}
+/// Puts it at this place, or at the end when the list has become shorter.
+fn put(mut list: Vec<str>, place: u64, move id: str) { list.insert(std.num.min(place, list.len()), id) ?? return }
+
+/// The tile next to the active one, or "" at the edge.
+pub fn Layout.beside(l: Layout, way: Way) -> str {
+    let .Some(at) = l.spot(l.active) else { return "" }
+    let .Some(c) = l.columns.get_view_str(l.order[at.column]) else { return "" }
+    match way {
+        .Up => next_to(c.panes, at.row, false)
+        .Down => next_to(c.panes, at.row, true)
+        .Left => if at.column == 0 { "" } else { pane_at(l, at.column - 1, at.row) }
+        .Right => pane_at(l, at.column + 1, at.row)
+    }
+}
+fn next_to(ids: Vec<str>, i: u64, is_forward: bool) -> str {
+    if is_forward { if i + 1 < ids.len() { ids[i + 1].clone() } else { "" } } else { if i > 0 { ids[i - 1].clone() } else { "" } }
+}
+
+/// The active tile changes places with the one beside it, and stays active.
+pub fn Layout.swap(mut l: Layout, way: Way) {
+    let own = l.active.clone()
+    let other = l.beside(way)
+    let .Some(a) = l.spot(own) else { return }
+    let .Some(b) = l.spot(other) else { return }
+    set_pane(mut l, a, other)
+    set_pane(mut l, b, own)
+    if a.column == b.column { return }
+    l.columns.for_each_mut { _, mut c =>
+        if c.panes.contains(own) { c.active = own.clone() }
+        if c.panes.contains(other) { c.active = other.clone() }
+    }
+}
+fn set_pane(mut l: Layout, at: Spot, pane: str) {
+    let id = l.order[at.column].clone()
+    let _ = l.columns.modify(id) { mut c => c.panes[at.row] = pane.clone() }
+}
+
+/// Closes a tile. A neighbor becomes active: in the same column, else on the right, else on the left.
+/// False when there is no such tile.
+pub fn Layout.remove(mut l: Layout, pane: str) -> bool {
+    if !l.panes.contains_str(pane) { return false }
+    let .Some(at) = l.spot(pane) else { return false }
+    let _ = l.panes.shift_remove(pane)
+    let column = l.order[at.column].clone()
+    let left: u64 = 0
+    let _ = l.columns.modify(column) { mut c =>
+        c.panes.retain { p => p != pane }
+        left = c.panes.len()
+    }
+    if left == 0 {
+        let _ = l.columns.shift_remove(column)
+        l.order.retain { c => c != column }
+    }
+    let next = pane_at(l, at.column, at.row)
+    if next == "" && at.column > 0 { next = pane_at(l, at.column - 1, at.row) }
+    if next == "" { next = pane_at(l, 0, 0) }
+    l.active = next.clone()
+    l.focus(next)
+    true
+}
+
+/// Takes out the tiles whose page is gone.
+pub fn Layout.repair(mut l: Layout, nodes: std.Map<str, Node>) {
+    let panes = std.mem.take(mut l.panes)
+    let columns = std.mem.take(mut l.columns)
+    panes.retain { _, p => if nodes.get_view_str(p.page) is .Some(n) { !n.is_folder } else { false } }
+    columns.for_each_mut { _, mut c =>
+        c.panes.retain { p => panes.contains_str(p) }
+        if !c.panes.contains(c.active) && c.panes.len() > 0 { c.active = c.panes[0].clone() }
+    }
+    columns.retain { id, c => c.panes.len() > 0 && l.order.contains(id) }
+    l.order.retain { id => columns.contains_str(id) }
+    l.panes = panes
+    l.columns = columns
+    if !l.panes.contains_str(l.active) { l.active = pane_at(l, 0, 0) }
+}
+
+/// Moves an edge of the active tile the way of the key. That is the edge on that side, so the tile grows there,
+/// unless the window ends on that side: then it is the other edge, and the tile gets smaller.
+/// `shown` has the columns and tiles on screen, when that is not all of them.
+pub fn Layout.resize(mut l: Layout, way: Way, shown: Option<Vec<str>>) {
+    let .Some(at) = l.spot(l.active) else { return }
+    let column = l.order[at.column].clone()
+    let is_across = way == .Left || way == .Right
+    let own = if is_across { column.clone() } else { l.active.clone() }
+    let ids = if is_across { l.order.clone() } else if l.columns.get_view_str(column) is .Some(c) { c.panes.clone() } else { return }
+    // A tile that is out of view has no edge to move.
+    if shown is .Some(s) { ids.retain { id => id == own || s.contains(id) } }
+    let i = ids.index_of(own) ?? return
+    let is_forward = way == .Right || way == .Down
+    let other = next_to(ids, i, is_forward)
+    let is_growing = other != ""
+    if !is_growing { other = next_to(ids, i, !is_forward) }
+    if other == "" { return }
+    let grows = if is_growing { own.clone() } else { other.clone() }
+    let shrinks = if is_growing { other } else { own }
+    let a = size_of(l, grows)
+    let b = size_of(l, shrinks)
+    // Both change by the same amount, so the tiles further along stay where they are.
+    let amount = std.num.min(tidy_size(a + SIZE_STEP) - a, b - tidy_size(b - SIZE_STEP))
+    set_size(mut l, grows, tidy_size(a + amount))
+    set_size(mut l, shrinks, tidy_size(b - amount))
+}
+/// The share of a column or a tile. Their ids never look the same.
+fn size_of(l: Layout, id: str) -> f64 {
+    if l.columns.get_view_str(id) is .Some(c) { return c.width }
+    if l.panes.get_view_str(id) is .Some(p) { p.height } else { 1.0 }
+}
+fn set_size(mut l: Layout, id: str, size: f64) {
+    if !l.columns.modify(id, { mut c => c.width = size }) { let _ = l.panes.modify(id) { mut p => p.height = size } }
+}
+pub fn Layout.reset_sizes(mut l: Layout) {
+    l.columns.for_each_mut { _, mut c => c.width = 1.0 }
+    l.panes.for_each_mut { _, mut p => p.height = 1.0 }
+}

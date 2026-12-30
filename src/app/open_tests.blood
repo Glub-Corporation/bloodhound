@@ -1,0 +1,112 @@
+namespace open
+
+test "only web addresses are accepted" {
+    provide { std.Unsafe } { provide { win.Win } {
+        for ok in ["http://a.b", "https://a.b/c?d=e#f", "HTTPS://A.B/", "http://user@a.b:8080/x", "http://localhost:1/", "https://[::1]/", "https://münchen.example/ü"] { assert address(ok) == .Some(ok.clone()) }
+        assert address("https://a.b/two words") == .Some("https://a.b/two%20words")
+        for bad in ["", " ", "a.b", "http:", "http://", "http:///x", "https://?x", "https://:80/", "https://user@/", "https:/a.b", "ftp://a.b", "javascript:alert(1)", "data:text/html,x", "about:blank"] { assert address(bad).is_none() }
+        for bad in ["edge://settings", "ms-settings:defaultapps", "GlubHTML:x", " https://a.b", "https://a.b/\n--uninstall", "https://a.b/\0", "https://a b/", "view-source:https://a.b", "--uninstall"] { assert address(bad).is_none() }
+        let long = "https://a.b/"
+        while long.len() < MAX_BYTES { long.push("x") }
+        assert address(long).is_some()
+        long.push("x")
+        assert address(long).is_none()
+    } }
+}
+
+test "only documents on this pc are accepted" {
+    provide { std.Unsafe } { provide { win.Win } {
+        let dir = files.absolute("..\\target\\blood\\tests-open ü#%") ?? ""
+        files.make_dirs(dir)
+        for f in ["a.html", "B.HTM", "c.pdf", "d.txt", "e.exe", "html"] { assert files.replace(files.join(dir, f), std.bytes.of_str("x")) }
+        for f in ["a.html", "B.HTM", "c.pdf"] {
+            let path = files.join(dir, f)
+            let url = address(path) ?? ""
+            assert url.starts_with("file:///")
+            assert url.contains("tests-open%20%C3%BC%23%25/")
+            assert url.ends_with(f)
+            assert local_document(url) == .Some(path.clone())
+            // The same after it was sent to a running Glub.
+            assert address(url) == .Some(url.clone())
+            assert local_document("$url?q#part") == .Some(path.clone())
+            assert address("$url?q=a b#part") == .Some("$url?q=a%20b#part")
+            let drive = url[0..10].clone()
+            assert address(url.replace(drive, std.text.ascii_lower_str(drive))) == .Some(url.clone())
+            assert address(url.replace(f, "x/%2E%2e/$f")) == .Some(url.clone())
+        }
+        for f in ["d.txt", "e.exe", "html", "missing.html", "e.exe:x.html"] { assert address(files.join(dir, f)).is_none() }
+        assert address(dir).is_none()
+        for bad in [r"\\server\share\a.html", r"\\?\C:\a.html", r"\\.\C:\a.html", r"C:a.html", r"\a.html", "a.html", r"C:\\server\a.html", "1:\\a.html"] { assert document(bad).is_none() }
+        for bad in ["file://server/share/a.html", "file:////server/share/a.html", "file:///%5C%5Cserver/a.html", "file:///C:/a.html%00.txt", "file:///C:/a%2", "file:///C:/a%zz.html", "file:///C:/", "file:///C:/a.exe", "file:///C:/a.exe?x.html", "file:///C:/a.exe%3Ax.html", "file:C:/a.html"] { assert local_document(bad).is_none() }
+        files.remove_tree(dir)
+    } }
+}
+
+fn started(words: Vec<str>) -> str needs { win.Win } {
+    let args: Vec<Option<str>> = []
+    for w in words { args.push(.Some(w.clone())) }
+    let s = read(args)
+    "${std.text.join(s.options, " ")}|${s.address ?? "none"}"
+}
+
+test "nothing in an address becomes an option" {
+    provide { std.Unsafe } { provide { win.Win } {
+        assert started([]) == "|none"
+        assert started(["https://a.b/"]) == "|https://a.b/"
+        assert started(["--data-dir=x", "https://a.b/"]) == "--data-dir=x|https://a.b/"
+        assert started(["--open", "https://a.b/"]) == "|https://a.b/"
+        // `"glub-browser.exe" --open "%1"` with a quote inside the address, or an "address" that is an option.
+        assert started(["--open", "https://a.b/", "--uninstall", "--silent"]) == "|"
+        assert started(["--open", "--uninstall"]) == "|"
+        assert started(["--open", "--data-dir=x"]) == "|"
+        assert started(["--open", "--open", "https://a.b/"]) == "|"
+        assert started(["--open"]) == "|"
+        assert started(["--open", ""]) == "|"
+        assert started(["https://a.b/", "--uninstall"]) == "|"
+        assert started(["https://a.b/", "--data-dir=x"]) == "|"
+        assert started(["x", "--install"]) == "|"
+        assert started(["", "--uninstall"]) == "|"
+        assert started(["-uninstall"]) == "|"
+        assert started(["/uninstall"]) == "|"
+        let broken = read([.Some("--open"), .None])
+        assert broken.address == .Some(REFUSED)
+        assert broken.options.is_empty()
+    } }
+}
+
+fn arrive(kind: u64, units: Vec<u16>, size: u64) -> Option<str> needs { std.Unsafe, win.Win } {
+    let text = win.Win.alloc(units.len() * 2 + 2)
+    let to = std.ffi.MutPtr.from_raw<u16>(text)
+    for i in 0..units.len() { to.write_at(i, units[i]) }
+    let data = win.Win.alloc(24)
+    win.store(data, 0, kind)
+    win.store(data, 1, size)
+    win.store(data, 2, text)
+    let got = receive(data)
+    win.Win.free(data)
+    win.Win.free(text)
+    got
+}
+fn send(text: str) -> Option<str> needs { std.Unsafe, win.Win } {
+    let units = std.utf16.utf8_to_utf16(text)
+    arrive(KIND, units, units.len() * 2)
+}
+
+test "what arrives is checked again" {
+    provide { std.Unsafe } { provide { win.Win } {
+        assert send("https://a.b/") == .Some("https://a.b/")
+        for bad in ["", "--uninstall", "javascript:alert(1)", "a.html", r"\\server\a.html", "file://server/a.html"] { assert send(bad) == .Some(REFUSED) }
+        let good = std.utf16.utf8_to_utf16("https://a.b/")
+        assert arrive(KIND, good, 3) == .Some(REFUSED)
+        assert arrive(KIND, [0x68, 0xD800], 4) == .Some(REFUSED)
+        assert arrive(KIND, Vec.filled(MAX_BYTES + 1, 0x61), MAX_BYTES * 2 + 2) == .Some(REFUSED)
+        assert arrive(1, good, 24).is_none()
+    } }
+}
+
+test "data folders have different marks" {
+    assert mark_of(r"C:\A\Data") == mark_of(r"c:\a\data")
+    assert mark_of(r"C:\A\Data") != mark_of(r"C:\A\Data2")
+    // A Glub of another version looks for the same mark.
+    assert mark_of("x") == 0xe438_8ca4_af2a_a497
+}

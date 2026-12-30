@@ -1,0 +1,441 @@
+/// The native window, the message loop, start-up and shutdown.
+namespace window
+
+/// What shows between and behind pages, until a theme says otherwise: #292f3a, blue first.
+const GROUND: u32 = 0x003A2F29
+pub const CLASS: str = "GlubBrowserWindow"
+/// Where the window keeps the address of the app.
+const STATE: i32 = -21
+
+/// `#rrggbb`, and nothing else. Windows wants blue first.
+pub fn parse_color(s: str) -> Option<u32> {
+    if s.len() != 7 || s.byte(0) != '#' { return .None }
+    let n: u32 = 0
+    for i in 1..7u64 {
+        let .Some(digit) = std.enc.hex_nibble(s.byte(i)) else { return .None }
+        n = n * 16 + digit.to_u32()
+    }
+    .Some(((n & 0xff) << 16) | (n & 0xff00) | (n >> 16))
+}
+
+/// True when it was a color.
+pub fn set_color(hwnd: u64, s: str) -> bool needs { win.Win } {
+    let .Some(color) = parse_color(s) else { return false }
+    let old = win.Win.set_class_long(hwnd, -10, win.Win.solid_brush(color))
+    let _ = win.Win.delete_object(old)
+    let _ = win.Win.invalidate(hwnd, 0, 1)
+    true
+}
+
+pub struct Options {
+    data: str
+    import: Option<str>
+    /// Only for the installed copy: where it looks for updates.
+    update: Option<update.Settings>
+    /// Where the block lists come from.
+    lists: Vec<blocking.List>
+    /// Where to look for other browsers when the user wants to bring bookmarks over.
+    browsers: Option<str>
+    /// For the self-test: off the screen, and never in front of what somebody is doing.
+    background: bool
+    is_test: bool
+    /// An address that Glub was started with.
+    open: Option<str>
+}
+
+/// Ends a Glub under test the way an update does.
+pub const RESTART: u32 = 0x802F
+
+const CLIENT: i64 = 1
+const CAPTION: i64 = 2
+
+fn hit_test(a: glub.App, screen: win.Point) -> i64 needs { std.Unsafe, win.Win } {
+    let p = screen
+    let _ = win.Win.to_client(a.hwnd, mut p)
+    let rc = client(a.hwnd)
+    if win.Win.is_zoomed(a.hwnd) == 0 {
+        let b = 5 * win.Win.window_dpi(a.hwnd).to_i32() / 96
+        let edge = edge_at(p.x < b, p.y < b, p.x >= rc.right - b, p.y >= rc.bottom - b)
+        if edge != 0 { return edge }
+    }
+    if a.layer != 0 && glub.captured(a).is_none() && glub.target_at(a, p) == glub.SHELL && layer.is_drag_area(a, p) { return CAPTION }
+    CLIENT
+}
+/// Which edge of the window is held here, in the numbers of WM_NCHITTEST. 0 for none.
+pub fn edge_at(left: bool, top: bool, right: bool, bottom: bool) -> i64 {
+    if left && top { 13 }
+    else if top && right { 14 }
+    else if left && bottom { 16 }
+    else if right && bottom { 17 }
+    else if left { 10 }
+    else if top { 12 }
+    else if right { 11 }
+    else if bottom { 15 }
+    else { 0 }
+}
+pub fn client(hwnd: u64) -> win.Rect needs { win.Win } {
+    let r = win.EMPTY
+    let _ = win.Win.client_rect(hwnd, mut r)
+    r
+}
+pub fn rect_of(hwnd: u64) -> win.Rect needs { win.Win } {
+    let r = win.EMPTY
+    let _ = win.Win.window_rect(hwnd, mut r)
+    r
+}
+
+pub fn on_size(a: glub.App) needs { std.Unsafe, win.Win } {
+    let rc = client(a.hwnd)
+    if rc.right == 0 { return } // minimized
+    if view.find(a, glub.SHELL) is .Some(s) { view.place(a, s, rc) }
+    layer.put(a, .Size { w: rc.right, h: rc.bottom })
+    glub.commit(a)
+}
+
+/// What lies beside a dialog moves the window, and a click there closes the dialog.
+fn press_caption(a: glub.App, w: u64, l: u64) -> i64 needs { std.Unsafe, win.Win } {
+    let before = rect_of(a.hwnd)
+    // Comes back once the button is up again.
+    let answer = win.Win.default_proc(a.hwnd, NCLBUTTONDOWN, w, l)
+    if rect_of(a.hwnd) == before {
+        let at = win.point_of(l)
+        let _ = win.Win.to_client(a.hwnd, mut at)
+        if a.layer != 0 { drive.on_click_beside(a, at) }
+    }
+    answer
+}
+
+pub fn blank_placement() -> win.Placement {
+    let none = win.Point { x: 0, y: 0 }
+    win.Placement { length: 44, flags: 0, show: 0, min: none, max: none, normal: win.EMPTY }
+}
+
+pub fn begin_close(a: glub.App) needs { std.Unsafe, win.Win } {
+    if glub.is_closing(a) { return }
+    if downloads.hold_close(a) {
+        // The question is in the window, so the window has to be there.
+        if win.Win.is_iconic(a.hwnd) != 0 { let _ = win.Win.show_window(a.hwnd, 9) }
+        let _ = win.Win.set_foreground(a.hwnd)
+        return
+    }
+    downloads.stop_all(a)
+    permissions.refuse_all(a)
+    let s = glub.files_of(a)
+    let p = blank_placement()
+    if win.Win.get_placement(a.hwnd, mut p) != 0 { s.save_window(p.normal, win.Win.is_zoomed(a.hwnd) != 0) }
+    let color = glub.peek(a) { c => c.color.clone() }
+    if color is .Some(color) { s.save_window_color(color) }
+    let now = win.Win.now()
+    glub.edit(a) { mut c => c.closing = .Some(now) }
+    if a.layer != 0 { drive.close(a) }
+}
+
+const DESTROY: u32 = 0x2
+const MOVE: u32 = 0x3
+const SIZE: u32 = 0x5
+const SETFOCUS: u32 = 0x7
+const CLOSE: u32 = 0x10
+const QUIT: u32 = 0x12
+const SMOOTHING: u32 = 0x8030
+const SETTINGCHANGE: u32 = 0x1A
+const SETCURSOR: u32 = 0x20
+const GETMINMAXINFO: u32 = 0x24
+const DISPLAYCHANGE: u32 = 0x7E
+const NCCALCSIZE: u32 = 0x83
+const NCHITTEST: u32 = 0x84
+const NCLBUTTONDOWN: u32 = 0xA1
+const SYSCOMMAND: u32 = 0x112
+const TIMER: u32 = 0x113
+const CHAR: u32 = 0x102
+const SYSCHAR: u32 = 0x106
+const STARTCOMPOSITION: u32 = 0x10D
+const COMPOSITION: u32 = 0x10F
+const CAPTURECHANGED: u32 = 0x215
+const MOUSELEAVE: u32 = 0x2A3
+const DPICHANGED: u32 = 0x2E0
+
+@c_fn("glub_window")
+pub fn window_proc(h: u64, m: u32, w: u64, l: u64) -> i64 {
+    provide { std.Unsafe } {
+        provide { win.Win } {
+            if m == NCCALCSIZE && w != 0 {
+                frame(h, l)
+                return 0
+            }
+            let me = win.Win.get_window_long(h, STATE)
+            if me == 0 { return win.Win.default_proc(h, m, w, l) }
+            on_message(glub.at(me), h, m, w, l)
+        }
+    }
+}
+
+/// Languages such as Japanese are typed with a window of Windows, which belongs at the caret of the interface.
+fn place_input_method(a: glub.App, h: u64) needs { std.Unsafe, win.Win } {
+    if a.layer == 0 { return }
+    let .Some(r) = layer.caret(a) else { return }
+    let method = win.Win.input_method(h)
+    if method == 0 { return }
+    // 2: at this point. 0x80: next to this place, never over it.
+    let _ = win.Win.place_composing(method, win.Composing { style: 2, at: win.Point { x: r.left, y: r.top }, area: win.EMPTY })
+    let _ = win.Win.place_candidates(method, win.Candidates { index: 0, style: 0x80, at: win.Point { x: r.left, y: r.bottom }, keep_free: r })
+    let _ = win.Win.let_input_method_go(h, method)
+}
+
+/// No title bar: the client area is the whole window, minus the overhang Windows adds when maximized.
+fn frame(h: u64, l: u64) needs { std.Unsafe, win.Win } {
+    if win.Win.is_zoomed(h) == 0 { return }
+    let dpi = win.Win.window_dpi(h)
+    let b = win.Win.metric(92, dpi) + win.Win.metric(32, dpi)
+    let r = std.ffi.MutPtr.from_raw<win.Rect>(l)
+    let was = r.read()
+    r.write(win.Rect { left: was.left + b, top: was.top + b, right: was.right - b, bottom: was.bottom - b })
+}
+
+fn on_message(a: glub.App, h: u64, m: u32, w: u64, l: u64) -> i64 needs { std.Unsafe, win.Win } {
+    match m {
+        SIZE => on_size(a)
+        MOVE => {
+            for id in view.ids(a) {
+                if view.find(a, id) is .Some(v) { let _ = com.call(v.ctrl, slot.CTRL_NOTIFY_PARENT_WINDOW_POSITION_CHANGED) }
+            }
+        }
+        DPICHANGED => {
+            let r = std.ffi.Ptr.from_raw<win.Rect>(l).read()
+            let _ = win.Win.set_window_pos(h, 0, r.left, r.top, r.right - r.left, r.bottom - r.top, NOZORDER | NOACTIVATE)
+            layer.put(a, .Scale(layer.scale_of(a.hwnd)))
+        }
+        // Other programs send these, so they can come in the middle of a drawing. A posted one waits for its end.
+        SETTINGCHANGE | DISPLAYCHANGE => {
+            let _ = win.Win.post(h, SMOOTHING, 0, 0)
+            return win.Win.default_proc(h, m, w, l)
+        }
+        GETMINMAXINFO => {
+            // The fourth point in it is the smallest size.
+            std.ffi.MutPtr.from_raw<win.Point>(l).write_at(3, placing.smallest(h))
+        }
+        NCHITTEST => return hit_test(a, win.point_of(l))
+        NCLBUTTONDOWN if w == 2 => return press_caption(a, w, l)
+        SETCURSOR if l & 0xffff == 1 => {
+            glub.update_cursor(a)
+            return 1
+        }
+        // A lone Alt would otherwise open the hidden system menu and swallow the next key.
+        SYSCOMMAND if w & 0xfff0 == 0xF100 && l == 0 => {}
+        SETFOCUS => glub.focus(a, glub.peek(a) { c => c.focused })
+        MOUSELEAVE => {
+            let was = glub.edit(a) { mut c => std.mem.replace(mut c.hovered, .None) }
+            if was is .Some(id) { glub.mouse_leave(a, id) }
+        }
+        CAPTURECHANGED => {
+            if l != h {
+                glub.edit(a) { mut c =>
+                    c.captured = .None
+                    c.ctrl_press = .None
+                }
+            }
+        }
+        CLOSE => begin_close(a)
+        CHAR if a.layer != 0 => drive.on_char(a, (w & 0xffff).to_u16())
+        // Windows beeps at a letter with Alt that is no key of a menu. The one with Space opens the menu of the window.
+        SYSCHAR if a.layer != 0 && w != 32 => {}
+        STARTCOMPOSITION | COMPOSITION => {
+            place_input_method(a, h)
+            return win.Win.default_proc(h, m, w, l)
+        }
+        TIMER if w == update.TIMER => update.on_timer(a)
+        TIMER if w == blocking.TIMER => blocking.on_timer(a)
+        TIMER if w == privacy.TIMER => privacy.on_timer(a)
+        TIMER if w == sleep.TIMER => sleep.schedule(a)
+        // The sender waits for the answer, so only note the address here and tell the interface afterwards.
+        _ if m == open.COPYDATA => {
+            let .Some(address) = open.receive(l) else { return 0 }
+            return if glub.take_link(a, address) { 1 } else { 0 }
+        }
+        _ if m == open.LINKS => glub.tell(a, .LinksCame)
+        _ if m == update.NEWS => update.on_news(a)
+        _ if m == blocking.NEWS => blocking.on_news(a)
+        _ if m == SMOOTHING => layer.put(a, .Smoothing)
+        _ if m == RESTART && a.log != 0 => {
+            glub.edit(a) { mut c => c.restart = true }
+            begin_close(a)
+        }
+        DESTROY => {
+            drag.revoke(h)
+            win.Win.post_quit(0)
+        }
+        _ if pointer.is_one(m) => { if !pointer.on_message(a, m, w) { return win.Win.default_proc(h, m, w, l) } }
+        _ => {
+            if !glub.is_mouse(m) { return win.Win.default_proc(h, m, w, l) }
+            let p = win.point_of(l)
+            if glub.is_wheel(m) { let _ = win.Win.to_client(h, mut p) }
+            glub.on_mouse(a, m, w, p)
+        }
+    }
+    0
+}
+
+const NOSIZE: u32 = 0x1
+const NOMOVE: u32 = 0x2
+const NOZORDER: u32 = 0x4
+const NOACTIVATE: u32 = 0x10
+const FRAMECHANGED: u32 = 0x20
+
+pub fn blank_message() -> win.Msg { win.Msg { hwnd: 0, message: 0, w: 0, l: 0, time: 0, x: 0, y: 0, private_: 0 } }
+
+/// Handle waiting messages, then sleep until the next one. Returns false when the app should end.
+pub fn pump_once(a: glub.App) -> bool needs { std.Unsafe, win.Win } {
+    let m = blank_message()
+    while win.Win.peek_message(mut m, 0, 0, 0, 1) != 0 {
+        if m.message == QUIT { return false }
+        if glub.is_key(m.message) && (m.hwnd == a.hwnd || win.Win.is_child(a.hwnd, m.hwnd) != 0) { glub.on_key(a, m) } else {
+            let _ = win.Win.translate(m)
+            let _ = win.Win.dispatch(m)
+        }
+    }
+    downloads.tidy_up(a)
+    permissions.tidy_up(a)
+    release_objects(a)
+    if glub.has_died(a) { return false }
+    let closing = glub.peek(a) { c => c.closing }
+    if closing is .Some(t) && win.Win.now() - t > 2000 { let _ = win.Win.destroy_window(a.hwnd) }
+    let waiting = closing.is_some() || a.log != 0
+    let still = drive.turn(a)
+    let _ = win.Win.wait_messages(0, 0, 0, if waiting { std.num.min(still, 10) } else { still }, 0x4FF)
+    true
+}
+
+fn release_objects(a: glub.App) needs { std.Unsafe, win.Win } {
+    let objects = glub.edit(a) { mut c => std.mem.replace(mut c.let_go, []) }
+    for o in objects { com.release(o) }
+}
+
+pub fn start(o: Options) -> glub.App needs { std.Unsafe, win.Win } fails { com.Refused } {
+    let _ = win.Win.dpi_awareness(-4)
+    com.ok(win.Win.ole_init(0))? // COM, and the drag and drop that builds on it
+    let s = store.open(o.data)
+    if o.import is .Some(old) { s.import_from(old) }
+
+    let instance = win.Win.module(0)
+    let name = com.lend(CLASS)
+    let class = win.Class { style: 8, proc: std.ffi.CFn.raw(win.Win.window_proc()), class_extra: 0, window_extra: 0, instance, icon: 0, cursor: win.Win.load_cursor(0, 32512), background: win.Win.solid_brush(GROUND), menu: 0, name }
+    let _ = win.Win.register_class(class)
+    win.Win.free(name)
+    let ex: u32 = if o.background { 0x08000080 } else { 0 }
+    let anywhere = std.i32.MIN
+    let hwnd = com.some(win.Win.create_window(ex, win.wide(CLASS), win.wide("Glub Browser"), 0x00CF0000, anywhere, anywhere, 1280, 820, 0, 0, instance, 0))?
+    set_icon(hwnd, instance)
+    // The window is on screen before the interface, which knows the theme.
+    let color = s.load_window_color()
+    let painted = if color is .Some(c) { set_color(hwnd, c) } else { false }
+    let _ = win.Win.extend_frame(hwnd, win.Margins { left: 0, right: 0, top: 1, bottom: 0 })
+    let show = put_where_it_was(hwnd, s, o.background)
+
+    let dcomp: u64 = 0
+    com.ok(win.Win.dcomp_device(0, slot.DCOMP_ID, mut dcomp))?
+    let to = win.Win.alloc(8)
+    let made = com.call3(dcomp, slot.DCOMP_CREATE_TARGET_FOR_HWND, hwnd, 1, to)
+    let target = win.load(to, 0)
+    win.Win.free(to)
+    com.ok(made)?
+    let root = com.some(com.object(dcomp, slot.DCOMP_CREATE_VISUAL))?
+    com.ok(com.call1(target, slot.TARGET_SET_ROOT, root))?
+
+    let me = win.Win.alloc(std.mem.size_of<glub.App>())
+    let a = glub.App {
+        me
+        hwnd
+        dcomp
+        target
+        root
+        table: com.handler_table()
+        core: std.hot.box_new(glub.new_core(o.data, if painted { color } else { .None }, o.browsers, o.update, blocking.new_state(o.data, o.lists, s.load_blocking())))
+        views: std.hot.box_new(view.All { list: [] })
+        store: std.hot.box_new(move s)
+        layer: com.some(win.Win.layer_open(hwnd, dcomp, root, if o.is_test { 1 } else { 0 }))?
+        log: if o.is_test { std.hot.box_new<Vec<glub.Note>>([]) } else { 0 }
+    }
+    std.ffi.MutPtr.from_raw<glub.App>(me).write(a)
+    downloads.start(a, o.data)
+    update.start(a)
+    blocking.start(a)
+    if o.open is .Some(address) { glub.edit(a) { mut c => c.links.push(address.clone()) } }
+    let _ = win.Win.set_window_long(hwnd, STATE, me)
+    open.mark(hwnd, o.data)
+    let _ = win.Win.set_window_pos(hwnd, 0, 0, 0, 0, 0, FRAMECHANGED | NOMOVE | NOSIZE | NOZORDER | NOACTIVATE)
+    let _ = win.Win.show_window(hwnd, show)
+    drag.register(a)
+
+    privacy.delete_typed_addresses(o.data)
+    let done = com.handler(a, slot.ID_CREATE_CORE_WEB_VIEW2_ENVIRONMENT_COMPLETED_HANDLER, .Environment)
+    let hr = win.Win.create_environment(0, win.wide(files.join(o.data, "engine")), com.engine_options(), done)
+    com.release(done)
+    com.ok(hr)?
+    a
+}
+
+/// Returns how to show it.
+fn put_where_it_was(hwnd: u64, s: store.Store, background: bool) -> i32 needs { std.Unsafe, win.Win } {
+    if background {
+        let _ = win.Win.set_window_pos(hwnd, 0, -6000, 80, 1280, 820, NOACTIVATE | NOZORDER)
+        return 4
+    }
+    if s.load_window() is .Some(p) {
+        // Windows moves it back if that monitor is gone.
+        let _ = win.Win.set_placement(hwnd, win.Placement { normal: win.Rect { left: p[0], top: p[1], right: p[2], bottom: p[3] }, ..blank_placement() })
+        return if p[4] != 0 { 3 } else { 5 }
+    }
+    let dpi = win.Win.window_dpi(hwnd).to_i32()
+    let _ = win.Win.set_window_pos(hwnd, 0, 0, 0, 1280 * dpi / 96, 820 * dpi / 96, NOMOVE | NOZORDER)
+    5
+}
+
+fn set_icon(hwnd: u64, instance: u64) needs { win.Win } {
+    // Number 1 is the icon that tools/glub.blood puts in the exe. First the small one, then the big one.
+    for kind in 0..2u64 {
+        let size: i32 = if kind == 0 { 32 } else { 64 }
+        let icon = win.Win.load_image(instance, 1, 1, size, size, 0)
+        if icon != 0 { let _ = win.Win.send(hwnd, 0x80, kind, icon) }
+    }
+}
+
+/// Close every view and wait for the engine to end. Restarting while it is still shutting down makes the next
+/// start slow.
+pub fn shut_down(a: glub.App) needs { std.Unsafe, win.Win } {
+    // When the engine died, the window is still there.
+    drag.revoke(a.hwnd)
+    let env = glub.env(a)
+    let gone = env == 0 || glub.has_died(a) || !glub.has_engine(a)
+    let env5 = com.query(env, slot.ENV5_ID)
+    let _ = com.on(a, env5, slot.ENV5_ADD_BROWSER_PROCESS_EXITED, slot.ID_BROWSER_PROCESS_EXITED_EVENT_HANDLER, .EngineGone)
+    downloads.let_go(a)
+    permissions.let_go(a)
+    release_objects(a)
+    for id in view.ids(a) {
+        if view.find(a, id) is .Some(v) { privacy.leave(a, v, view.take(a, id)) }
+    }
+    if a.layer != 0 {
+        // The window can still be there, and get messages while the engine ends.
+        std.ffi.MutPtr.from_raw<glub.App>(a.me).write(glub.App { layer: 0, ..a })
+        win.Win.layer_close(a.layer, a.root)
+    }
+    privacy.end_all(a)
+    blocking.let_go(a)
+    let warm = glub.peek(a) { c => c.warm }
+    if warm > 1 {
+        let _ = com.call(warm, slot.CTRL_CLOSE)
+        com.release(warm)
+    }
+    let start = win.Win.now()
+    while !gone && win.Win.now() - start < 8000 {
+        let m = blank_message()
+        while win.Win.peek_message(mut m, 0, 0, 0, 1) != 0 { let _ = win.Win.dispatch(m) }
+        let _ = win.Win.wait_messages(0, 0, 0, 20, 0x4FF)
+        gone = glub.peek(a) { c => c.engine_gone }
+    }
+    // Let go of the engine now. If the last reference goes with the process, Windows has already ended the
+    // thread its cleanup waits for, and a hidden glub-browser.exe can stay behind forever.
+    release_objects(a)
+    com.release(env5)
+    com.release(env)
+    glub.edit(a) { mut c => c.env = 0 }
+}

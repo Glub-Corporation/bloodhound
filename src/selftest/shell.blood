@@ -1,0 +1,55 @@
+/// The window and the interface, before there is any page.
+namespace glub.selftest
+
+pub fn Test.shell(mut t: Test) needs { std.Unsafe, win.Win, Os } {
+    let start = win.Win.now()
+    t.check("the engine makes the interface's surface", t.until_shell(), "nothing after 20 s")
+    let ready = t.skip_welcome()
+    say("      the interface was ready after ${win.Win.now() - start} ms")
+    t.check("the interface loads and focuses the start field", ready, short(t.words(), 300))
+    t.shot("1-start")
+    let r = window.client(t.a.hwnd)
+    let (wide, high) = layer.peek(t.a) { l => ((l.state.wide * l.scale + 0.5).to_i32(), (l.state.high * l.scale + 0.5).to_i32()) }
+    t.check("the interface covers the window", wide == r.right && high == r.bottom, "$wide,$high instead of ${r.right},${r.bottom}")
+
+    t.typing()
+
+    // Settings of the window.
+    t.check("a theme colors the window", window.set_color(t.a.hwnd, "#ff8000"), "refused")
+    layer.edit(t.a) { mut l => desk.use_theme(mut l.state, theme.Setting { chosen: "tokyo-night", own: [] }) }
+    let _ = win.Win.set_window_pos(t.a.hwnd, 0, 90, 70, 1100, 760, 0x14)
+    t.idle(700)
+    let was = window.rect_of(t.a.hwnd)
+
+    // Everything comes back after closing.
+    layer.edit(t.a) { mut l =>
+        let area = l.state.trail.active_area.clone()
+        l.state.trail.rename_area(area, "é 🩸")
+        l.state.save()
+    }
+    t.idle(600)
+    t.check("closing ends the app", t.close(), "still running after 5 s")
+    let workspace = store.open(t.dir).load_workspace() ?? ""
+    t.check("the Workspace is on the disk", workspace.starts_with("{") && workspace.contains("é 🩸"), workspace)
+    t.check("Glub starts again", t.restart(), "nothing after 20 s")
+    let now = window.rect_of(t.a.hwnd)
+    t.check("the window is where it was", now == was, "${now.left},${now.top},${now.right},${now.bottom} instead of ${was.left},${was.top},${was.right},${was.bottom}")
+    let color = glub.peek(t.a) { c => c.color.clone() } ?? "none"
+    t.check("the window has the color of the theme", color == "#171822", color)
+}
+/// In the field that is there at the start.
+fn Test.typing(mut t: Test) needs { std.Unsafe, win.Win, Os } {
+    // Windows puts the words of a Japanese or Chinese keyboard at the caret.
+    let field = t.place(t.on())
+    let empty = layer.caret(t.a) ?? win.EMPTY
+    t.type_text("glub")
+    let is_moved = t.wait(4000) { => (layer.caret(t.a) ?? win.EMPTY).left > empty.left }
+    let c = layer.caret(t.a) ?? win.EMPTY
+    t.check("the caret is known to Windows and moves with the letters", is_moved && empty.left >= field.left && c.right <= field.right && c.top >= field.top && c.bottom <= field.bottom, "${show_rect(empty)} ${show_rect(c)} in ${show_rect(field)}")
+    // What Windows sends when ClearType is set anew, and when a monitor comes or goes.
+    let _ = win.Win.send(t.a.hwnd, 0x1A, 0, 0)
+    let _ = win.Win.send(t.a.hwnd, 0x7E, 32, 0)
+    t.type_text("s")
+    let goes_on = t.wait(4000) { => (layer.caret(t.a) ?? win.EMPTY).left > c.left }
+    t.check("typing goes on after Windows changed how it draws letters", goes_on, show_rect(layer.caret(t.a) ?? win.EMPTY))
+}

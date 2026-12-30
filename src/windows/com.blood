@@ -1,0 +1,223 @@
+/// COM without a compiler that knows it: calls through the method tables, and the objects Glub hands out itself.
+/// An object of 0 answers every call with a failure, so a part that an older engine lacks needs no check.
+namespace com
+
+@repr(C)
+@derive(Copy, Eq)
+pub struct Id { lo: u64, hi: u64 }
+
+pub const FAILED: i32 = -2147467259
+const NO_INTERFACE: i32 = -2147467262
+pub const POINTER: i32 = -2147467261
+const NOT_IMPLEMENTED: i32 = -2147467263
+
+/// A call that start-up cannot go on without said no.
+pub struct Refused { hr: i32 }
+pub fn ok(hr: i32) fails { Refused } { if hr < 0 { fail Refused { hr } } }
+pub fn some(object: u64) -> u64 fails { Refused } { if object == 0 { fail Refused { hr: POINTER } } else { object } }
+
+fn method(o: u64, slot: u64) -> u64 needs { std.Unsafe } { win.load(win.load(o, 0), slot) }
+
+pub fn call(o: u64, slot: u64) -> i32 needs { std.Unsafe, win.Win } { if o == 0 { POINTER } else { win.Win.call0(method(o, slot), o) } }
+pub fn call1(o: u64, slot: u64, a: u64) -> i32 needs { std.Unsafe, win.Win } { if o == 0 { POINTER } else { win.Win.call1(method(o, slot), o, a) } }
+pub fn call2(o: u64, slot: u64, a: u64, b: u64) -> i32 needs { std.Unsafe, win.Win } { if o == 0 { POINTER } else { win.Win.call2(method(o, slot), o, a, b) } }
+pub fn call3(o: u64, slot: u64, a: u64, b: u64, c: u64) -> i32 needs { std.Unsafe, win.Win } { if o == 0 { POINTER } else { win.Win.call3(method(o, slot), o, a, b, c) } }
+pub fn call4(o: u64, slot: u64, a: u64, b: u64, c: u64, d: u64) -> i32 needs { std.Unsafe, win.Win } { if o == 0 { POINTER } else { win.Win.call4(method(o, slot), o, a, b, c, d) } }
+pub fn call5(o: u64, slot: u64, a: u64, b: u64, c: u64, d: u64, e: u64) -> i32 needs { std.Unsafe, win.Win } { if o == 0 { POINTER } else { win.Win.call5(method(o, slot), o, a, b, c, d, e) } }
+pub fn set(o: u64, slot: u64, on: bool) -> i32 needs { std.Unsafe, win.Win } { call1(o, slot, if on { 1 } else { 0 }) }
+pub fn call_f32(o: u64, slot: u64, a: f32) -> i32 needs { std.Unsafe, win.Win } { if o == 0 { POINTER } else { win.Win.call_f32(method(o, slot), o, a) } }
+pub fn call_f64(o: u64, slot: u64, a: f64) -> i32 needs { std.Unsafe, win.Win } { if o == 0 { POINTER } else { win.Win.call_f64(method(o, slot), o, a) } }
+pub fn call_rect(o: u64, slot: u64, r: win.Rect) -> i32 needs { std.Unsafe, win.Win } { if o == 0 { POINTER } else { win.Win.call_rect(method(o, slot), o, r) } }
+pub fn call_clip(o: u64, slot: u64, r: win.RectF) -> i32 needs { std.Unsafe, win.Win } { if o == 0 { POINTER } else { win.Win.call_clip(method(o, slot), o, r) } }
+pub fn call_matrix(o: u64, slot: u64, m: win.Matrix) -> i32 needs { std.Unsafe, win.Win } { if o == 0 { POINTER } else { win.Win.call_matrix(method(o, slot), o, m) } }
+
+/// A text in memory that COM's allocator owns, for as long as `f` runs.
+pub fn lend(s: str) -> u64 needs { std.Unsafe, win.Win } {
+    let units = win.wide(s)
+    let p = win.Win.alloc(units.len() * 2)
+    let to = std.ffi.MutPtr.from_raw<u16>(p)
+    for i in 0..units.len() { to.write_at(i, units[i]) }
+    p
+}
+pub fn put_text(o: u64, slot: u64, s: str) -> i32 needs { std.Unsafe, win.Win } {
+    let p = lend(s)
+    let hr = call1(o, slot, p)
+    win.Win.free(p)
+    hr
+}
+
+fn out(o: u64, slot: u64) -> u64 needs { std.Unsafe, win.Win } {
+    let p = win.Win.alloc(8)
+    win.store(p, 0, 0)
+    let hr = call1(o, slot, p)
+    let v = win.load(p, 0)
+    win.Win.free(p)
+    if hr < 0 { 0 } else { v }
+}
+/// Properties, by what they hold. What cannot be read is 0, false or empty.
+pub fn number(o: u64, slot: u64) -> u64 needs { std.Unsafe, win.Win } { out(o, slot) }
+pub fn flag(o: u64, slot: u64) -> bool needs { std.Unsafe, win.Win } { out(o, slot).to_u32() != 0 }
+pub fn object(o: u64, slot: u64) -> u64 needs { std.Unsafe, win.Win } { out(o, slot) }
+pub fn float(o: u64, slot: u64) -> f64 needs { std.Unsafe, win.Win } { std.f64.from_bits(out(o, slot)) }
+pub fn text(o: u64, slot: u64) -> str needs { std.Unsafe, win.Win } {
+    let p = out(o, slot)
+    let s = win.text_at(p)
+    if p != 0 { win.Win.free(p) }
+    s
+}
+
+/// The same object as another interface, or 0. The caller releases it.
+pub fn query(o: u64, id: Id) -> u64 needs { std.Unsafe, win.Win } {
+    if o == 0 { return 0 }
+    let found: u64 = 0
+    if win.Win.call_query(method(o, 0), o, id, mut found) < 0 { 0 } else { found }
+}
+pub fn add_ref(o: u64) needs { std.Unsafe, win.Win } { let _ = call(o, 1) }
+pub fn release(o: u64) needs { std.Unsafe, win.Win } { let _ = call(o, 2) }
+
+// ---------- our own objects ----------
+// Words: method table, references, the app, what to do then (a box), the id it answers to, and how often it was
+// called.
+
+/// The method tables, made once for the life of the program.
+pub fn handler_table() -> u64 needs { win.Win, std.Unsafe } {
+    let t = win.Win.alloc(32)
+    win.store(t, 0, std.ffi.CFn.raw(win.Win.on_query()))
+    win.store(t, 1, std.ffi.CFn.raw(win.Win.on_add_ref()))
+    win.store(t, 2, std.ffi.CFn.raw(win.Win.on_release()))
+    win.store(t, 3, std.ffi.CFn.raw(win.Win.on_invoke()))
+    t
+}
+
+/// Something for the engine to call later. Release it once it has been handed over.
+pub fn handler(a: glub.App, id: Id, move then: glub.Then) -> u64 needs { std.Unsafe, win.Win } {
+    let o = win.Win.alloc(56)
+    win.store(o, 0, a.table)
+    win.store(o, 1, 1)
+    win.store(o, 2, a.me)
+    win.store(o, 3, std.hot.box_new(move then))
+    win.store(o, 4, id.lo)
+    win.store(o, 5, id.hi)
+    win.store(o, 6, 0)
+    o
+}
+/// Listen to an event for the life of the object that has it.
+pub fn on(a: glub.App, o: u64, slot: u64, id: Id, move then: glub.Then) -> i32 needs { std.Unsafe, win.Win } {
+    let h = handler(a, id, move then)
+    let token = win.Win.alloc(8)
+    let hr = call2(o, slot, h, token)
+    win.Win.free(token)
+    release(h)
+    hr
+}
+
+fn is_id(p: u64, id: Id) -> bool needs { std.Unsafe } { win.load(p, 0) == id.lo && win.load(p, 1) == id.hi }
+
+@c_fn("glub_query")
+pub fn on_query(this: u64, id: u64, to: u64) -> i32 {
+    provide { std.Unsafe } {
+        if is_id(id, slot.UNKNOWN_ID) || is_id(id, Id { lo: win.load(this, 4), hi: win.load(this, 5) }) {
+            win.store(this, 1, win.load(this, 1) + 1)
+            win.store(to, 0, this)
+            0
+        } else {
+            win.store(to, 0, 0)
+            NO_INTERFACE
+        }
+    }
+}
+@c_fn("glub_add_ref")
+pub fn on_add_ref(this: u64) -> u32 {
+    provide { std.Unsafe } {
+        let n = win.load(this, 1) + 1
+        win.store(this, 1, n)
+        n.to_u32()
+    }
+}
+@c_fn("glub_release")
+pub fn on_release(this: u64) -> u32 {
+    provide { std.Unsafe } {
+        let n = win.load(this, 1) - 1
+        win.store(this, 1, n)
+        if n == 0 {
+            let a = glub.at(win.load(this, 2))
+            let never_called = win.load(this, 6) == 0
+            let then = std.hot.box_into_inner<glub.Then>(win.load(this, 3))
+            provide { win.Win } {
+                win.Win.free(this)
+                if never_called { glub.forgotten(a, then) }
+            }
+        }
+        n.to_u32()
+    }
+}
+@c_fn("glub_invoke")
+pub fn on_invoke(this: u64, x: u64, y: u64) -> i32 {
+    provide { std.Unsafe } {
+        win.store(this, 6, win.load(this, 6) + 1)
+        let a = glub.at(win.load(this, 2))
+        let then = std.hot.with_box<glub.Then, glub.Then>(win.load(this, 3)) { t => t.clone() }
+        provide { win.Win } { glub.dispatch(a, then, x, y) }
+    }
+}
+
+// ---------- the engine's start-up options ----------
+// Two interfaces, so two tables. Everything but extensions keeps the default of Microsoft's own class.
+
+/// The runtime that the bindings were made for. An older one than this still starts.
+const TARGET: str = "145.0.3800.47"
+
+pub fn engine_options() -> u64 needs { std.Unsafe, win.Win } {
+    let set = std.ffi.CFn.raw(win.Win.on_option_set())
+    let text = std.ffi.CFn.raw(win.Win.on_option_text())
+    let no = std.ffi.CFn.raw(win.Win.on_option_no())
+    let first = win.Win.alloc(88)
+    let sixth = win.Win.alloc(40)
+    let shared = [std.ffi.CFn.raw(win.Win.on_options_query()), std.ffi.CFn.raw(win.Win.on_forever()), std.ffi.CFn.raw(win.Win.on_forever())]
+    for i in 0..3u64 {
+        win.store(first, i, shared[i])
+        win.store(sixth, i, shared[i])
+    }
+    // Browser arguments, language, version, single sign-on: each a getter and a setter.
+    let rest = [text, set, text, set, std.ffi.CFn.raw(win.Win.on_option_version()), set, no, set]
+    for i in 0..8u64 { win.store(first, 3 + i, rest[i]) }
+    win.store(sixth, 3, std.ffi.CFn.raw(win.Win.on_option_yes()))
+    win.store(sixth, 4, set)
+    // Each half knows where the other one is.
+    let o = win.Win.alloc(32)
+    win.store(o, 0, first)
+    win.store(o, 1, o)
+    win.store(o, 2, sixth)
+    win.store(o, 3, o)
+    o
+}
+@c_fn("glub_options_query")
+pub fn on_options_query(this: u64, id: u64, to: u64) -> i32 {
+    provide { std.Unsafe } {
+        let first = win.load(this, 1)
+        let found = if is_id(id, slot.UNKNOWN_ID) || is_id(id, slot.ENVOPT_ID) { first } else if is_id(id, slot.ENVOPT6_ID) { first + 16 } else { 0 }
+        win.store(to, 0, found)
+        if found == 0 { NO_INTERFACE } else { 0 }
+    }
+}
+/// There is one, and it is there until the program ends.
+@c_fn("glub_forever")
+pub fn on_forever(_this: u64) -> u32 { 1 }
+@c_fn("glub_option_text")
+pub fn on_option_text(_this: u64, to: u64) -> i32 { provide { std.Unsafe } { provide { win.Win } { give_text(to, "") } } }
+@c_fn("glub_option_version")
+pub fn on_option_version(_this: u64, to: u64) -> i32 { provide { std.Unsafe } { provide { win.Win } { give_text(to, TARGET) } } }
+fn give_text(to: u64, s: str) -> i32 needs { std.Unsafe, win.Win } {
+    win.store(to, 0, lend(s))
+    0
+}
+@c_fn("glub_option_no")
+pub fn on_option_no(_this: u64, to: u64) -> i32 { provide { std.Unsafe } { give_flag(to, 0) } }
+@c_fn("glub_option_yes")
+pub fn on_option_yes(_this: u64, to: u64) -> i32 { provide { std.Unsafe } { give_flag(to, 1) } }
+fn give_flag(to: u64, on: i32) -> i32 needs { std.Unsafe } {
+    std.ffi.MutPtr.from_raw<i32>(to).write(on)
+    0
+}
+@c_fn("glub_option_set")
+pub fn on_option_set(_this: u64, _value: u64) -> i32 { NOT_IMPLEMENTED }

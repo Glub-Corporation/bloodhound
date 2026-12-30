@@ -1,0 +1,160 @@
+namespace page_scripts
+
+const PAGE: str = "https://pond.example/"
+fn files() -> Files { Files { scroll: "SCROLL", next: "NEXT", deep: "DEEP", media: "MEDIA", hints: "HINTS" } }
+/// Runs what was asked with these answers, one a script, and says which scripts ran.
+fn play(ask: Ask, answers: Vec<str>, url: str) -> (Answer, Vec<Run>) {
+    let t = new_task(files(), ask)
+    let runs: Vec<Run> = [t.script()]
+    for a in answers {
+        let said: Option<std.json.Value> = if a == "" { .None } else { .Some(js.parse(a)) }
+        match t.on_answer(files(), said, url) {
+            .Done(answer) => return (answer.clone(), runs.clone())
+            .Run(r) => runs.push(r.clone())
+        }
+    }
+    (.Failed, runs)
+}
+
+test "each press of a key scrolls in its own way" {
+    let f = files()
+    assert(f.scroll(.Down) == Run { code: "(() => {\nSCROLL\nreturn scroll({mode: 'by', direction: 'down'});\n})();" })
+    assert(f.scroll(.HalfUp).code.contains("'halfUp'"))
+    assert(f.scroll(.ToBottom).code.contains("{mode: 'to', position: 'bottom'}"))
+    assert(f.press_next(true).code.contains("pressNext(['next', 'older', 'more', 'continue', '>'])"))
+    assert(f.press_next(false).code.contains("'previous'"))
+}
+test "zoom goes in tenths and stays within reason" {
+    assert(zoom(1.0, .In) == 1.1)
+    assert(zoom(1.0, .Out) == 0.9)
+    assert(zoom(1.1, .In) == 1.2)
+    assert(zoom(2.95, .In) == 3.0)
+    assert(zoom(0.33, .Out) == 0.3)
+    assert(zoom(2.4, .Reset) == 1.0)
+}
+test "the address one step up keeps the site" {
+    for c in [
+        ["https://example.com/docs/reference/?q=1#api", "https://example.com/docs/"]
+        ["https://example.com/docs/", "https://example.com/"]
+        ["https://u:p@example.com:8080/a//b/c?x", "https://u:p@example.com:8080/a/b/"]
+        ["https://example.com", "https://example.com/"]
+        ["about:blank?a#b", "about:blank"]
+        ["file:///C:/a/b.pdf", "file:///C:/a/"]
+        ["file:///C:/", "file:///"]
+        ["data:text/plain,a/b/c?x#y", "data:text/plain,a/b/c"]
+        ["http://[::1]:3000/a/b", "http://[::1]:3000/a/"]
+        ["foo://h", "foo://h/"]
+        ["foo://h/a/b?c", "foo://h/a/"]
+        ["mailto:a@b.c", "mailto:a@b.c"]
+    ] { assert(address_above(c[0]) == .Some(c[1].clone())) }
+    assert(address_above("not a url") == .None)
+}
+
+test "the frames of a page get different letters" {
+    let said: Vec<str> = ["[{\"count\":2,\"id\":\"inner\",\"isTop\":false},null,{\"count\":3,\"id\":\"top\",\"isTop\":true},{\"count\":0,\"id\":\"ad\",\"isTop\":false}]", "[null,{\"isBottomBusy\":true}]"]
+    let out = play(.ShowHints(.Buttons), said, PAGE)
+    assert(out.0 == .Hints { count: 5, bar_on_top: true })
+    assert(out.1.len() == 2)
+    assert(out.1[0].code == "(() => {\nDEEP\nHINTS\nhints();\nreturn window.GlubHints.prepare('action');\n})();")
+    assert(out.1[1].code.contains("GlubHints.draw({\"top\":0,\"inner\":3,\"ad\":5}, 5)"))
+    assert(out.1[1].in_frames && !out.1[1].under_reader)
+}
+test "a page without anything to click draws no letters" {
+    let out = play(.ShowHints(.Links), ["[{\"count\":0,\"id\":\"top\",\"isTop\":true}]"], PAGE)
+    assert(out.0 == .Hints { count: 0, bar_on_top: false })
+    assert(out.1.len() == 1)
+}
+test "a picked link is answered, and the letters of the other frames go first" {
+    let ask = Ask.PickHint { typed: "AA", target: .Links }
+    let hit = "{\"href\":\"https://example.com\",\"tagName\":\"A\"}"
+    let one = play(ask, ["[$hit]"], PAGE)
+    assert(one.0 == .Hit { href: "https://example.com", is_editable: false, tag: "A" })
+    assert(one.1.len() == 1)
+    assert(one.1[0].code.contains("GlubHints.pick(\"AA\", 'tile-spawn') || window.GlubHints.missed(\"AA\")"))
+    let two = play(ask, ["[{\"isMiss\":true,\"isOver\":false},$hit]", "[null,null]"], PAGE)
+    assert(two.0 == one.0)
+    assert(two.1.len() == 2)
+    assert(two.1[1] == clearing())
+}
+test "a field says that typing should go through" {
+    let out = play(.PickHint { typed: "A", target: .Buttons }, ["[{\"isEditable\":true,\"tagName\":\"INPUT\"}]"], PAGE)
+    assert(out.0 == .Hit { href: "", is_editable: true, tag: "INPUT" })
+}
+test "a website cannot lead to a file on this PC" {
+    let said: Vec<str> = ["[{\"href\":\"file:///C:/secret.html\",\"tagName\":\"A\"}]"]
+    let ask = Ask.PickHint { typed: "A", target: .Links }
+    assert(play(ask, said, PAGE).0 == .Hit { href: "", is_editable: false, tag: "A" })
+    assert(play(ask, said, "file:///C:/index.html").0 == .Hit { href: "file:///C:/secret.html", is_editable: false, tag: "A" })
+}
+test "no label with these letters is a miss, and no labels at all is the end" {
+    let ask = Ask.PickHint { typed: "Q", target: .Links }
+    let miss = "{\"isMiss\":true,\"isOver\":false}"
+    let over = "{\"isMiss\":true,\"isOver\":true}"
+    assert(play(ask, ["[$miss,$over]"], PAGE).0 == .Miss { is_over: false })
+    assert(play(ask, ["[$over,$over]"], PAGE).0 == .Miss { is_over: true })
+    // One frame has a label that starts with it.
+    assert(play(ask, ["[null,$miss]"], PAGE).0 == .Typing)
+    assert(play(ask, ["[]"], PAGE).0 == .Typing)
+}
+test "the letters are gone only when every frame says so" {
+    assert(play(.AreHintsGone, ["[true,true]"], PAGE).0 == .Gone(true))
+    assert(play(.AreHintsGone, ["[true,false]"], PAGE).0 == .Gone(false))
+    assert(play(.AreHintsGone, ["[true,null]"], PAGE).0 == .Gone(false))
+    assert(play(.AreHintsGone, ["[]"], PAGE).0 == .Gone(false))
+}
+
+test "only one player starts, and every one stops" {
+    let out = play(.Control(.Play), ["[{\"id\":\"top\",\"score\":0.5},null,{\"id\":\"player\",\"score\":120}]", "[null,{\"status\":\"played\"}]"], PAGE)
+    assert(out.0 == .Media("played"))
+    assert(out.1[0].code.contains("controlMedia('rank', null)"))
+    assert(out.1[1].code == "(() => {\nDEEP\nMEDIA\nreturn controlMedia('play', \"player\");\n})();")
+    // They stay in the page when a reader view covers it.
+    assert(out.1[0].under_reader && out.1[1].under_reader)
+    let paused = play(.Control(.Pause), ["[{\"status\":\"unavailable\"},{\"status\":\"paused\"}]"], PAGE)
+    assert(paused.0 == .Media("paused"))
+    assert(paused.1.len() == 1)
+    assert(paused.1[0].code.contains("controlMedia('pause', null)"))
+    assert(play(.Control(.Stop), ["[null,{\"status\":\"unavailable\"}]"], PAGE).0 == .Media("unavailable"))
+    assert(play(.Control(.Stop), ["[null]"], PAGE).0 == .Media(""))
+    // Nothing to rank: every frame may try.
+    assert(play(.Control(.Next), ["[null]", "[null]"], PAGE).1[1].code.contains("controlMedia('next', null)"))
+}
+test "a page plays when one of its frames does" {
+    let said = "[null,{\"hasMedia\":true,\"isPlaying\":false},{\"hasMedia\":false,\"isPlaying\":false}]"
+    assert(play(.ProbeMedia, [said], PAGE).0 == .Players { has_media: true, is_playing: false })
+    assert(play(.ProbeMedia, ["[{\"hasMedia\":true,\"isPlaying\":true}]"], PAGE).0 == .Players { has_media: true, is_playing: true })
+    assert(play(.ProbeMedia, ["[null]"], PAGE).0 == .Failed)
+}
+test "a frame that hangs holds up nothing" {
+    let out = play(.ShowHints(.Links), ["", "{\"count\":2,\"id\":\"top\",\"isTop\":true}", "[{\"isBottomBusy\":false}]"], PAGE)
+    assert(out.0 == .Hints { count: 2, bar_on_top: false })
+    assert(!out.1[1].in_frames)
+    assert(out.1[1].code == out.1[0].code)
+    // The next script tries every frame again.
+    assert(out.1[2].in_frames)
+    assert(play(.ClearHints, ["", ""], PAGE).0 == .Failed)
+}
+test "a letter waits for the labels it was meant for" {
+    let f = files()
+    let q = Turns {}
+    assert(q.ask(f, .ShowHints(.Links)).is_some())
+    assert(q.ask(f, .PickHint { typed: "A", target: .Links }) == .None)
+    let drawing = q.on_answer(f, .Some(js.parse("[{\"count\":1,\"id\":\"top\",\"isTop\":true}]")), PAGE)
+    assert(drawing.done == .None)
+    assert(drawing.run is .Some(r) && r.code.contains(".draw("))
+    let drawn = q.on_answer(f, .Some(js.parse("[null]")), PAGE)
+    assert(drawn.done == .Some(Done { ask: .ShowHints(.Links), answer: .Hints { count: 1, bar_on_top: false } }))
+    assert(drawn.run is .Some(r) && r.code.contains(".pick("))
+    // Also after something went wrong.
+    assert(q.ask(f, .ClearHints) == .None)
+    assert(q.on_answer(f, .None, PAGE).done == .None)
+    let failed = q.on_answer(f, .None, PAGE)
+    assert(failed.done is .Some(d) && d.answer == .Failed)
+    assert(failed.run is .Some(r) && r == clearing())
+}
+test "a letter that leads nowhere is taken back, and later ones still count" {
+    assert(without_miss("AQ", "AQ") == .Some("A"))
+    assert(without_miss("AQ", "AQS") == .Some("AS"))
+    assert(without_miss("AQ", "B") == .None)
+    assert(without_miss("", "B") == .None)
+}

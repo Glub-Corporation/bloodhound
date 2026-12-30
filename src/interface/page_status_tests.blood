@@ -1,0 +1,118 @@
+namespace page_status
+
+const TILE: Tile = Tile { width: 800.0, height: 600.0, scale: 1.0 }
+fn over(text: str) -> page_events.Event { .Link { text: text.clone(), x: 0, y: 0 } }
+fn words(l: Option<Link>) -> str { if l is .Some(l) { "${l.address.scheme}${l.address.site}${l.address.rest}" } else { "" } }
+
+test "a view knows where it is" {
+    let v = View { url: "https://a.example/" }
+    v.on(.LoadStarted)
+    assert(v.is_loading)
+    v.on(.Navigated("https://b.example/"))
+    v.on(.LoadStopped)
+    assert(!v.is_loading)
+    v.on(.Sound(true))
+    v.on(.Zoomed(1.5))
+    assert(v.is_playing && v.zoom == 1.5)
+    // What it reported itself is no reason to load it again.
+    assert(!v.must_go("https://B.example"))
+    assert(!v.must_go(""))
+    assert(v.must_go("https://b.example/#there"))
+}
+test "nothing is said about a page that is ready almost at once" {
+    let s = new_status(false, 0)
+    s.on(.LoadStarted, TILE, 0)
+    assert(!s.is_loading(300))
+    assert(s.wake(300) == .Some(400))
+    s.on(.LoadStopped, TILE, 300)
+    assert(!s.is_loading(2300))
+    assert(s.wake(300) == .None)
+}
+test "a slow page shows until it is ready or failed" {
+    for end in [page_events.Event.LoadStopped, .LoadFailed] {
+        let s = new_status(false, 0)
+        s.on(.LoadStarted, TILE, 0)
+        // A redirect.
+        s.on(.LoadStarted, TILE, 300)
+        assert(!s.is_loading(399))
+        assert(s.is_loading(400))
+        assert(s.wake(400) == .None)
+        s.on(end, TILE, 500)
+        assert(!s.is_loading(500))
+    }
+    assert(new_status(true, 0).is_loading(400))
+}
+test "the address of a link shows when the mouse rests on it, not when it crosses" {
+    let s = new_status(false, 0)
+    s.on(over("https://crossed.example/"), TILE, 0)
+    s.on(over(""), TILE, 100)
+    assert(s.shown_link(600) == .None)
+
+    s.on(over("https://one.example/a"), TILE, 600)
+    assert(s.shown_link(749) == .None)
+    assert(s.wake(700) == .Some(750))
+    assert(words(s.shown_link(750)) == "one.example/a")
+    // From one to the next at once, and off again after a moment.
+    s.on(over("<b>two.example</b>"), TILE, 800)
+    assert(words(s.shown_link(800)) == "http://<b>two.example</b>")
+    s.on(over(""), TILE, 810)
+    assert(words(s.shown_link(900)) == "http://<b>two.example</b>")
+    assert(s.shown_link(960) == .None)
+
+    s.on(over("https://one.example/a"), TILE, 1000)
+    s.on(.Navigated("https://two.example/"), TILE, 1200)
+    assert(s.shown_link(1200) == .None)
+}
+fn side(x: i64, y: i64, scale: f64) -> bool {
+    let s = new_status(false, 0)
+    s.on(.Link { text: "https://one.example/", x, y }, Tile { scale, ..TILE }, 0)
+    if s.shown_link(150) is .Some(l) { l.on_right } else { false }
+}
+test "the address goes to the other side when the mouse is where it would be" {
+    assert(!side(40, 300, 1.0))
+    assert(side(40, 580, 1.0))
+    assert(!side(700, 580, 1.0))
+    assert(!side(40, 580, 2.0))
+    assert(side(700, 1100, 2.0))
+}
+test "the host hears about muting once, and again for a page that came back" {
+    let s = new_status(false, 0)
+    assert(!s.set_muted(false))
+    assert(s.set_muted(true))
+    assert(!s.set_muted(true))
+    assert(s.set_muted(false))
+    let back = new_status(false, 0)
+    assert(back.set_muted(true))
+}
+
+fn found(text: str, matches: i64, active: i64) -> page_events.Event { .Found { text: text.clone(), matches, active } }
+test "matches are counted for what is in the field, and for nothing else" {
+    let m = Matches {}
+    assert(m.text("glub", 0) == "")
+    m.on(found("glub", 12, 3), 0)
+    assert(m.text("glub", 0) == "3 of 12")
+    m.on(found("glub", 12, -1), 0)
+    assert(m.text("glub", 0) == "12 matches")
+    assert(m.text("glubs", 0) == "")
+    m.on(found("glub", 1, -1), 0)
+    assert(m.text("glub", 0) == "1 match")
+    m.on(.Navigated("https://a.example/"), 0)
+    assert(m.text("glub", 0) == "")
+}
+test "there are no matches only once that is sure" {
+    let m = Matches {}
+    m.on(found("glub", 0, -1), 0)
+    assert(m.text("glub", 0) == "")
+    m.on(found("glub", 2, 1), 100)
+    assert(m.text("glub", 1000) == "1 of 2")
+    m.on(found("glub", 0, -1), 1000)
+    // Until then the last count stays.
+    assert(m.text("glub", 1100) == "1 of 2")
+    assert(m.wake(1100) == .Some(1250))
+    assert(m.text("glub", 1250) == "No matches")
+    assert(m.wake(1250) == .None)
+}
+test "the reader says why it did not open" {
+    assert(Reader.NoArticle.notice() == "No article found on this page." && Reader.TooLong.notice() == "This page is too long for the reader.")
+    assert(Reader.Opened.notice() == "" && Reader.Closed.notice() == "")
+}

@@ -1,0 +1,142 @@
+/// The monitors, and moving Glub from one to another.
+namespace monitors
+
+pub struct Monitor {
+    /// Windows' handle as a number. It is only good until the monitors change, which `move_to` checks.
+    id: u64
+    bounds: win.Rect
+    /// Without the taskbar.
+    work: win.Rect
+    dpi: i32
+    device: str
+}
+
+@c_fn("glub_monitor")
+pub fn each(monitor: u64, _dc: u64, _part: u64, to: u64) -> i32 {
+    std.hot.with_box_mut<Vec<u64>, ()>(to) { mut found => found.push(monitor) }
+    1
+}
+/// From left to right.
+pub fn all() -> Vec<Monitor> needs { win.Win } {
+    let found = std.hot.box_new<Vec<u64>>([])
+    let _ = win.Win.each_monitor(0, 0, win.Win.on_monitor(), found)
+    let list: Vec<Monitor> = []
+    for id in std.hot.box_into_inner<Vec<u64>>(found) { if read(id) is .Some(m) { list.push(m) } }
+    list.sort_by({ a, b => if a.bounds.left != b.bounds.left { a.bounds.left.cmp(b.bounds.left) } else { a.bounds.top.cmp(b.bounds.top) } })
+    list
+}
+fn read(id: u64) -> Option<Monitor> needs { win.Win } {
+    // MONITORINFOEXW: its size, two rectangles, flags and 32 letters.
+    let info: Vec<u32> = Vec.filled(26, 0)
+    info[0] = 104
+    if win.Win.monitor_info(id, mut info) == 0 { return .None }
+    let x: u32 = 0
+    let y: u32 = 0
+    let dpi = if win.Win.monitor_dpi(id, 0, mut x, mut y) >= 0 && x > 0 { x.to_i32() } else { 96 }
+    .Some(Monitor { id, bounds: rect_at(info, 1), work: rect_at(info, 5), dpi, device: letters(info, 10, 32) })
+}
+fn rect_at(words: Vec<u32>, i: u64) -> win.Rect { win.Rect { left: words[i].to_i32(), top: words[i + 1].to_i32(), right: words[i + 2].to_i32(), bottom: words[i + 3].to_i32() } }
+/// A text of at most `n` letters, two to a word.
+fn letters(words: Vec<u32>, from: u64, n: u64) -> str {
+    let units: Vec<u16> = []
+    for i in 0..n {
+        let unit = (words[from + i / 2] >> (if i % 2 == 0 { 0u32 } else { 16 })) & 0xffff
+        if unit == 0 { break }
+        units.push(unit.to_u16())
+    }
+    win.text_of(units.view_of())
+}
+pub fn of(window: u64) -> Option<Monitor> needs { win.Win } { read(win.Win.monitor_of(window, 2)) }
+
+/// The names people know from Windows' display settings, by device ("\\.\DISPLAY1").
+fn names() -> Map<str, str> needs { win.Win } {
+    let names: Map<str, str> = Map.new()
+    let n: u32 = 0
+    let modes: u32 = 0
+    if win.Win.display_sizes(2, mut n, mut modes) != 0 { return names }
+    // DISPLAYCONFIG_PATH_INFO is 18 words: the adapter and number of the source first, those of the target from 5.
+    let paths: Vec<u32> = Vec.filled(n.to_u64() * 18, 0)
+    let mode_info: Vec<u32> = Vec.filled(modes.to_u64() * 16, 0)
+    if win.Win.display_config(2, mut n, mut paths, mut modes, mut mode_info, 0) != 0 { return names }
+    for i in 0..n.to_u64() {
+        let p = i * 18
+        let source = device_info(1, 21, paths, p)
+        let target = device_info(2, 105, paths, p + 5)
+        if source.is_empty() || target.is_empty() { continue }
+        names.insert(letters(source, 5, 32), letters(target, 9, 64))
+    }
+    names
+}
+fn device_info(kind: u32, size: u64, paths: Vec<u32>, at: u64) -> Vec<u32> needs { win.Win } {
+    let info: Vec<u32> = Vec.filled(size, 0)
+    info[0] = kind
+    info[1] = size.to_u32() * 4
+    for i in 0..3u64 { info[2 + i] = paths[at + i] }
+    if win.Win.device_info(mut info) == 0 { info } else { [] }
+}
+
+/// What the interface needs to draw the monitors.
+pub fn picker(window: u64) -> Vec<monitors_panel.Monitor> needs { win.Win } {
+    let names = names()
+    let current = of(window)
+    let rect = win.EMPTY
+    let _ = win.Win.window_rect(window, mut rect)
+    let zoomed = win.Win.is_zoomed(window) != 0
+    let out: Vec<monitors_panel.Monitor> = []
+    let i: u64 = 0
+    for m in all() {
+        i += 1
+        let here = if current is .Some(c) { c.id == m.id } else { false }
+        let preview = rect
+        if zoomed { preview = m.work } else if current is .Some(from) { if !here { preview = place(rect, from, m) } }
+        let name = names.lookup(m.device) ?? ""
+        out.push(monitors_panel.Monitor { index: i, is_current: here, name: if name.is_empty() { "Monitor $i" } else { name }
+            display: placement.Display { id: m.id.to_i64(), bounds: area(m.bounds), work: area(m.work), preview: area(preview) } })
+    }
+    out
+}
+fn area(r: win.Rect) -> placement.Rect {
+    placement.Rect { x: r.left.to_f64(), y: r.top.to_f64(), width: (r.right - r.left).to_f64(), height: (r.bottom - r.top).to_f64() }
+}
+
+/// Where a window on one monitor goes on another: as large as it looked, at the same distance from the corner,
+/// and wholly inside.
+pub fn place(window: win.Rect, from: Monitor, to: Monitor) -> win.Rect {
+    if window == from.bounds { return to.bounds } // it covers the whole screen
+    let x = fit(scaled(window.left - from.work.left, from, to), scaled(window.right - window.left, from, to), to.work.left, to.work.right)
+    let y = fit(scaled(window.top - from.work.top, from, to), scaled(window.bottom - window.top, from, to), to.work.top, to.work.bottom)
+    win.Rect { left: x.first, top: y.first, right: x.last, bottom: y.last }
+}
+fn scaled(n: i32, from: Monitor, to: Monitor) -> i32 { (n.to_i64() * to.dpi.to_i64() / from.dpi.to_i64()).to_i32() }
+fn fit(start: i32, size: i32, first: i32, last: i32) -> placing.Span {
+    let whole = std.num.min(size, last - first)
+    let at = std.num.clamp(first + start, first, last - whole)
+    placing.Span { first: at, last: at + whole }
+}
+
+fn is_on(window: u64, id: u64) -> bool needs { win.Win } { if of(window) is .Some(m) { m.id == id } else { false } }
+/// False when that monitor is gone.
+pub fn move_to(window: u64, id: u64) -> bool needs { win.Win } {
+    let target: Option<Monitor> = .None
+    for m in all() { if m.id == id { target = .Some(m.clone()) } }
+    let .Some(to) = target else { return false }
+    if is_on(window, id) { return true }
+    let zoomed = win.Win.is_zoomed(window) != 0
+    // Windows maximizes a window on the monitor its normal size is on, so that has to move first.
+    if zoomed {
+        placing.film(window, false)
+        let _ = win.Win.show_window(window, 9)
+    }
+    let rect = win.EMPTY
+    let _ = win.Win.window_rect(window, mut rect)
+    if of(window) is .Some(from) && from.id != id {
+        let r = place(rect, from, to)
+        // The first call brings it there, and on another scaling Windows then proposes a size of its own.
+        for _ in 0..2u64 { placing.put(window, r) }
+    }
+    if zoomed {
+        let _ = win.Win.show_window(window, 3)
+        placing.film(window, true)
+    }
+    is_on(window, id)
+}

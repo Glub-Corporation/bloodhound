@@ -1,0 +1,6 @@
+namespace privacy
+
+test "passwords need an engine that has the switch" {
+    for new in ["114.0.1823.32", "143.0.3650.96 beta"] { assert has_passwords(new) }
+    for old in ["113.0.1774.57", "99.0.1150.38", ""] { assert !has_passwords(old) }
+}

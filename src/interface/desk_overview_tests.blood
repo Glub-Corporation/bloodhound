@@ -1,0 +1,327 @@
+/// Window Overview, Workspaces, the Stash and Page Control.
+namespace desk
+
+test "W zooms out to the tiles, and Enter goes to the chosen one" {
+    let p = with_page("root.test")
+    p.picks = [link("https://right.test")]
+    presses(mut p, ["Ctrl+2", "f", "a", "l"])
+    assert(here(p) == "https://right.test")
+    presses(mut p, ["W"])
+    assert(p.s.overview == .Tiles && mode(p.s) == .TileOverview && p.page == "")
+    presses(mut p, ["ArrowLeft", "Enter"])
+    assert(p.s.overview == .Closed && here(p) == "https://root.test" && p.page == "trail-1")
+}
+test "W goes on to Workspaces and back to browsing" {
+    let p = play(pair())
+    presses(mut p, ["W"])
+    assert(p.s.overview == .Tiles)
+    presses(mut p, ["W"])
+    assert(p.s.overview == .Workspaces && mode(p.s) == .MindMap && p.s.board.chosen == "area-1")
+    presses(mut p, ["e"])
+    assert(p.s.overview == .Workspaces && p.s.windows.is_editing == "")
+    presses(mut p, ["-"])
+    assert(p.s.overview == .Workspaces)
+    presses(mut p, ["W"])
+    assert(p.s.overview == .Closed && mode(p.s) == .Normal && p.page == "child-a")
+}
+test "X closes the last tile in Window Overview, and the field is there" {
+    let p = with_page("root.test")
+    presses(mut p, ["W", "x"])
+    assert(p.s.overview == .Closed && p.field == FIRST_FIELD && p.s.is_typing)
+}
+test "X closes the chosen tile and goes on to the next" {
+    let p = play(pair())
+    presses(mut p, ["W", "l", "x"])
+    assert(p.s.overview == .Tiles && open_pages(p) == ["https://child-a.test"])
+    assert(p.s.windows.pane == "tile-pane-1" && corner(p) == "Reopen Child B")
+}
+test "a search opens over Workspaces, and Escape goes back to them" {
+    let p = play(pair())
+    presses(mut p, ["W", "W", "/"])
+    assert(p.s.panel == .Finder && p.s.is_typing && mode(p.s) == .Passthrough)
+    presses(mut p, ["Escape"])
+    assert(p.s.panel == .None && p.s.overview == .Workspaces && mode(p.s) == .MindMap)
+}
+test "N names a new Workspace, which has a field to begin with" {
+    let p = play(pair())
+    presses(mut p, ["W", "W", "n"])
+    assert(p.s.panel == .Name && p.s.is_typing && p.s.board.renaming == "")
+    enter_text(mut p, "Reference Desk")
+    assert(p.s.panel == .None && p.s.overview == .Closed && p.field == FIRST_FIELD)
+    assert(p.s.trail.active_area == "area-2")
+    // An empty Workspace has no tiles to show in between.
+    presses(mut p, ["Escape", "W"])
+    assert(p.s.overview == .Workspaces && p.s.board.chosen == "area-2")
+    let .Some(a) = p.s.trail.areas.get_view_str("area-2") else { return }
+    assert(a.title == "Reference Desk")
+}
+test "a name of only spaces is none" {
+    let p = play(pair())
+    presses(mut p, ["W", "W", "n"])
+    enter_text(mut p, "  ")
+    assert(p.s.panel == .Name && p.s.trail.area_ids.len() == 1)
+    presses(mut p, ["Escape"])
+    assert(p.s.panel == .None && p.s.overview == .Workspaces && p.s.trail.area_ids.len() == 1)
+}
+test "an empty Workspace opens with the field" {
+    let p = play(two_areas(false))
+    presses(mut p, ["W", "W"])
+    open_workspace(mut p.s, "area-2")
+    turn(mut p)
+    assert(p.s.overview == .Closed && p.s.trail.active_area == "area-2" && p.field == FIRST_FIELD)
+}
+test "R renames the chosen Workspace and stays there" {
+    let p = play(pair())
+    presses(mut p, ["W", "W", "r"])
+    assert(p.s.wants_all)
+    assert(p.s.panel == .Name && p.s.board.name == "Default" && p.s.board.renaming == "area-1")
+    enter_text(mut p, "Daily Research")
+    assert(p.s.panel == .None && p.s.overview == .Workspaces && mode(p.s) == .MindMap)
+    let .Some(a) = p.s.trail.areas.get_view_str("area-1") else { return }
+    assert(a.title == "Daily Research" && p.s.board.chosen == "area-1")
+}
+test "X asks before it deletes a Workspace" {
+    let p = play(two_areas(true))
+    // It has no tiles, so W goes straight to Workspaces. Until Escape, letters are for the field of the empty window.
+    presses(mut p, ["Escape", "W"])
+    assert(p.s.overview == .Workspaces)
+    presses(mut p, ["x"])
+    assert(p.s.panel == .Question && p.s.board.deleting == "area-2")
+    presses(mut p, ["Escape"])
+    assert(p.s.panel == .None && p.s.board.deleting == "" && p.s.trail.area_ids.len() == 2)
+    presses(mut p, ["x"])
+    delete_area(mut p.s)
+    turn(mut p)
+    assert(p.s.panel == .None && p.s.trail.area_ids == ["area-1"])
+    assert(p.s.board.chosen == "area-1" && p.s.overview == .Workspaces && corner(p) == "Reopen Research")
+}
+test "the last Workspace stays" {
+    let p = play(pair())
+    presses(mut p, ["W", "W", "x"])
+    assert(p.s.panel == .Question && p.s.board.deleting == "area-1")
+    delete_area(mut p.s)
+    turn(mut p)
+    assert(p.s.trail.area_ids == ["area-1"])
+    tell(mut p, .Close)
+    assert(p.s.panel == .None)
+}
+test "E edits where the tiles are" {
+    let p = play(pair())
+    presses(mut p, ["W", "e"])
+    assert(p.s.windows.is_editing == "area-1" && p.s.windows.pane == "tile-pane-1")
+    assert(place(p, "child-a")[0] == 0.0)
+    presses(mut p, ["Shift+L"])
+    assert(place(p, "child-a")[0] == 0.5)
+    presses(mut p, ["Alt+l"])
+    assert(place(p, "child-a")[2] != 0.5)
+    presses(mut p, ["0"])
+    assert(place(p, "child-a")[2] == 0.5)
+    let before = p.saves
+    presses(mut p, ["e"])
+    assert(p.saves > before && p.s.windows.is_editing == "" && p.s.overview == .Tiles)
+}
+test "without E the tiles stay where they are" {
+    let p = play(pair())
+    presses(mut p, ["W", "Shift+L", "Alt+l"])
+    assert(place(p, "child-a") == [0.0, 0.0, 0.5, 1.0])
+}
+test "Escape ends the layout first" {
+    let p = play(pair())
+    presses(mut p, ["W", "e", "Escape"])
+    assert(p.s.windows.is_editing == "" && p.s.overview == .Tiles && mode(p.s) == .TileOverview)
+    presses(mut p, ["Escape"])
+    assert(p.s.overview == .Closed && p.page == "child-a")
+}
+test "M moves the chosen tile to another Workspace" {
+    let p = play(two_areas(false))
+    presses(mut p, ["W", "m"])
+    assert(p.s.overview == .Workspaces && p.s.windows.moving.is_some() && p.s.board.chosen == "area-2")
+    presses(mut p, ["Escape"])
+    assert(p.s.overview == .Tiles && p.s.windows.moving.is_none())
+    presses(mut p, ["m", "Enter"])
+    assert(p.s.overview == .Tiles && p.s.windows.is_editing == "area-2")
+    assert(p.s.trail.active_area == "area-2" && here(p) == "https://child-a.test")
+    assert(p.s.windows.pane == "tile-pane-1")
+    presses(mut p, ["e", "W"])
+    assert(p.s.overview == .Workspaces && p.s.board.chosen == "area-2")
+}
+test "S puts a tile away, and it comes back in another Workspace" {
+    let p = play(two_areas(false))
+    presses(mut p, ["W", "s"])
+    assert(p.s.overview == .Tiles && open_pages(p) == ["https://child-b.test"])
+    presses(mut p, ["W"])
+    let id = p.s.trail.stashed[0].id.clone()
+    assert(p.s.board.chosen == "area-1" && !p.s.board.is_on_stash && p.s.board.stash == id)
+    presses(mut p, ["ArrowLeft"])
+    assert(!p.s.board.is_on_stash && p.s.board.chosen == "area-1")
+    presses(mut p, ["s"])
+    assert(p.s.board.is_on_stash)
+    presses(mut p, ["ArrowLeft"])
+    assert(p.s.board.is_on_stash && p.s.board.stash == id)
+    presses(mut p, ["s"])
+    assert(!p.s.board.is_on_stash)
+    presses(mut p, ["s", "Enter"])
+    assert(p.s.board.placing == id && !p.s.board.is_on_stash)
+    presses(mut p, ["ArrowRight", "Enter"])
+    assert(p.s.windows.is_editing == "area-2" && p.s.overview == .Tiles)
+    assert(here(p) == "https://child-a.test" && p.s.trail.stashed.is_empty())
+}
+test "Escape puts a page of the Stash back down" {
+    let p = play(pair())
+    presses(mut p, ["W", "s", "W", "s", "Enter", "Escape"])
+    assert(p.s.board.placing == "" && p.s.board.is_on_stash && p.s.overview == .Workspaces)
+    assert(p.s.trail.stashed.len() == 1)
+}
+test "N makes a Workspace out of a page of the Stash" {
+    let p = play(pair())
+    presses(mut p, ["W", "s", "W", "s", "n"])
+    assert(p.s.panel == .Name && p.s.board.stash_to_open != "")
+    enter_text(mut p, "Saved research")
+    assert(p.s.overview == .Tiles && here(p) == "https://child-a.test" && p.s.trail.active_area == "area-2")
+    assert(p.s.trail.stashed.is_empty())
+}
+test "a page that is deleted from the Stash stays in the history" {
+    let p = play(pair())
+    presses(mut p, ["W", "s", "W", "s", "x"])
+    assert(p.s.panel == .Question && p.s.board.deleting_stash != "")
+    delete_stash(mut p.s)
+    turn(mut p)
+    assert(p.s.panel == .None && p.s.trail.stashed.is_empty() && !p.s.board.is_on_stash)
+    assert(p.s.trail.page("child-a").is_some())
+}
+test "C folds the Stash, and the keys are for Workspaces then" {
+    let t = pair()
+    t.stashed.push(trail.Stashed { id: "stash-1", page: "child-a", from: "area-1", at: 1234 })
+    let p = play(t)
+    presses(mut p, ["W", "W", "s"])
+    assert(p.s.board.is_on_stash)
+    presses(mut p, ["c"])
+    assert(p.s.board.is_folded && !p.s.board.is_on_stash && p.s.board.chosen == "area-1")
+    presses(mut p, ["s"])
+    assert(!p.s.board.is_on_stash)
+    presses(mut p, ["c"])
+    assert(!p.s.board.is_folded)
+}
+test "the pages of Window Overview are drawn smaller, and lie where the tiles are" {
+    let p = play(pair())
+    p.s.wide = 1280.0
+    p.s.high = 820.0
+    presses(mut p, ["W"])
+    wait(mut p, 400)
+    let all = views(p.s)
+    assert(all.len() == 2)
+    assert(all[0].box == [125, 47, 634, 702] && all[1].box == [646, 47, 1155, 702])
+    // They keep the size they are laid out with.
+    assert(all[0].size == [625, 804] && all[0].scale < 1.0)
+}
+
+// ---------- Page Control ----------
+
+fn item_of(s: face.State, page: str) -> Option<navigator.Item> {
+    for i in navigator.new_panel(false).items(s.trail) { if i.page == page { return .Some(i.clone()) } }
+    .None
+}
+fn act_on_page(mut p: Play, page: str, a: navigator.Action) {
+    let i = item_of(p.s, page) ?? return assert(false)
+    act_on(mut p.s, i, a)
+    turn(mut p)
+}
+fn pages_in(t: trail.State, area: str) -> Vec<str> {
+    let .Some(l) = t.tiles_of(area) else { return [] }
+    [x.page.clone() for x in l.panes.values_view()]
+}
+test "G brings a page over from another Workspace" {
+    let p = play(two_areas(true))
+    presses(mut p, ["Escape", "T"])
+    act_on_page(mut p, "child-a", .Move)
+    assert(p.s.trail.active_area == "area-2" && pages_in(p.s.trail, "area-2") == ["child-a"])
+    assert(pages_in(p.s.trail, "area-1") == ["child-b"] && p.s.panel == .Control)
+}
+test "C opens the same address here, and leaves the page where it is" {
+    let p = play(two_areas(true))
+    presses(mut p, ["Escape", "T"])
+    act_on_page(mut p, "child-a", .Clone)
+    let here_now = pages_in(p.s.trail, "area-2")
+    assert(here_now.len() == 1 && here_now[0] != "child-a")
+    let .Some(n) = p.s.trail.page(here_now[0]) else { return }
+    assert(n.url == "https://child-a.test" && pages_in(p.s.trail, "area-1").contains("child-a"))
+}
+test "S puts a page of Page Control away, and X takes it out of the Stash" {
+    let p = play(family())
+    presses(mut p, ["T"])
+    act_on_page(mut p, "child-a", .Stash)
+    assert(p.s.trail.stashed.len() == 1 && p.s.trail.tiles.panes.is_empty() && p.s.panel == .Control)
+    act_on_page(mut p, "child-a", .Delete)
+    assert(p.s.trail.stashed.is_empty() && p.s.trail.page("child-a").is_some())
+}
+test "a page of another Workspace is put away without going there" {
+    let p = play(two_areas(true))
+    presses(mut p, ["Escape", "T"])
+    act_on_page(mut p, "child-b", .Stash)
+    assert(p.s.trail.active_area == "area-2" && pages_in(p.s.trail, "area-1") == ["child-a"])
+}
+
+// ---------- suggestions ----------
+
+fn suggestion(p: Play, kind: suggest.Kind, page: str, url: str, stash: str = "") -> suggest.Suggestion {
+    suggest.Suggestion { id: "x", kind, address: url.clone(), title: "", url: url.clone(), page: page.clone(), stash: stash.clone() }
+}
+test "a visited page opens in the tile you are in" {
+    let p = with_page("https://here.test/")
+    presses(mut p, ["Ctrl+l"])
+    let x = suggestion(p, .History, "", "https://visited.test/pond")
+    open_suggestion(mut p.s, x)
+    turn(mut p)
+    assert(here(p) == "https://visited.test/pond" && p.s.trail.tiles.panes.len() == 1 && p.s.panel == .None)
+}
+test "a page that is open is gone to, and not opened twice" {
+    let p = play(pair())
+    presses(mut p, ["Ctrl+l"])
+    let x = suggestion(p, .Open, "child-b", "https://child-b.test")
+    open_suggestion(mut p.s, x)
+    turn(mut p)
+    assert(p.s.page() == "child-b" && p.s.trail.tiles.panes.len() == 2 && p.page == "child-b")
+}
+test "going to a page in another Workspace closes the empty tile it was asked from" {
+    let t = two_areas(true)
+    let _ = t.open_page("https://here.test/")
+    let p = play(t)
+    presses(mut p, ["t", "l"])
+    assert(p.field == FIELD && p.s.trail.tiles.panes.len() == 2)
+    let x = suggestion(p, .Open, "child-b", "https://child-b.test")
+    open_suggestion(mut p.s, x)
+    turn(mut p)
+    assert(p.s.trail.active_area == "area-1" && p.s.page() == "child-b")
+    assert(pages_in(p.s.trail, "area-2").len() == 1)
+}
+test "a page comes back from the Stash" {
+    let t = pair()
+    let _ = t.stash_pane("tile-pane-2", "stash-1", 5)
+    let p = play(t)
+    presses(mut p, ["Ctrl+l"])
+    let x = suggestion(p, .Stash, "child-b", "https://child-b.test", "stash-1")
+    open_suggestion(mut p.s, x)
+    turn(mut p)
+    assert(p.s.page() == "child-b" && p.s.trail.stashed.is_empty() && p.s.trail.tiles.panes.len() == 2)
+}
+
+// ---------- bookmarks ----------
+
+test "an import can be shown and taken back" {
+    let p = play(pair())
+    open(mut p.s, .Import)
+    let mark = trail.Bookmark { id: "", title: "Bread", url: "https://bread.example/" }
+    let group = trail.Group { id: "", title: "Recipes", links: [mark] }
+    import(mut p.s, trail.Plan { source: "Chrome", at: 5, areas: [], groups: [group] })
+    show_import(mut p.s)
+    turn(mut p)
+    assert(p.s.panel == .None && p.s.overview == .Workspaces && p.s.board.is_on_stash && p.s.board.stash != "")
+    assert(mode(p.s) == .MindMap)
+    presses(mut p, ["ArrowRight", "ArrowDown", "Enter", "Enter"])
+    assert(here(p) == "https://bread.example/")
+    undo_import(mut p.s)
+    turn(mut p)
+    // The page that was opened from it stays.
+    assert(here(p) == "https://bread.example/")
+    assert(p.s.trail.stash_rows("").is_empty())
+}

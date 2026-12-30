@@ -1,0 +1,162 @@
+namespace tour_panel.tests
+
+fn key(name: str) -> commands.Key { commands.Key { name: name.clone() } }
+fn page() -> tour.Snapshot {
+    tour.Snapshot { context: .Normal, target: .TileSpawn, active_page: "a", active_pane: "1", panes: ["1"], scene: 1, scrolls: 0 }
+}
+fn welcome() -> face.State {
+    let s = face.new_state()
+    s.is_ready = true
+    s.panel = .Welcome
+    tour_panel.open(mut s)
+    s
+}
+/// The tour at its first task, with this many practice pages.
+fn touring(pages: u64) -> face.State {
+    let s = face.new_state()
+    s.is_ready = true
+    let running = face.Tour { home: s.trail.clone() }
+    running.progress.observe(page())
+    s.trail = tour.practice(pages)
+    s.tour = .Some(running)
+    s
+}
+fn focused(s: face.State) -> Vec<str> {
+    let out: Vec<str> = []
+    for d in s.todo { if d is .Focus(page) { out.push(page.clone()) } }
+    out
+}
+
+fn scene(s: face.State) -> ui.Scene<face.Msg> {
+    let w = ui.Scene.open<face.Msg>(512, s.wide, s.high)
+    w.prefer(.Instant)
+    w
+}
+fn click(mut w: ui.Scene<face.Msg>, mut s: face.State, id: ui.Id) {
+    let r = screen_tests.place(w, id)
+    let (x, y) = (r.x + r.w / 2.0, r.y + r.h / 2.0)
+    w.input_with(mut s, .Move { x, y }, face.draw, face.on)
+    w.input_with(mut s, .Down { x, y }, face.draw, face.on)
+    w.input_with(mut s, .Up { x, y }, face.draw, face.on)
+    screen_tests.frames(mut w, mut s)
+}
+fn glub() -> ui.Id { ui.Id.root().child("glub") }
+fn card() -> ui.Id { glub().child("card").child("middle").child("in") }
+fn strip() -> ui.Id { glub().child("tour").child("strip") }
+
+test "the welcome begins at the button for the tour, and its keys fill the sides of the toy" {
+    let s = welcome()
+    assert s.wanted == .Some("Show me around Enter")
+    assert tour_panel.key(mut s, key("l"))
+    assert s.lesson.toy.filled == [trail.Way.Right]
+    assert s.lesson.toy.says().contains("on the right")
+    assert tour_panel.key(mut s, key("Escape")) && s.panel == .None
+    s = welcome()
+    assert tour_panel.key(mut s, key("?"))
+    s = welcome()
+    // Enter presses the button the keyboard is on, and Tab goes along them.
+    assert !tour_panel.key(mut s, key("Enter"))
+    assert !tour_panel.key(mut s, key("Tab"))
+}
+test "it is fresh each time, and the card at the end has one button" {
+    let s = welcome()
+    let _ = tour_panel.key(mut s, key("h"))
+    tour_panel.open(mut s)
+    assert s.lesson.toy.filled.is_empty()
+    s.panel = .TourEnd
+    tour_panel.open(mut s)
+    assert s.wanted == .Some("Start browsing Enter")
+    assert !tour_panel.key(mut s, key("h"))
+    assert tour_panel.key(mut s, key("Escape"))
+}
+test "a side of the toy can be clicked, and Tab goes only along the buttons" {
+    let s = welcome()
+    let w = scene(s)
+    screen_tests.frames(mut w, mut s)
+    click(mut w, mut s, card().child("toy").child("map").child("at3").child("side"))
+    assert s.lesson.toy.filled == [tour.SIDES[3]]
+    let first = screen_tests.tab(mut w, mut s)
+    let second = screen_tests.tab(mut w, mut s)
+    let third = screen_tests.tab(mut w, mut s)
+    assert first != second && second != third
+    assert screen_tests.tab(mut w, mut s) == first
+}
+test "nothing lies outside the window at the sizes Glub can have" {
+    for size in [[1280.0f32, 820.0], [920.0, 620.0], [2560.0, 1400.0]] {
+        for is_end in [false, true] {
+            let s = if is_end { touring(2) } else { welcome() }
+            s.wide = size[0]
+            s.high = size[1]
+            if is_end { s.panel = .TourEnd }
+            let w = scene(s)
+            screen_tests.frames(mut w, mut s)
+            let all = screen_tests.place(w, card())
+            assert all.w > 0.0 && all.x >= 0.0 && all.y >= 0.0 && all.x + all.w <= s.wide && all.y + all.h <= s.high
+            let copy = screen_tests.place(w, card().child("copy"))
+            assert copy.x + copy.w <= screen_tests.place(w, card().child("toy")).x
+        }
+    }
+}
+test "Tab goes from the page into the strip, along its buttons and back" {
+    let s = touring(1)
+    let id = s.page()
+    assert tour_panel.strip_key(mut s, key("Tab"))
+    assert focused(s) == [""]
+    assert s.wanted == .Some(tour.SKIP_STEP)
+    s.look.seen.focus = strip().child("actions").child("skip")
+    assert tour_panel.strip_key(mut s, key("Tab"))
+    assert s.wanted == .Some(tour.END_TOUR)
+    s.look.seen.focus = strip().child("actions").child("end")
+    s.todo = []
+    assert tour_panel.strip_key(mut s, key("Tab"))
+    assert focused(s) == [id.clone()]
+    s.todo = []
+    assert tour_panel.strip_key(mut s, commands.Key { name: "Tab", shift: true })
+    assert s.wanted == .Some(tour.SKIP_STEP)
+    s.todo = []
+    assert tour_panel.strip_key(mut s, key("Escape"))
+    assert focused(s) == [id]
+}
+test "keys that are not for the strip stay with Glub, and Tab too while something else needs it" {
+    let s = touring(1)
+    assert !tour_panel.strip_key(mut s, key("Escape"))
+    assert !tour_panel.strip_key(mut s, key("j"))
+    assert !tour_panel.strip_key(mut s, commands.Key { name: "Tab", ctrl: true })
+    s.panel = .Help
+    assert !tour_panel.strip_key(mut s, key("Tab"))
+    s.panel = .None
+    s.context = .Hints
+    assert !tour_panel.strip_key(mut s, key("Tab"))
+    let none = face.new_state()
+    assert !tour_panel.strip_key(mut none, key("Tab"))
+    assert tour_panel.strip_high(none) == 0.0
+}
+test "the strip lies along the lower edge, as high as it says" {
+    for wide in [1280.0f32, 920.0] {
+        for pages in [1u64, 2] {
+            let s = touring(pages)
+            s.wide = wide
+            let w = scene(s)
+            screen_tests.frames(mut w, mut s)
+            let r = screen_tests.place(w, strip())
+            assert r.x == 0.0 && r.w == s.wide
+            assert std.f32.abs(r.y + r.h - s.high) < 0.1 && std.f32.abs(r.h - tour_panel.strip_high(s)) < 0.1
+            // The names of the buttons are how the desk finds them.
+            assert screen_tests.place(w, strip().child("actions").child("skip")).w > 0.0
+            assert screen_tests.place(w, strip().child("actions").child("end")).w > 0.0
+        }
+    }
+}
+test "without the pages a task needs there is a button that brings them back" {
+    let s = touring(1)
+    if s.tour is .Some(t) {
+        let running = t.clone()
+        running.progress.skip()
+        s.tour = .Some(running)
+    }
+    let w = scene(s)
+    screen_tests.frames(mut w, mut s)
+    assert screen_tests.place(w, strip().child("left").child("task").child("back")).w > 0.0
+    assert tour_panel.strip_key(mut s, key("Tab"))
+    assert s.wanted == .Some(tour.SKIP_STEP) || s.wanted == .Some(tour.BRING_BACK)
+}

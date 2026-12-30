@@ -1,0 +1,37 @@
+namespace update
+
+fn release(version: str) -> str {
+    let setup = "{\"name\":\"Glub-Browser-Setup-$version-x64.exe\",\"size\":3,\"digest\":\"sha256:AB\",\"browser_download_url\":\"https://example.com/$version\"}"
+    let sums = "{\"name\":\"SHA256SUMS.txt\",\"size\":90,\"digest\":\"sha256:00\",\"browser_download_url\":\"https://example.com/sums\"}"
+    "{\"tag_name\":\"v$version\",\"name\":\"Glub Browser $version\",\"body\":\"notes\",\"draft\":false,\"prerelease\":true,\"assets\":[$sums,$setup]}"
+}
+fn newest_of(list: Vec<str>, current: str) -> str { if newest(js.list(list), current) is .Some(r) { r.version } else { "none" } }
+
+test "picks the newest usable release" {
+    let all: Vec<str> = [release("0.3.9"), release("0.3.10"), release("0.2.0")]
+    assert(newest_of(all, "0.3.0") == "0.3.10")
+    assert(newest_of(all, "0.3.10") == "none")
+    let .Some(r) = newest(js.list([release("1.0.0")]), "0.3.0") else { assert(false); return }
+    assert(r.url == "https://example.com/1.0.0" && r.size == 3 && r.sha256 == "ab" && r.name == .Some("Glub Browser 1.0.0") && r.notes == "notes")
+
+    let good = release("1.0.0")
+    for bad in [good.replace("\"draft\":false", "\"draft\":true"), good.replace("v1.0.0", "v1.0.0-beta"), good.replace("v1.0.0", "nightly"), good.replace("\"assets\":[", "\"assets\":[],\"others\":[")] {
+        assert(bad != good)
+        assert(newest_of([bad.clone()], "0.3.0") == "none")
+    }
+    let no_digest = good.replace("\"sha256:AB\"", "null")
+    assert(newest_of([no_digest, release("0.4.0")], "0.3.0") == "0.4.0")
+    assert(newest("<html>rate limited</html>", "0.3.0").is_none())
+}
+
+test "refuses a file that is not the published one" {
+    provide { std.Unsafe } {
+        provide { win.Win } {
+            let abc = std.bytes.of_str("abc")
+            let sum = net.sha256(abc)
+            assert(is_published(abc, 3, sum))
+            assert(!is_published(std.bytes.of_str("abd"), 3, sum))
+            assert(!is_published(std.bytes.of_str("ab"), 3, sum))
+        }
+    }
+}

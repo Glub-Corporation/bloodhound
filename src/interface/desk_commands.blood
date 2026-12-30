@@ -1,0 +1,440 @@
+/// What each command does, and how a page gets into a tile.
+namespace desk
+
+/// Does what a key stands for.
+pub fn run(mut s: face.State, c: commands.Command) { let _ = carry_out(mut s, c) }
+/// False when it could not do anything, and the key is still free.
+fn carry_out(mut s: face.State, c: commands.Command) -> bool {
+    let page = s.page()
+    match c {
+        .ToggleHelp => {
+            // A dialog has its own keys along its lower edge.
+            if s.top() != .Help && s.top() != .None { return false }
+            toggle(mut s, .Help)
+        }
+        .ToggleHistory => toggle(mut s, .History)
+        .ToggleSettings => toggle(mut s, .Settings)
+        .ToggleDownloads => toggle(mut s, .Downloads)
+        .TogglePrivateMode => toggle_private(mut s)
+        .OpenSiteControls => if s.overview == .Tiles && s.trail.tiles.page_in(s.windows.pane) != "" {
+            s.site.page = s.trail.tiles.page_in(s.windows.pane)
+            open(mut s, .Site)
+        }
+        .CloseSurface => take_back(mut s)
+        .FocusBrowser => {
+            s.searched = ""
+            s.context = .Normal
+            to_page(mut s)
+        }
+        .OpenCenterNavigator | .OpenCenterSearch => {
+            open(mut s, .Control)
+            if c == .OpenCenterSearch { control_panel.open_search(mut s) }
+        }
+        .OpenMonitorPicker => if s.panel != .Placing {
+            s.desk.monitor_asked = true
+            s.ask(.Monitors)
+        }
+        .OpenUrl => open(mut s, .Address)
+        .SearchInTile => search_here(mut s)
+        .StartRootTile => {
+            s.waiting = ""
+            s.is_choosing_side = true
+            s.context = .TileDirection
+        }
+        .ReopenClosed => reopen(mut s)
+        .NewArea => if s.overview != .Closed && s.windows.moving.is_none() { ask_name(mut s, "", "") } else {
+            let _ = s.trail.add_area()
+            s.save()
+        }
+
+        .Scroll(way) => scroll(mut s, page, step_of(way))
+        .ScrollTo(edge) => scroll(mut s, page, edge_of(edge))
+        .BrowserBack => go_back(mut s, page)
+        .BrowserForward => go_forward(mut s, page)
+        .Reload => s.order(page, .Reload)
+        .ToggleReader => {
+            s.notice = ""
+            if !is_start(s, page) {
+                give_to(mut s, page)
+                s.order(page, .ToggleReader)
+            }
+        }
+        .ToggleSiteBlocking => site_panel.toggle_blocking(mut s)
+        .OpenFind => {
+            enter(mut s, .Find)
+            bars_panel.open(mut s)
+        }
+        .FindNext => find(mut s, s.bars.query.clone(), false)
+        .FindPrevious => find(mut s, s.bars.query.clone(), true)
+        .NextPage => s.order(page, .Turn { is_next: true })
+        .PreviousPage => s.order(page, .Turn { is_next: false })
+        .NavigateUpPath => go_up(mut s, page)
+        .Zoom(way) => zoom(mut s, page, way)
+
+        .StartHints(t) => {
+            s.waiting = ""
+            s.context = .Hints
+            show_letters(mut s, t, .None)
+        }
+        .SwitchHints => {
+            let before = s.hints.target
+            show_letters(mut s, if before == .Action { .TileSpawn } else { .Action }, .Some(before))
+        }
+        .HintInput(b) => {
+            let typed = s.hints.typed.clone()
+            typed.push_scalar(b.to_u32())
+            look_up(mut s, typed)
+        }
+        .HintBackspace => {
+            let typed = s.hints.typed.clone()
+            look_up(mut s, if typed == "" { typed } else { typed[0..typed.len() - 1].clone() })
+        }
+
+        .ChooseTileDirection(way) => choose_side(mut s, way)
+        .OpenTileSpawnInCurrent => open_here(mut s)
+        .FocusTile(way) => {
+            s.trail.focus_tile(way)
+            s.save()
+            s.context = .Normal
+            s.focus_page = s.page()
+        }
+        .SwapTile(way) => if is_layout_free(mut s) {
+            s.trail.tiles.swap(way)
+            s.save()
+        }
+        .ResizeTile(way) => {
+            let shown: Option<Vec<str>> = if s.overview == .Tiles { .None }
+                else { .Some(placement.view(s.trail, false, s.offset, s.full).shown) }
+            if is_layout_free(mut s) {
+                s.trail.tiles.resize(way, shown)
+                s.save()
+            }
+        }
+        .ResetTileSizes => {
+            if s.overview != .Tiles || s.windows.is_editing != "" {
+                s.trail.tiles.reset_sizes()
+                s.save()
+            }
+            s.context = if s.overview == .Tiles { .TileOverview } else { .Normal }
+        }
+        .CloseActiveTile => close_tile(mut s)
+        .ToggleTileFullscreen => {
+            let pane = s.trail.tiles.active.clone()
+            if pane != "" { s.full = if s.full == pane { "" } else { pane } }
+            s.context = .Normal
+        }
+        .ToggleMute => {
+            let on = page_for_sound(s)
+            if on != "" && !is_start(s, on) {
+                let is_muted = muted.toggle(mut s.muted, on)
+                s.show_key(if is_muted { "Page muted" } else { "Page unmuted" }, "Alt+M")
+            }
+        }
+        .ToggleMuteOthers => mute_others(mut s, page_for_sound(s))
+
+        .ToggleTileOverview => next_overview(mut s)
+        .ZoomOverviewOut => if s.overview == .Tiles { show_board(mut s) }
+        .ZoomOverviewIn | .FocusMindMapRoot => if is_choosing_area(s) && !s.board.is_on_stash {
+            open_workspace(mut s, s.board.chosen.clone())
+        }
+        .MoveOverviewSelection(way) => {
+            let to = beside_pane(s, s.windows.pane, way)
+            if to != "" { s.windows.pane = to }
+        }
+        .ActivateOverviewSelection => {
+            let pane = s.windows.pane.clone()
+            if pane != "" {
+                s.focus_page = s.trail.tiles.page_in(pane)
+                s.trail.focus_pane(pane)
+                s.save()
+            }
+            s.overview = .Closed
+            s.context = .Normal
+        }
+        .MoveMindMapSelection(way) => if s.overview == .Workspaces { move_on_board(mut s, way) }
+        .ActivateMindMapSelection => if s.overview == .Workspaces { choose_on_board(mut s) }
+        .CreateMindMapBranch => if is_choosing_area(s) { name_new(mut s) }
+        .RenameWorkspace => if is_choosing_area(s) && !s.board.is_on_stash && s.board.chosen != "" {
+            ask_name(mut s, s.board.chosen.clone(), "")
+        }
+        .StartOverviewTileMove => if s.overview == .Tiles && s.windows.is_editing == "" { start_move(mut s) }
+        .StashOverviewTile => if s.overview == .Tiles && s.windows.is_editing == "" { stash_tile(mut s) }
+        .ToggleOverviewLayoutEditing => if s.overview == .Tiles {
+            if s.windows.is_editing != "" {
+                flush(mut s)
+                s.windows.is_editing = ""
+            } else { s.windows.is_editing = s.trail.active_area.clone() }
+            s.context = .TileOverview
+        }
+        .CloseOverviewTile => close_in_overview(mut s)
+        .ToggleWorkspaceStash => if is_choosing_area(s) { fold_stash(mut s) }
+        .ToggleStashFocus => if is_choosing_area(s) && !s.board.is_folded { toggle_on_stash(mut s) }
+        .ToggleOverviewLandmark => {
+            let id = if s.overview == .Tiles { s.trail.tiles.page_in(s.windows.pane) } else { shown_page(s, s.board.chosen) }
+            if id != "" && !s.is_private() {
+                s.trail.toggle_landmark(id, s.now)
+                s.save()
+            }
+        }
+        .OpenOverviewSearch => open(mut s, .Finder)
+    }
+    true
+}
+
+/// The keys for the layout. In Window Overview they go to the chosen tile, and only while its layout is edited.
+fn is_layout_free(mut s: face.State) -> bool {
+    if s.overview != .Tiles {
+        s.context = .Normal
+        return true
+    }
+    s.context = .TileOverview
+    if s.windows.is_editing == "" || s.windows.pane == "" { return false }
+    s.trail.focus_pane(s.windows.pane.clone())
+    true
+}
+fn page_for_sound(s: face.State) -> str { if s.overview == .Tiles { s.trail.tiles.page_in(s.windows.pane) } else { s.page() } }
+
+// ---------- in the page ----------
+
+fn step_of(way: commands.Scroll) -> page_scripts.Scroll {
+    match way {
+        .Up => .Up
+        .Down => .Down
+        .Left => .Left
+        .Right => .Right
+        .PageDown => .PageDown
+        .PageUp => .PageUp
+        .HalfDown => .HalfDown
+        .HalfUp => .HalfUp
+    }
+}
+fn edge_of(edge: commands.Edge) -> page_scripts.Scroll {
+    match edge {
+        .Top => .ToTop
+        .Bottom => .ToBottom
+        .Left => .ToLeftEdge
+        .Right => .ToRightEdge
+    }
+}
+fn scroll(mut s: face.State, page: str, way: page_scripts.Scroll) {
+    if !is_start(s, page) { give_to(mut s, page) }
+    count_scroll(mut s)
+    s.order(page, .Scroll(way))
+}
+fn zoom(mut s: face.State, page: str, way: commands.Zoom) {
+    let to = page_scripts.zoom(if s.pages.get_view_str(page) is .Some(p) { p.look.zoom } else { return }, match way {
+        .In => .In
+        .Out => .Out
+        .Reset => .Reset
+    })
+    let _ = s.pages.modify(page) { mut p => p.look.zoom = to }
+    s.order(page, .Zoom(to))
+}
+fn go_up(mut s: face.State, page: str) {
+    let from = if s.pages.get_view_str(page) is .Some(p) { p.look.url.clone() } else { "" }
+    if from == "" { if s.trail.page(page) is .Some(n) { from = n.url.clone() } }
+    let .Some(url) = page_scripts.address_above(from) else { return }
+    s.trail.set_url(page, url)
+    s.save()
+}
+
+/// A link opens a page of its own over the one it was on, which has no history to go back in.
+fn go_back(mut s: face.State, page: str) {
+    let from = if s.trail.page(page) is .Some(n) { n.parent.clone() } else { "" }
+    let ways = ways_of(s, page)
+    if from != "" && !ways.has_back && can_replace(s, from) {
+        s.left_by_back.insert(from.clone(), page.clone())
+        show_here(mut s, from)
+    } else if ways.has_back { s.order(page, .Back) }
+}
+fn go_forward(mut s: face.State, page: str) {
+    let to = s.left_by_back.get_cloned_str(page) ?? ""
+    let ways = ways_of(s, page)
+    if to != "" && !ways.has_next && can_replace(s, to) { show_here(mut s, to) }
+    else if ways.has_next { s.order(page, .Forward) }
+}
+@derive(Copy)
+struct Ways { has_back: bool = false, has_next: bool = false }
+fn ways_of(s: face.State, page: str) -> Ways {
+    let .Some(p) = s.pages.get_view_str(page) else { return Ways {} }
+    Ways { has_back: p.look.can_back, has_next: p.look.can_forward }
+}
+fn show_here(mut s: face.State, page: str) {
+    s.trail.set_active_page(page)
+    s.save()
+    s.focus_page = page.clone()
+}
+/// Whether a page can take the place of the one in use, and is not in a tile or a Workspace of its own.
+fn can_replace(s: face.State, page: str) -> bool {
+    if s.trail.page(page).is_none() || is_start(s, page) || s.trail.tiles.pane_of(page) != "" { return false }
+    s.trail.area_of(page) == s.trail.active_area
+}
+
+// ---------- going somewhere ----------
+
+/// Shows a page Glub already has, wherever it is, and gives it the keyboard. Closes whatever covers the tiles.
+pub fn go_to(mut s: face.State, page: str) {
+    if s.trail.page(page).is_none() { return }
+    show_here(mut s, page)
+    uncover(mut s)
+}
+/// The tiles are in front, and keys are commands.
+fn uncover(mut s: face.State) {
+    if s.panel != .Welcome && s.panel != .TourEnd { s.panel = .None }
+    s.overview = .Closed
+    s.windows.pane = ""
+    s.context = .Normal
+}
+/// Closes whatever covers the tiles. Dialogs that hold typed text or ask to confirm something stay.
+fn show_tiles(mut s: face.State) {
+    if !(s.panel is .Import | .Themes | .Name | .Question | .Welcome | .TourEnd) { s.panel = .None }
+    s.overview = .Closed
+    s.windows = windows_panel.State {}
+    s.board.placing = ""
+    s.full = ""
+    s.is_choosing_side = false
+    drop_waiting(mut s)
+    s.hints.typed = ""
+    s.context = .Normal
+}
+/// The link was picked, but not where its tile goes. Nothing of it stays behind.
+fn drop_waiting(mut s: face.State) {
+    let page = std.mem.take(mut s.waiting)
+    if page == "" { return }
+    s.trail.forget_page(page)
+    s.save()
+}
+
+/// Opens what was typed in the page in use, or as the first page of the Workspace.
+pub fn open_typed(mut s: face.State, typed: str) {
+    if s.panel == .Address { s.panel = .None }
+    let page = s.page()
+    if page != "" { s.trail.set_url(page, typed) } else {
+        let text = typed.trim()
+        if text == "" { return }
+        page = s.trail.open_page(text)
+        s.overview = .Closed
+        s.windows.pane = ""
+    }
+    s.save()
+    s.focus_page = page
+    s.context = .Normal
+}
+/// Opens what was typed in this page.
+pub fn open_in(mut s: face.State, page: str, typed: str) {
+    s.searched = ""
+    s.trail.set_url(page, typed)
+    s.save()
+    s.focus_page = page.clone()
+    s.context = .Normal
+}
+/// Goes to the page a suggestion stands for, or opens its address in the page in use.
+pub fn open_suggestion(mut s: face.State, x: suggest.Suggestion) {
+    if s.panel == .Address { s.panel = .None }
+    s.searched = ""
+    let is_open = x.kind == .Open && x.page != "" && area_with(s, x.page) != ""
+    let is_stashed = x.stash != "" && s.trail.stashed.any({ e => e.id == x.stash })
+    if x.page == "" || (!is_open && !is_stashed) {
+        open_typed(mut s, x.url)
+        return
+    }
+    // The empty tile was only there for typing in.
+    let typed_in = s.page()
+    if typed_in != "" && is_start(s, typed_in) { s.trail.close_pane(s.trail.tiles.pane_of(typed_in), false) }
+    if is_stashed { s.trail.restore_stashed(x.stash, s.trail.active_area.clone()) } else { s.trail.set_active_page(x.page) }
+    s.save()
+    s.full = ""
+    s.focus_page = x.page.clone()
+    uncover(mut s)
+}
+/// The Workspace that has a tile with this page, or "".
+fn area_with(s: face.State, page: str) -> str {
+    for a in s.trail.area_ids { if s.trail.tiles_of(a) is .Some(l) { if l.pane_of(page) != "" { return a.clone() } } }
+    ""
+}
+/// Opens a bookmark of the Stash in the Workspace in use.
+pub fn open_bookmark(mut s: face.State, id: str) {
+    let page = s.trail.open_bookmark(id, s.trail.active_area.clone())
+    if page == "" { return }
+    s.save()
+    s.focus_page = page
+    uncover(mut s)
+}
+/// A tile without a page is a search field already.
+fn search_here(mut s: face.State) {
+    let page = s.page()
+    if page != "" && !is_start(s, page) { s.searched = page.clone() }
+    s.context = .Insert
+    give_to_field(mut s, if page == "" { FIRST_FIELD } else { FIELD })
+}
+
+// ---------- tiles ----------
+
+fn choose_side(mut s: face.State, way: trail.Way) {
+    s.context = .Normal
+    if s.waiting != "" {
+        slide_in(mut s, way)
+        let page = std.mem.take(mut s.waiting)
+        s.trail.place_page(page, way)
+        s.focus_page = page
+    } else if s.is_choosing_side {
+        slide_in(mut s, way)
+        s.is_choosing_side = false
+        let _ = s.trail.open_start(way)
+        s.focus_page = ""
+        s.context = .Insert
+        give_to_field(mut s, FIELD)
+    }
+    s.save()
+}
+fn open_here(mut s: face.State) {
+    if s.waiting != "" {
+        let page = std.mem.take(mut s.waiting)
+        show_here(mut s, page)
+    } else if s.is_choosing_side {
+        s.is_choosing_side = false
+        search_here(mut s)
+        return
+    }
+    s.context = .Normal
+}
+fn close_tile(mut s: face.State) {
+    leave_behind(mut s)
+    close_pane(mut s, s.trail.tiles.active.clone())
+    s.context = .Normal
+    s.focus_page = s.page()
+    // Its page is off the screen now, and must not get the letters that Glub has no use for.
+    if s.focus_page == "" { let_go(mut s) }
+}
+/// Closes a tile, and says how to get it back.
+fn close_pane(mut s: face.State, pane: str) {
+    let page = s.trail.tiles.page_in(pane)
+    if page == "" { return }
+    let is_page = !is_start(s, page)
+    s.trail.close_pane(pane, false)
+    s.save()
+    if is_page { say_closed(mut s) }
+}
+fn say_closed(mut s: face.State) {
+    let n = s.trail.closed.len()
+    if n > 0 { s.show_key("Reopen ${s.trail.closed[n - 1].title}", REOPEN, CLOSED_MS) }
+}
+fn reopen(mut s: face.State) {
+    let title = s.trail.reopen_closed()
+    let left = s.trail.closed.len()
+    let does = "Nothing left to reopen"
+    if title is .Some(t) { does = if left > 0 { "Reopened $t · $left more" } else { "Reopened $t" } }
+    s.show_key(does, REOPEN)
+    if title.is_none() { return }
+    s.save()
+    s.full = ""
+    if s.panel == .Control { return }
+    match s.overview {
+        .Workspaces => s.board.chosen = s.trail.active_area.clone()
+        .Tiles => s.windows.pane = s.trail.tiles.active.clone()
+        .Closed => if s.page() != "" {
+            s.focus_page = s.page()
+            s.context = .Normal
+        }
+    }
+}

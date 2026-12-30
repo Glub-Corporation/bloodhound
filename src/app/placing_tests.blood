@@ -1,0 +1,27 @@
+namespace placing
+
+const WIDE: Span = Span { first: 0, last: 2000 }
+fn span(first: i32, last: i32) -> Span { Span { first, last } }
+
+test "moving stops at the sides and stays there" {
+    assert moved(span(100, 1100), WIDE, 40) == span(140, 1140)
+    assert moved(span(50, 1050), WIDE, -40) == span(0, 1000) // attracted by the side
+    assert moved(span(0, 1000), WIDE, -40) == span(0, 1000)
+    assert moved(span(0, 1000), WIDE, 40) == span(40, 1040) // and free of it with one press
+    assert moved(span(-3000, 100), WIDE, 40) == WIDE // larger than the monitor
+}
+test "sizing moves the edge that can" {
+    assert edge(span(100, 1100), WIDE, -40) == .Last
+    assert edge(span(1000, 2000), WIDE, -40) == .First // at the right side it grows to the left
+    assert edge(WIDE, WIDE, -40) == .Last
+    assert edge(WIDE, WIDE, 40) == .First
+    assert sized(span(1000, 2000), WIDE, 920, -40, .First) == span(960, 2000)
+    assert sized(span(100, 1100), WIDE, 920, 40, .Last) == span(100, 1140)
+    assert sized(span(100, 1950), WIDE, 920, 40, .Last) == span(100, 2000)
+    assert sized(span(100, 2000), WIDE, 920, 40, .Last) == span(100, 2000)
+}
+test "sizing stops at the smallest without moving the window" {
+    assert sized(span(100, 1030), WIDE, 920, -40, .Last) == span(100, 1020)
+    assert sized(span(1070, 2000), WIDE, 920, 40, .First) == span(1080, 2000)
+    assert sized(span(0, 800), span(0, 800), 920, -40, .Last) == span(0, 800) // a monitor smaller than that
+}

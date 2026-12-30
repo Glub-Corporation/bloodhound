@@ -1,0 +1,186 @@
+/// Bookmarks of the other browsers on this PC, for people who want to bring them over. Chrome, Edge, Brave
+/// and Vivaldi keep them in one JSON format. Nothing else in those folders is opened, nothing is written,
+/// and nothing is read before the user picks a browser.
+namespace bookmarks
+
+/// Tens of thousands of bookmarks fit well within this.
+const MAX_BYTES: u64 = 33_554_432
+
+struct Source { id: str, browser: str, profile: str, dir: str, changed: u64 }
+
+/// The second one holds what belongs to a signed-in account.
+fn names() -> Vec<str> { ["Bookmarks", "AccountBookmarks"] }
+
+/// Profiles that have a bookmarks file, the most recently changed first. Looks at names and dates only.
+fn sources(local: str) -> Vec<Source> needs { win.Win } {
+    let browsers = ["Chrome", "Edge", "Brave", "Vivaldi"]
+    let folders = ["Google\\Chrome\\User Data", "Microsoft\\Edge\\User Data", "BraveSoftware\\Brave-Browser\\User Data", "Vivaldi\\User Data"]
+    let found: Vec<Source> = []
+    for b in 0..browsers.len() {
+        let root = files.join(local, folders[b])
+        for entry in files.list(root) {
+            if entry.name == "Guest Profile" || entry.name == "System Profile" { continue }
+            let dir = files.join(root, entry.name)
+            let changed: Option<u64> = .None
+            for n in names() { if files.changed_at(files.join(dir, n)) is .Some(t) { changed = .Some(std.num.max(changed ?? 0, t)) } }
+            if changed is .Some(t) { found.push(Source { id: "${browsers[b]}/${entry.name}", browser: browsers[b].clone(), profile: entry.name.clone(), dir, changed: t }) }
+        }
+    }
+    found.sort_by({ a, b => if a.changed != b.changed { b.changed.cmp(a.changed) } else { a.id.cmp(b.id) } })
+    found
+}
+
+pub fn list(local: Option<str>) -> Vec<import_panel.Source> needs { win.Win } {
+    let .Some(local) = local else { return [] }
+    [import_panel.Source { id: s.id.clone(), browser: s.browser.clone(), profile: s.profile.clone(), changed_on: day(s.changed) } for s in sources(local)]
+}
+
+/// The day of a time in milliseconds since 1970, on the clock of this PC: "Dec 29, 2026".
+fn day(ms: u64) -> str needs { win.Win } {
+    let utc: Vec<u16> = Vec.filled(8, 0)
+    let here: Vec<u16> = Vec.filled(8, 0)
+    let t = (ms + 11644473600000) * 10000
+    if win.Win.to_system_time(mut t, mut utc) == 0 || win.Win.to_local_time(0, utc, mut here) == 0 { return "" }
+    let months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+    "${months[(here[1] - 1).to_u64()]} ${here[3]}, ${here[0]}"
+}
+
+const PICKER: com.Id = com.Id { lo: 0x4DDE_E88A_DC1C_5A9C, hi: 0xF7AE_202A_F860_A1A5 }
+/// Only what is in a folder, so that it can be read.
+const REAL_FILES: u64 = 0x40
+const AS_PATH: u64 = 0x80058000
+/// Asks for a bookmarks file with the dialog of Windows, and reads it. None when no file was picked. While the dialog is
+/// open it handles the messages of Glub's own window, so nothing of Glub may be borrowed.
+pub fn pick_file(hwnd: u64) -> Option<import_model.File> needs { std.Unsafe, win.Win } {
+    let .Some(path) = ask_for_file(hwnd) else { return .None }
+    .Some(read_file(path, MAX_BYTES))
+}
+pub fn read_file(path: str, limit: u64) -> import_model.File needs { std.Unsafe, win.Win } {
+    let from = path.len()
+    while from > 0 && path.byte(from - 1) != '\\' { from -= 1 }
+    let out = import_model.File { name: path[from..].clone() }
+    if (files.size_of(path) ?? 0) > limit { out.problem = "This file is too large for Glub to read." }
+    else if files.read(path) is .Some(bytes) { out.text = std.text.from_utf8_lossy(bytes) }
+    else { out.problem = "Glub could not read these bookmarks." }
+    out
+}
+fn ask_for_file(hwnd: u64) -> Option<str> needs { std.Unsafe, win.Win } {
+    let d: u64 = 0
+    if win.Win.com_create(PICKER, 0, 1, slot.PICKFILE_ID, mut d) < 0 { return .None }
+    defer com.release(d)
+    // Two texts for each kind of file: its name, and what its files are called.
+    let name = com.lend("Bookmarks (*.html, *.htm)")
+    let pattern = com.lend("*.html;*.htm")
+    let kinds = win.Win.alloc(16)
+    win.store(kinds, 0, name)
+    win.store(kinds, 1, pattern)
+    let _ = com.call2(d, slot.PICKFILE_SET_FILE_TYPES, 1, kinds)
+    let _ = com.call1(d, slot.PICKFILE_SET_OPTIONS, (com.number(d, slot.PICKFILE_GET_OPTIONS) & 0xffff_ffff) | REAL_FILES)
+    // A failure too when it was closed without a choice.
+    let shown = com.call1(d, slot.PICKFILE_SHOW, hwnd)
+    for p in [kinds, name, pattern] { win.Win.free(p) }
+    if shown < 0 { return .None }
+    let item = com.object(d, slot.PICKFILE_GET_RESULT)
+    defer com.release(item)
+    let to = win.Win.alloc(8)
+    win.store(to, 0, 0)
+    let got = com.call2(item, slot.ITEM_GET_DISPLAY_NAME, AS_PATH, to)
+    let p = win.load(to, 0)
+    win.Win.free(to)
+    let path = win.text_at(p)
+    if p != 0 { win.Win.free(p) }
+    if got < 0 || path == "" { .None } else { .Some(path) }
+}
+
+fn sorry(text: str) -> import_model.Found { import_model.Found { problem: text.clone() } }
+const GONE: str = "These bookmarks are no longer there."
+
+/// The folders of one profile. The interface names it by the id from `list`, never by a path.
+pub fn read(local: Option<str>, id: str) -> import_model.Found needs { std.Unsafe, win.Win } {
+    let .Some(local) = local else { return sorry(GONE) }
+    let chosen: Option<Source> = .None
+    for s in sources(local) { if s.id == id { chosen = .Some(s.clone()) } }
+    let .Some(source) = chosen else { return sorry(GONE) }
+    let folders: Vec<import_model.Raw> = []
+    let from_backup = false
+    let read_any = false
+    let problem: Option<Problem> = .None
+    for name in names() {
+        let path = files.join(source.dir, name)
+        if !files.is_file(path) { continue }
+        let file = load(path, MAX_BYTES)
+        if file is .Bad(.Unreadable) {
+            // The browser's own copy from its last start.
+            let backup = load("$path.bak", MAX_BYTES)
+            if backup is .Good(_) {
+                file = backup
+                from_backup = true
+            }
+        }
+        match file {
+            .Good(v) => {
+                read_any = true
+                folders.append_move(roots(v))
+            }
+            .Bad(p) => problem = .Some(p)
+        }
+    }
+    if !read_any {
+        if problem is .Some(.TooLarge) { return sorry("This bookmarks file is too large for Glub to read.") }
+        if problem is .Some(.Unreadable) { return sorry("Glub could not read this bookmarks file. It may be damaged. ${source.browser} can export its bookmarks to an .html file, which Glub can read too.") }
+        return sorry(GONE)
+    }
+    import_model.Found { folders, is_backup: from_backup, is_partial: problem.is_some() }
+}
+
+@derive(Copy)
+enum Problem { TooLarge, Unreadable }
+enum Loaded { Good(std.json.Value), Bad(Problem) }
+
+fn load(path: str, limit: u64) -> Loaded needs { std.Unsafe, win.Win } {
+    for attempt in 0..4u64 {
+        // The browser may be in the middle of replacing the file.
+        if attempt > 0 { win.Win.sleep(60) }
+        if files.size_of(path) is .Some(n) && n > limit { return .Bad(.TooLarge) }
+        // `files.read` opens a file so that others can still read, write, replace and delete it.
+        let .Some(bytes) = files.read(path) else { continue }
+        if bytes.len() > limit { return .Bad(.TooLarge) }
+        if parse(bytes) is .Some(v) { return .Good(v) }
+    }
+    .Bad(.Unreadable)
+}
+/// Nesting beyond what the JSON reader allows is an error, so `folder` cannot run out of stack.
+fn parse(bytes: Vec<u8>) -> Option<std.json.Value> {
+    let start: u64 = if bytes.len() >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF { 3 } else { 0 }
+    let v = js.parse(std.text.from_utf8_lossy(bytes.view_of()[start..bytes.len()]))
+    if js.get(v, "roots").is_object() { .Some(v) } else { .None }
+}
+
+fn roots(file: std.json.Value) -> Vec<import_model.Raw> {
+    let all = js.get(file, "roots")
+    let order: Vec<str> = ["bookmark_bar", "other", "synced"]
+    if all is .Object { keys, .. } {
+        for i in 0..keys.len() {
+            let key = keys[i].clone()
+            // Vivaldi keeps deleted bookmarks in `trash`.
+            if key != "trash" && !order.contains(key) { order.push(key) }
+        }
+    }
+    let out: Vec<import_model.Raw> = []
+    for key in order {
+        let root = js.get(all, key)
+        if js.get(root, "children").is_array() { out.push(folder(root, true)) }
+    }
+    out
+}
+/// Only names and addresses go on. The file also has dates, sync data and whatever extensions put there.
+fn folder(v: std.json.Value, is_container: bool) -> import_model.Raw {
+    let out = import_model.Raw { title: js.str(v, "name"), is_container }
+    let .Some(children) = v.get_view("children") else { return out }
+    for i in 0..children.len() {
+        let .Some(child) = children.at_view(i) else { continue }
+        if child.get_view("children") is .Some(inside) && inside.is_array() { out.folders.push(folder(child, false)) }
+        else if js.text(child, "url") is .Some(url) { out.links.push(trail.PlannedPage { title: js.str(child, "name"), url }) }
+    }
+    out
+}

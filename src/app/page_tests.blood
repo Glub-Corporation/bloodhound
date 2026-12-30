@@ -1,0 +1,23 @@
+namespace page
+
+fn long(n: u64) -> str {
+    let s = ""
+    for _i in 0..n { s.push("a") }
+    s
+}
+
+test "a long status keeps its site" {
+    let a = long(9000)
+    assert status_text("https://a.b/c") == "https://a.b/c"
+    assert status_text("https://a.b/$a").starts_with("https://a.b/aaa")
+    // 4000 characters and an ellipsis, which is three bytes.
+    assert status_text("data:text/plain,$a").len() == 4003
+    assert status_text("https://bank.com$a@evil.com/") == ""
+    assert status_text(long(4000)) == long(4000)
+    assert status_text("é$a").len() == 4004
+}
+
+test "only web urls load" {
+    for u in ["https://a.b", "HTTP://a.b", "about:blank"] { assert is_web_url(u) }
+    for u in ["file:///c:/x", "javascript:alert(1)", "edge://settings", "data:text/html,x", "about:config", ""] { assert !is_web_url(u) }
+}

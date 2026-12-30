@@ -1,0 +1,219 @@
+/// The panel with every open page (T): what is in it, the letters in front of the rows, and which row is marked.
+namespace navigator
+
+/// Without the letters that do something here: J, K, F, T, the page actions and the player.
+const LETTERS: str = "ADHLQWERYUIOV"
+
+@derive(Eq)
+pub struct Item {
+    id: str
+    /// The letters to type for this row.
+    hint: str = ""
+    /// Rows of the same section are together, under its name.
+    section: str
+    label: str
+    title: str
+    subtitle: str
+    /// "" for a bookmark that is not a page yet. Then `id` is the one of the bookmark.
+    page: str = ""
+    /// Its place in the Stash. Such a page is not running.
+    stash: str = ""
+    /// "" for a page with an icon of its own, which is in the title.
+    favicon: str = ""
+}
+/// The panel while it is open.
+pub struct Panel {
+    at: u64 = 0
+    /// Somebody moved the mark. Before that no row is marked, unless there is a search.
+    has_mark: bool = false
+    /// The first letters of a hint with more than one.
+    typed: str = ""
+    is_searching: bool = false
+    query: str = ""
+}
+pub fn new_panel(is_searching: bool) -> Panel { Panel { is_searching } }
+
+// What is in it.
+
+/// The open pages of every Workspace, then the Stash. Bookmarks only when searching: there can be thousands.
+pub fn Panel.items(p: Panel, s: trail.State) -> Vec<Item> {
+    let out = live(s, p.is_searching)
+    if p.is_searching {
+        let needle = address.trim(p.query).lower()
+        if needle != "" {
+            out.retain { i =>
+                let url = if s.page(i.page) is .Some(n) { n.url.clone() } else { "" }
+                "${i.title} ${i.subtitle} $url".lower().contains(needle)
+            }
+        }
+        for b in s.search_bookmarks(needle) {
+            let subtitle = "${b.group_title} · ${address.site_of(b.link.url)}"
+            let title = b.link.title.clone()
+            out.push(Item { id: b.link.id.clone(), section: "bookmarks", label: "Bookmarks", title, subtitle })
+        }
+    }
+    let hints = hint_labels(out.len())
+    for i in 0..out.len() { out[i].hint = hints[i].clone() }
+    out
+}
+fn live(s: trail.State, is_searching: bool) -> Vec<Item> {
+    let out: Vec<Item> = []
+    for a in s.area_ids {
+        let .Some(area) = s.areas.get_view_str(a) else { continue }
+        for page in open_pages(s, a) {
+            let .Some(n) = s.page(page) else { continue }
+            let item = item_of(s, n, "workspace:$a", area.title)
+            if page == s.active && !is_searching { item.title = "Current: ${item.title}" }
+            out.push(item)
+        }
+    }
+    for x in s.stashed {
+        let .Some(n) = s.page(x.page) else { continue }
+        let item = item_of(s, n, "stashed", "Stashed")
+        let from = if s.areas.get_view_str(x.from) is .Some(a) { a.title.clone() } else { "Workspace" }
+        item.stash = x.id.clone()
+        item.subtitle = "$from · ${address.site_of(n.url)}"
+        out.push(item)
+    }
+    out
+}
+fn item_of(s: trail.State, n: trail.Node, section: str, label: str) -> Item {
+    let site = address.site_of(n.url)
+    Item {
+        id: "$section-${n.id}", section: section.clone(), label: label.clone(), title: moves.display_title(n.icon, n.title)
+        subtitle: if s.node(n.parent) is .Some(p) { "${moves.display_title(p.icon, p.title)} / $site" } else { site.clone() }
+        page: n.id.clone(), favicon: if n.icon == "" { n.favicon.clone() } else { "" }
+    }
+}
+/// The pages in the tiles of a Workspace, column by column, each once.
+fn open_pages(s: trail.State, area: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let .Some(l) = s.tiles_of(area) else { return out }
+    for id in l.order {
+        let .Some(c) = l.columns.get_view_str(id) else { continue }
+        for pane in c.panes {
+            let .Some(p) = l.panes.get_view_str(pane) else { continue }
+            if !out.contains(p.page) { out.push(p.page.clone()) }
+        }
+    }
+    out
+}
+/// All of the same length, so that no hint is the beginning of another one.
+pub fn hint_labels(count: u64) -> Vec<str> {
+    let size = LETTERS.len()
+    let length: u64 = 1
+    let room = size
+    while count > room { length += 1; room *= size }
+    let out: Vec<str> = []
+    for i in 0..count {
+        let label = ""
+        let left = i
+        for _ in 0..length {
+            label = "${LETTERS[left % size..left % size + 1]}$label"
+            left /= size
+        }
+        out.push(label)
+    }
+    out
+}
+
+// The mark.
+
+/// The marked row.
+pub fn Panel.marked(p: Panel, items: Vec<Item>) -> Option<Item> {
+    if (p.has_mark || p.is_searching) && p.at < items.len() { .Some(items[p.at].clone()) } else { .None }
+}
+/// Call it when the list has become another one.
+pub fn Panel.clamp(mut p: Panel, count: u64) { if p.at >= count { p.at = if count == 0 { 0 } else { count - 1 } } }
+pub fn Panel.step(mut p: Panel, is_down: bool, count: u64) {
+    if is_down { p.at += 1 } else if p.at > 0 { p.at -= 1 }
+    p.clamp(count)
+    if p.is_searching { return }
+    p.has_mark = true
+    p.typed = ""
+}
+/// A letter that is no command. It marks the row with this hint, and gives whether there is one that begins like it.
+pub fn Panel.letter(mut p: Panel, key: str, items: Vec<Item>) -> bool {
+    let typed = "${p.typed}${key.upper()}"
+    for i in 0..items.len() {
+        if items[i].hint != typed { continue }
+        p.at = i
+        p.has_mark = true
+        p.typed = ""
+        return true
+    }
+    // What does not go on with the letters before it begins a new hint.
+    if !items.any({ i => i.hint.starts_with(typed) }) { typed = key.upper() }
+    if !items.any({ i => i.hint.starts_with(typed) }) { return false }
+    p.typed = typed
+    true
+}
+/// Takes the last letter back. False when there was none.
+pub fn Panel.erase(mut p: Panel) -> bool {
+    if p.typed == "" { return false }
+    p.typed = p.typed[0..p.typed.len() - 1].clone()
+    true
+}
+pub fn Panel.start_search(mut p: Panel) {
+    p.is_searching = true
+    p.at = 0
+    p.has_mark = false
+}
+pub fn Panel.stop_search(mut p: Panel) {
+    p.is_searching = false
+    p.query = ""
+}
+pub fn Panel.search(mut p: Panel, text: str) {
+    p.query = text.clone()
+    p.at = 0
+}
+
+// What can be done with the marked row.
+
+@derive(Copy, Eq)
+pub enum Action { Move, Clone, Stash, Delete }
+pub fn action_for(key: str) -> Option<Action> {
+    match key.lower() {
+        "g" => .Some(.Move)
+        "c" => .Some(.Clone)
+        "s" => .Some(.Stash)
+        "x" => .Some(.Delete)
+        _ => .None
+    }
+}
+/// Bringing a page here makes no sense for one that is here, and one in the Stash cannot go there again.
+pub fn allows(a: Action, i: Item, active_area: str) -> bool {
+    if i.page == "" { return false }
+    match a {
+        .Stash => i.stash == ""
+        .Move | .Clone => i.stash != "" || i.section != "workspace:$active_area"
+        .Delete => true
+    }
+}
+/// The page that M mutes, or "": the marked one, else the one that plays, `media`. A page in the Stash is not running, so
+/// there is nothing to mute.
+pub fn mute_target(marked: Option<Item>, media: str) -> str {
+    let .Some(i) = marked else { return media.clone() }
+    if i.page == "" { media.clone() } else if i.stash == "" { i.page.clone() } else { "" }
+}
+/// The keys and what they do, for the footer. `mute` is "Mute", "Unmute" or "" when there is nothing to mute, and `play`
+/// is "Pause", "Play" or "" when nothing plays.
+pub fn footer(marked: Option<Item>, is_searching: bool, active_area: str, mute: str, play: str) -> Vec<[str; 2]> {
+    let out: Vec<[str; 2]> = []
+    if !is_searching { out.push(["F", "Find"]) }
+    out.push([if is_searching { "↑ ↓" } else { "J K" }, "Move"])
+    if !is_searching { out.push(["Letters", "Select"]) }
+    if marked is .Some(i) {
+        if i.page != "" && i.stash == "" { out.push(["Enter", "Jump"]) }
+        if !is_searching {
+            if allows(.Move, i, active_area) { out.push(["G", "Grab"]); out.push(["C", "Clone"]) }
+            if allows(.Stash, i, active_area) { out.push(["S", "Stash"]) }
+            if allows(.Delete, i, active_area) { out.push(["X", "Close page"]) }
+        }
+    }
+    if is_searching { out.push(["Esc", "Stop searching"]); return out }
+    if mute != "" { out.push(["M", mute.clone()]) }
+    if play != "" { out.push(["P", play.clone()]) }
+    out.push(["T | Esc", "Close"])
+    out
+}

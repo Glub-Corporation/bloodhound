@@ -1,0 +1,39 @@
+namespace blocking
+
+test "a site covers its subdomains and nothing else" {
+    assert host("https://www.Example.com:8080/a?b#c") == .Some("www.example.com")
+    assert host("http://me@example.com/") == .Some("example.com")
+    assert host("http://[::1]:80/") == .Some("[::1]")
+    for none in ["about:blank", "https:///x", "", page.PRACTICE_ORIGIN] { assert host(none).is_none() }
+    assert covers("example.com", "example.com") && covers("example.com", "news.example.com")
+    assert !covers("example.com", "badexample.com") && !covers("news.example.com", "example.com")
+    let sites = changed([], "www.example.com", false)
+    assert sites == ["example.com"]
+    assert changed(sites, "news.example.com", true).is_empty()
+}
+fn list_blocks(folder: str, url: str, page: str) -> Option<bool> needs { std.Unsafe, win.Win } {
+    let .Ok(engine) = try read_lists(folder) else { return .None }
+    let blocked = std.hot.with_box<filters.Engine, bool>(engine) { e => e.blocks(url, page, "script") }
+    std.hot.box_drop<filters.Engine>(engine)
+    .Some(blocked)
+}
+test "reads only real lists and survives a bad one" {
+    provide { std.Unsafe } { provide { win.Win } {
+        let folder = files.join(files.temp_dir(), "glub-blood-filters-${win.Win.process_id()}")
+        let mine = files.join(folder, "mine.txt")
+        assert list_blocks(folder, "https://x.ads.example/a.js", "https://news.example/").is_none()
+        files.make_dirs(folder)
+        let _ = try files.write(files.join(folder, "page.txt"), std.bytes.of_str("<html>Sign in</html>\nto\nthe network"))
+        assert list_blocks(folder, "https://x.ads.example/a.js", "https://news.example/").is_none()
+        let _ = try files.write(mine, std.bytes.of_str("[Adblock Plus 2.0]\n! Title: mine\n||ads.example^\n@@||ads.example/ok.js$$domain=good.example\n##.ad-box\n"))
+        assert list_blocks(folder, "https://x.ads.example/a.js", "https://news.example/") == .Some(true)
+        assert list_blocks(folder, "https://news.example/a.js", "https://news.example/") == .Some(false)
+        assert list_blocks(folder, "https://ads.example/ok.js", "https://good.example/") == .Some(false)
+        assert list_blocks(folder, "https://ads.example/ok.js", "https://news.example/") == .Some(true)
+        // A run that ended while reading leaves this mark: its lists are set aside.
+        let _ = try files.write(files.join(folder, "reading"), [])
+        assert list_blocks(folder, "https://x.ads.example/a.js", "https://news.example/").is_none()
+        assert files.exists(files.join(folder, "mine.bad")) && !files.exists(files.join(folder, "reading"))
+        files.remove_tree(folder)
+    } }
+}

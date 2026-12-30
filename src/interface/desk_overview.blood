@@ -1,0 +1,442 @@
+/// Window Overview, Workspaces and the Stash, and what Page Control and an import do with them.
+namespace desk
+
+// ---------- from one to the next ----------
+
+fn show_windows(mut s: face.State, pane: str) {
+    if s.top() == .None { let_go(mut s) }
+    s.windows.pane = pane.clone()
+    s.overview = .Tiles
+    s.context = .TileOverview
+}
+fn show_board(mut s: face.State) {
+    if s.top() == .None { let_go(mut s) }
+    s.board.is_on_stash = false
+    s.board.chosen = s.trail.active_area.clone()
+    s.overview = .Workspaces
+    s.context = .MindMap
+}
+/// Nothing waits for a Workspace any more, and no layout is edited.
+fn drop_moves(mut s: face.State) {
+    if s.windows.is_editing != "" {
+        flush(mut s)
+        s.windows.is_editing = ""
+    }
+    s.windows.moving = .None
+    s.board.placing = ""
+}
+fn next_overview(mut s: face.State) {
+    drop_moves(mut s)
+    match s.overview.next() {
+        // Without tiles there is nothing to show in the first one.
+        .Tiles => if s.trail.tiles.order.is_empty() { show_board(mut s) } else { show_windows(mut s, pane_in_use(s)) }
+        .Workspaces => show_board(mut s)
+        .Closed => back_to_tiles(mut s)
+    }
+}
+fn pane_in_use(s: face.State) -> str {
+    if s.trail.tiles.active != "" { s.trail.tiles.active.clone() } else { moves.first_pane(s.trail.tiles) }
+}
+fn back_to_tiles(mut s: face.State) {
+    s.overview = .Closed
+    s.context = .Normal
+    s.focus_page = s.page()
+}
+/// Escape in one of the two.
+fn step_out(mut s: face.State) {
+    if s.overview == .Tiles {
+        back_to_tiles(mut s)
+        return
+    }
+    if s.board.placing != "" {
+        s.board.placing = ""
+        s.board.is_on_stash = s.board.stash != ""
+        return
+    }
+    s.windows.moving = .None
+    if s.trail.tiles.order.is_empty() { back_to_tiles(mut s) } else { show_windows(mut s, pane_in_use(s)) }
+}
+
+// ---------- Window Overview ----------
+
+/// The tile beside this one, in the same row where there is one.
+fn beside_pane(s: face.State, pane: str, way: trail.Way) -> str {
+    let l = s.trail.tiles.clone()
+    let .Some(at) = l.spot(pane) else { return "" }
+    let column = at.column
+    let row = at.row
+    match way {
+        .Left => {
+            if column == 0 { return "" }
+            column -= 1
+        }
+        .Right => column += 1
+        .Up => {
+            if row == 0 { return "" }
+            row -= 1
+        }
+        .Down => row += 1
+    }
+    if column >= l.order.len() { return "" }
+    let .Some(c) = l.columns.get_view_str(l.order[column]) else { return "" }
+    if column == at.column { return c.panes.get_cloned(row) ?? "" }
+    if c.panes.is_empty() { "" } else { c.panes[std.num.min(row, c.panes.len() - 1)].clone() }
+}
+fn panes_in_order(l: trail.Layout) -> Vec<str> {
+    let out: Vec<str> = []
+    for id in l.order { if l.columns.get_view_str(id) is .Some(c) { for p in c.panes { out.push(p.clone()) } } }
+    out
+}
+fn start_move(mut s: face.State) {
+    let pane = s.windows.pane.clone()
+    let page = s.trail.tiles.page_in(pane)
+    if page == "" { return }
+    let here = s.trail.active_area.clone()
+    s.windows.moving = .Some(windows_panel.Moving { pane, from: here.clone(), page })
+    s.board.chosen = here.clone()
+    for a in s.trail.area_ids {
+        if a != here {
+            s.board.chosen = a.clone()
+            break
+        }
+    }
+    s.board.is_on_stash = false
+    s.overview = .Workspaces
+    s.context = .MindMap
+}
+fn stash_tile(mut s: face.State) {
+    let pane = s.windows.pane.clone()
+    if s.trail.tiles.page_in(pane) == "" { return }
+    let all = panes_in_order(s.trail.tiles)
+    let at = all.index_of(pane) ?? 0
+    let next = all.get_cloned(at + 1) ?? (if at > 0 { all[at - 1].clone() } else { "" })
+    s.board.stash = s.trail.stash_pane(pane, "stash-${s.now}-$pane", s.now)
+    s.save()
+    s.board.is_on_stash = false
+    s.board.placing = ""
+    show_windows(mut s, next)
+}
+fn close_in_overview(mut s: face.State) {
+    if s.overview == .Workspaces {
+        if s.board.placing != "" || s.windows.moving.is_some() { return }
+        if s.board.is_on_stash {
+            if row_at(s, s.board.stash).is_none() { return }
+            s.board.deleting_stash = s.board.stash.clone()
+        } else {
+            if !s.trail.area_ids.contains(s.board.chosen) { return }
+            s.board.deleting = s.board.chosen.clone()
+        }
+        open(mut s, .Question)
+        return
+    }
+    let pane = s.windows.pane.clone()
+    if s.overview != .Tiles || pane == "" { return }
+    close_pane(mut s, pane)
+    if s.trail.tiles.order.is_empty() {
+        s.windows.pane = ""
+        back_to_tiles(mut s)
+    }
+}
+
+// ---------- Workspaces ----------
+
+/// The keys of the board are for choosing, and not for a place that something goes to.
+fn is_choosing_area(s: face.State) -> bool { s.overview == .Workspaces && s.windows.moving.is_none() && s.board.placing == "" }
+fn row_at(s: face.State, id: str) -> Option<trail.StashRow> {
+    for r in s.trail.stash_rows(s.board.group) { if r.id() == id { return .Some(r.clone()) } }
+    .None
+}
+fn move_on_board(mut s: face.State, way: trail.Way) {
+    if s.board.is_on_stash && is_choosing_area(s) {
+        move_in_stash(mut s, way)
+        return
+    }
+    let ids = s.trail.area_ids.clone()
+    if ids.is_empty() { return }
+    let .Ok(at) = try ids.index_of(s.board.chosen) else {
+        s.board.chosen = ids[0].clone()
+        return
+    }
+    // As many as `board_panel` puts beside each other.
+    let across: u64 = if s.wide >= 1280.0 { 3 } else if s.wide >= 768.0 { 2 } else { 1 }
+    let last = ids.len() - 1
+    let to = match way {
+        .Left => if at == 0 { 0 } else { at - 1 }
+        .Right => at + 1
+        .Up => if at < across { 0 } else { at - across }
+        .Down => at + across
+    }
+    s.board.chosen = ids[std.num.min(to, last)].clone()
+}
+fn move_in_stash(mut s: face.State, way: trail.Way) {
+    let rows = s.trail.stash_rows(s.board.group)
+    if rows.is_empty() { return }
+    let at: Option<u64> = .None
+    for i in 0..rows.len() { if rows[i].id() == s.board.stash { at = .Some(i) } }
+    match way {
+        .Right => if at is .Some(i) { if rows[i] is .Group { id, is_open, .. } { if !is_open { toggle_group(mut s, id) } } }
+        .Left => if at is .Some(i) {
+            match rows[i] {
+                .Link { group, .. } => {
+                    s.board.stash = group.clone()
+                    s.board.group = ""
+                }
+                .Group { is_open, .. } => if is_open { s.board.group = "" }
+                _ => {}
+            }
+        }
+        _ => {
+            let to: u64 = if at is .Some(i) {
+                if way == .Down { std.num.min(i + 1, rows.len() - 1) } else if i == 0 { 0 } else { i - 1 }
+            } else { 0 }
+            s.board.stash = rows[to].id()
+        }
+    }
+}
+fn choose_on_board(mut s: face.State) {
+    if s.windows.moving.is_none() && s.board.placing == "" && s.board.is_on_stash {
+        let .Some(row) = row_at(s, s.board.stash) else { return }
+        if row is .Group { id, .. } { toggle_group(mut s, id) } else { start_placing(mut s, row.id()) }
+        return
+    }
+    place_in(mut s, s.board.chosen.clone())
+}
+fn start_placing(mut s: face.State, id: str) {
+    s.board.placing = id.clone()
+    s.board.is_on_stash = false
+    s.board.chosen = s.trail.active_area.clone()
+}
+/// Shows the tiles of a Workspace in Window Overview. One without any is ready to type in.
+pub fn open_workspace(mut s: face.State, area: str) {
+    if !s.trail.area_ids.contains(area) { return }
+    s.trail.set_active_area(area)
+    s.save()
+    s.board.chosen = area.clone()
+    if s.trail.tiles.order.is_empty() {
+        s.windows.pane = ""
+        back_to_tiles(mut s)
+    } else { show_windows(mut s, moves.first_pane(s.trail.tiles)) }
+}
+/// Puts the tile in `s.windows.moving`, or else the stashed page in `s.board.placing`, into this Workspace. With neither of
+/// them it opens the Workspace.
+pub fn place_in(mut s: face.State, area: str) {
+    let .Some(l) = s.trail.tiles_of(area) else { return }
+    let next = "tile-pane-${l.next}"
+    if s.windows.moving is .Some(m) {
+        if area == m.from { return }
+        let (pane, page) = (m.pane.clone(), m.page.clone())
+        let there = l.pane_of(page)
+        s.trail.move_tile(pane, area)
+        s.windows.moving = .None
+        s.windows.is_editing = area.clone()
+        show_windows(mut s, if there != "" { there } else { next })
+        s.save()
+    } else if s.board.placing != "" {
+        let id = std.mem.take(mut s.board.placing)
+        put_from_stash(mut s, id, area)
+        // A bookmark stays in its group, so the Stash keeps its place there.
+        if s.trail.find_bookmark(id).is_none() { s.board.stash = "" }
+        s.windows.is_editing = area.clone()
+        show_windows(mut s, next)
+        s.save()
+    } else { open_workspace(mut s, area) }
+}
+fn put_from_stash(mut s: face.State, id: str, area: str) {
+    if s.trail.find_bookmark(id).is_some() { let _ = s.trail.open_bookmark(id, area) }
+    else { s.trail.restore_stashed(id, area) }
+}
+
+// ---------- names and questions ----------
+
+/// Asks for the name of a new Workspace, or for another one of `renaming`. `stash` opens in the new one.
+fn ask_name(mut s: face.State, renaming: str, stash: str) {
+    s.board.renaming = renaming.clone()
+    s.board.stash_to_open = stash.clone()
+    s.board.name = if s.trail.areas.get_view_str(renaming) is .Some(a) { a.title.clone() } else { "" }
+    open(mut s, .Name)
+    // Typing takes the place of the old name.
+    s.wants_all = renaming != ""
+}
+fn name_new(mut s: face.State) {
+    if !s.board.is_on_stash {
+        ask_name(mut s, "", "")
+        return
+    }
+    let .Some(row) = row_at(s, s.board.stash) else { return }
+    if !(row is .Group { .. }) { ask_name(mut s, "", row.id()) }
+}
+/// Gives the Workspace `s.board.renaming` the name in `s.board.name`, or makes a new one with it, and puts
+/// `s.board.stash_to_open` into the new one. Closes the panel.
+pub fn name_done(mut s: face.State) {
+    let name = s.board.name.trim().clone()
+    if name == "" { return }
+    if s.board.renaming != "" {
+        s.trail.rename_area(s.board.renaming.clone(), name)
+        s.save()
+        close_plain(mut s)
+        return
+    }
+    let area = s.trail.add_area()
+    s.trail.rename_area(area, name)
+    let id = s.board.stash_to_open.clone()
+    if id != "" { put_from_stash(mut s, id, area) }
+    s.save()
+    s.board = board_panel.State { chosen: area, is_folded: s.board.is_folded, group: s.board.group.clone() }
+    s.panel = .None
+    if id != "" { show_windows(mut s, moves.first_pane(s.trail.tiles)) } else {
+        s.windows.pane = ""
+        back_to_tiles(mut s)
+    }
+    give_back(mut s)
+}
+/// Deletes the Workspace `s.board.deleting`, unless it is the only one. Closes the panel.
+pub fn delete_area(mut s: face.State) {
+    let area = s.board.deleting.clone()
+    let at = s.trail.area_ids.index_of(area) ?? return
+    if s.trail.area_ids.len() <= 1 { return }
+    s.trail.delete_area(area)
+    s.save()
+    say_closed(mut s)
+    s.board.chosen = s.trail.area_ids[std.num.min(at, s.trail.area_ids.len() - 1)].clone()
+    close_plain(mut s)
+}
+/// Deletes `s.board.deleting_stash` from the Stash and selects the row after it. Closes the panel.
+pub fn delete_stash(mut s: face.State) {
+    let id = s.board.deleting_stash.clone()
+    let .Some(row) = row_at(s, id) else { return }
+    let before = s.trail.stash_rows(s.board.group)
+    let at = before.find_index({ r => r.id() == id }) ?? 0
+    // After a page it is the first one, and in a group the row that takes its place.
+    if row is .Page { .. } {
+        delete_stashed(mut s, id)
+        at = 0
+    } else { s.trail.delete_bookmarks(id) }
+    s.save()
+    let left = s.trail.stash_rows(s.board.group)
+    s.board.stash = if left.is_empty() { "" } else { left[std.num.min(at, left.len() - 1)].id() }
+    s.board.is_on_stash = !left.is_empty()
+    close_plain(mut s)
+}
+fn delete_stashed(mut s: face.State, id: str) {
+    let before = s.trail.closed.len()
+    s.trail.delete_stashed(id)
+    s.save()
+    if s.trail.closed.len() > before || before == trail.MAX_CLOSED { say_closed(mut s) }
+}
+
+// ---------- the Stash ----------
+
+/// Selects this group of the Stash, and opens it, or closes it when it is open.
+pub fn toggle_group(mut s: face.State, id: str) {
+    s.board.stash = id.clone()
+    s.board.is_on_stash = true
+    s.board.group = if s.board.group == id { "" } else { id.clone() }
+}
+/// Selects this row of the Stash.
+pub fn pick_stash(mut s: face.State, id: str) {
+    if !is_choosing_area(s) { return }
+    s.board.stash = id.clone()
+    s.board.is_on_stash = true
+}
+/// Folds the Stash to a narrow strip or opens it again. The selection goes back to the Workspaces when it folds.
+pub fn fold_stash(mut s: face.State) {
+    s.board.is_folded = !s.board.is_folded
+    if s.board.is_folded { s.board.is_on_stash = false }
+}
+fn toggle_on_stash(mut s: face.State) {
+    if s.board.is_on_stash {
+        s.board.is_on_stash = false
+        return
+    }
+    let rows = s.trail.stash_rows(s.board.group)
+    if rows.is_empty() { return }
+    if row_at(s, s.board.stash).is_none() { s.board.stash = rows[0].id() }
+    s.board.is_on_stash = true
+}
+/// The page that a Workspace shows first, for its landmark. "" when it has none.
+fn shown_page(s: face.State, area: str) -> str {
+    for c in board.cards(s.trail, s.visits) { if c.id == area { return c.active.clone() } }
+    ""
+}
+
+// ---------- Page Control ----------
+
+/// Does what a key says with a page of Page Control: one that is open in any Workspace, or one in the Stash.
+pub fn act_on(mut s: face.State, item: navigator.Item, a: navigator.Action) {
+    let url = if s.trail.page(item.page) is .Some(n) { n.url.clone() } else { return }
+    let here = s.trail.active_area.clone()
+    if a == .Clone {
+        s.focus_page = s.trail.open_tile(url, .Right)
+        s.save()
+        return
+    }
+    if item.stash != "" {
+        if a == .Move {
+            s.trail.restore_stashed(item.stash, here)
+            s.focus_page = item.page.clone()
+            s.save()
+        } else if a == .Delete { delete_stashed(mut s, item.stash) }
+        return
+    }
+    let away = area_with(s, item.page)
+    if away == "" { return }
+    let pane = if s.trail.tiles_of(away) is .Some(l) { l.pane_of(item.page) } else { "" }
+    if a == .Move && away == here {
+        s.trail.set_active_page(item.page)
+        s.focus_page = item.page.clone()
+        s.save()
+        return
+    }
+    // The tiles of another Workspace change while it is the one in use.
+    if away != here { s.trail.set_active_area(away) }
+    match a {
+        .Move => {
+            s.trail.move_tile(pane, here)
+            s.focus_page = item.page.clone()
+        }
+        .Stash => { let _ = s.trail.stash_pane(pane, "stash-${s.now}-$pane", s.now) }
+        .Delete => close_pane(mut s, pane)
+        _ => {}
+    }
+    if away != here && a != .Move { s.trail.set_active_area(here) }
+    s.save()
+}
+
+// ---------- bookmarks ----------
+
+/// Brings bookmarks in, as Workspaces and as groups of the Stash.
+pub fn import(mut s: face.State, move plan: trail.Plan) {
+    let _ = s.trail.import_bookmarks(plan)
+    s.save()
+}
+/// Takes the last import back, apart from what was changed or opened since.
+pub fn undo_import(mut s: face.State) {
+    let id = last_import(s)
+    if id == "" { return }
+    s.trail.remove_import(id)
+    s.save()
+}
+fn last_import(s: face.State) -> str {
+    let .Some(x) = s.trail.shelf else { return "" }
+    if x.imports.is_empty() { "" } else { x.imports[x.imports.len() - 1].id.clone() }
+}
+/// Closes the import and shows what it brought: the group in the Stash, or else the Workspace.
+pub fn show_import(mut s: face.State) {
+    let id = last_import(s)
+    let group = ""
+    let area = ""
+    if s.trail.shelf is .Some(x) {
+        for g in x.groups { if group == "" && g.links.any({ k => k.import == id }) { group = g.id.clone() } }
+    }
+    for a in s.trail.area_ids {
+        if s.trail.areas.get_view_str(a) is .Some(v) { if area == "" && id != "" && v.import == id { area = a.clone() } }
+    }
+    s.panel = .None
+    s.windows.moving = .None
+    s.windows.is_editing = ""
+    s.board = board_panel.State { stash: group.clone(), is_on_stash: group != ""
+        chosen: if group == "" && area != "" { area } else { s.trail.active_area.clone() } }
+    s.overview = .Workspaces
+    s.context = .MindMap
+    give_back(mut s)
+}

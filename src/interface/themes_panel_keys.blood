@@ -1,0 +1,121 @@
+/// The keys of Themes that come before those of every dialog.
+namespace themes_panel
+
+/// Here the arrows and letters go from theme to theme, and inside of the color picker they change the color. Ask this
+/// before the keys that every dialog has. True when this one is used up.
+pub fn takes(mut s: face.State, k: commands.Key) -> bool {
+    if k.ctrl || k.alt || k.meta || s.letters.is_shown() { return false }
+    if s.themes.draft.is_some() { picker_key(mut s, k) } else { library_key(mut s, k) }
+}
+fn way(k: str) -> (i64, i64) {
+    match k {
+        "ArrowLeft" | "h" => (-1, 0)
+        "ArrowRight" | "l" => (1, 0)
+        "ArrowUp" | "k" => (0, -1)
+        "ArrowDown" | "j" => (0, 1)
+        _ => (0, 0)
+    }
+}
+fn library_key(mut s: face.State, k: commands.Key) -> bool {
+    if s.is_typing {
+        if k.name != "Escape" && k.name != "ArrowUp" { return false }
+        s.themes.code = ""
+        focus_card(mut s)
+        return true
+    }
+    let on_tool = is_on_tool(s)
+    let (across, down) = way(k.name)
+    if across != 0 || down != 0 {
+        if on_tool {
+            // Left and right go from tool to tool, as in any dialog.
+            if down >= 0 { return false }
+            focus_card(mut s)
+        } else if next_card(s, across, down) is .Some(id) {
+            select(mut s, id)
+            s.themes.message = ""
+        } else if down > 0 { s.focus(edit_label(s)) }
+        return true
+    }
+    match k.name {
+        "Enter" => {
+            if on_tool { return false }
+            if k.is_repeat { return true }
+            choose(mut s, selected(s).id)
+            leave(mut s)
+            desk.close(mut s)
+        }
+        "e" => edit(mut s)
+        "c" => copy(mut s)
+        "p" => s.focus("Add a shared theme")
+        // Held down, it would answer its own question.
+        "Delete" => if !k.is_repeat { delete(mut s) }
+        _ => return false
+    }
+    true
+}
+/// Left and right follow the order, and up and down go to the nearest card of the next row.
+fn next_card(s: face.State, across: i64, down: i64) -> Option<str> {
+    let rows: Vec<Vec<str>> = []
+    let order: Vec<str> = []
+    let wide = columns(s)
+    for g in groups(s) {
+        for i in 0..g.themes.len() {
+            if i % wide == 0 { rows.push([]) }
+            let last = rows.len() - 1
+            rows[last].push(g.themes[i].id.clone())
+            order.push(g.themes[i].id.clone())
+        }
+    }
+    let id = selected(s).id
+    if across != 0 {
+        let to = (order.find_index({ x => x == id }) ?? 0).to_i64() + across
+        return if to >= 0 && to < order.len().to_i64() { .Some(order[to.to_u64()].clone()) } else { .None }
+    }
+    for i in 0..rows.len() {
+        let .Some(col) = rows[i].find_index({ x => x == id }) else { continue }
+        let to = i.to_i64() + down
+        if to < 0 || to >= rows.len().to_i64() { return .None }
+        let row = rows[to.to_u64()].clone()
+        return .Some(row[std.num.min(col, row.len() - 1)].clone())
+    }
+    .None
+}
+
+const SHADE_STEP: f32 = 0.02
+const HUE_STEP: f32 = 3.0
+fn picker_key(mut s: face.State, k: commands.Key) -> bool {
+    // What is not a whole color stays only until the keyboard goes on.
+    if k.name == "Tab" || k.name == "ArrowUp" || k.name == "ArrowDown" { s.themes.typed = .None }
+    let .Some(p) = s.themes.picker else { return false }
+    // After a press of the mouse no control has the ring, and the keys are for the part that was pressed.
+    let at = s.look.seen.focus
+    let on_shades = at == picker_id().child("shades") || at.is_none() && !p.on_hues
+    let on_hues = at == picker_id().child("hues") || at.is_none() && p.on_hues
+    if s.is_typing || !on_shades && !on_hues { return false }
+    if k.name == "Enter" {
+        close_picker(mut s, true)
+        return true
+    }
+    let (across, down) = way(if k.name.len() == 1 { k.name.lower() } else { k.name.clone() })
+    if across == 0 && down == 0 { return false }
+    let by: f32 = if k.shift { 5.0 } else { 1.0 }
+    let x = across.to_f32() * by
+    let y = 0.0 - down.to_f32() * by
+    pick(mut s, if on_shades { p.shade.moved(x * SHADE_STEP, y * SHADE_STEP) } else { p.shade.turned((x + y) * HUE_STEP) }, on_hues)
+    true
+}
+
+/// Enter and Escape, after the keys that every dialog has.
+pub fn key(mut s: face.State, k: commands.Key) -> bool {
+    if s.themes.draft.is_some() {
+        match k.name {
+            "Escape" => if s.themes.picker.is_some() { close_picker(mut s, false) } else { stop_making(mut s) }
+            // From a field, as in any form. A button takes Enter itself.
+            "Enter" => if !k.is_repeat { keep(mut s) }
+            _ => return false
+        }
+        return true
+    }
+    if k.name == "Escape" { leave(mut s) }
+    false
+}

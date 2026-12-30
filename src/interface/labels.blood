@@ -1,0 +1,180 @@
+/// Dialogs without a mouse: the letters over their controls, and the keys that go from one control to the next.
+namespace labels
+
+const ALPHABET: str = "ASDFGHJKLQWERTYUIOPZXCVBNM"
+
+/// The letters for `n` controls: one each while there are enough of them, otherwise two.
+pub fn given(n: u64) -> Vec<str> {
+    let all = ALPHABET.len()
+    let out: Vec<str> = []
+    for i in 0..n {
+        let name = if n > all { letter(i / all) } else { "" }
+        name.push(letter(i))
+        out.push(name)
+    }
+    out
+}
+fn letter(i: u64) -> str {
+    let at = i % ALPHABET.len()
+    ALPHABET[at..at + 1].clone()
+}
+
+/// The letters over a dialog. They do not move along with what they are on, so the first press of the mouse, turn of the
+/// wheel or new size of the window takes them away.
+@derive(Eq)
+pub struct Labels {
+    /// The numbers of the controls that have one.
+    on: Vec<u64> = []
+    names: Vec<str> = []
+    typed: str = ""
+}
+/// Only for controls whose middle can be seen: what is scrolled out of a dialog would get its letter on top of something
+/// else.
+pub fn Labels.show(mut l: Labels, move on_screen: Vec<u64>) {
+    l = Labels { names: given(on_screen.len()), on: on_screen }
+}
+pub fn Labels.hide(mut l: Labels) { l = Labels {} }
+pub fn Labels.is_shown(l: Labels) -> bool { !l.on.is_empty() }
+/// What was typed does not lead to this one any more.
+pub fn Labels.is_faded(l: Labels, i: u64) -> bool { !l.names[i].starts_with(l.typed) }
+pub const FADED: f32 = 0.25
+/// Where a letter stands, for the left top corner of its control.
+pub fn place(x: f32, y: f32) -> (f32, f32) { (std.num.max(0.0, x - 6.0), std.num.max(0.0, y - 8.0)) }
+
+@derive(Copy, Eq)
+pub enum Kind {
+    Button
+    Checkbox
+    /// A list with one choice, closed until it is opened.
+    List
+    /// A line of text.
+    Field
+    /// Several lines of text.
+    Text
+}
+@derive(Copy, Eq)
+pub struct Control {
+    kind: Kind
+    /// Of a group that moves with the arrow keys, only one is a stop. The others get letters, but Tab goes past them.
+    is_stop: bool = true
+}
+
+/// What a key does in a dialog.
+@derive(Copy, Eq)
+pub enum Act {
+    /// Nothing here. The dialog itself is next: its own letters, Enter on a button, and Escape, which closes it.
+    Pass
+    /// The key is used up.
+    Taken
+    /// The open list takes its keys itself, Escape too.
+    ForList
+    /// Give this control the keyboard, and scroll no further than needed to show it.
+    Focus(u64)
+    /// There is nothing to stop at, so the dialog keeps the keyboard.
+    FocusDialog
+    /// Give it the keyboard and press it.
+    Press(u64)
+    /// To the choice before (-1) or after (1) the one of this list, if there is one.
+    Choose { list: u64, by: i64 }
+    OpenList(u64)
+    /// Put letters on what can be seen.
+    ShowLabels
+}
+
+/// The keys that work in every dialog made of buttons, boxes and fields: J and K, H and L, the arrows and Tab go from one
+/// to the next, H and L change a list, Enter presses, and F puts letters on them, as it does on a page.
+pub fn act(mut l: Labels, k: commands.Key, controls: Vec<Control>, focused: Option<u64>, is_list_open: bool) -> Act {
+    if is_list_open { return .ForList }
+    let is_shortcut = k.ctrl || k.alt || k.meta
+    if !is_shortcut {
+        let used = l.typed_key(k.name, controls)
+        if used != .Pass { return used }
+    }
+    let tabbed = tab(k, controls, focused)
+    if tabbed != .Pass || is_shortcut { return tabbed }
+
+    let kind: Option<Kind> = if focused is .Some(i) { .Some(controls[i].kind) } else { .None }
+    let is_typing = kind is .Some(.Field | .Text)
+    let name = if !is_typing && k.name.len() == 1 { std.text.ascii_lower_str(k.name) } else { k.name.clone() }
+    if name == "f" && !is_typing { return if k.is_repeat { .Taken } else { .ShowLabels } }
+    let is_back = name == "ArrowUp" || !is_typing && (name == "ArrowLeft" || name == "k" || name == "h")
+    let is_on = name == "ArrowDown" || !is_typing && (name == "ArrowRight" || name == "j" || name == "l")
+
+    if focused is .Some(i) {
+        match controls[i].kind {
+            .List => match name {
+                "h" | "ArrowLeft" => return .Choose { list: i, by: -1 }
+                "l" | "ArrowRight" => return .Choose { list: i, by: 1 }
+                "Enter" => return .OpenList(i)
+                _ => {}
+            }
+            .Checkbox => if name == "Enter" { return if k.is_repeat { .Taken } else { .Press(i) } }
+            // In a text of several lines the arrows are for the caret.
+            .Text => return .Pass
+            _ => {}
+        }
+    }
+    if !is_back && !is_on { return .Pass }
+    let stops = stops_of(controls)
+    if stops.is_empty() { return .Taken }
+    let .Some(at) = place_of(stops, focused) else { return .Focus(stops[0]) }
+    if is_on { .Focus(stops[std.num.min(at + 1, stops.len() - 1)]) } else { .Focus(stops[if at == 0 { 0 } else { at - 1 }]) }
+}
+
+/// Tab goes round and never leaves the dialog. Some dialogs have only this of the keys above.
+pub fn tab(k: commands.Key, controls: Vec<Control>, focused: Option<u64>) -> Act {
+    if k.name != "Tab" { return .Pass }
+    let stops = stops_of(controls)
+    if stops.is_empty() { return .FocusDialog }
+    let last = stops.len() - 1
+    let at = place_of(stops, focused)
+    if k.shift { return .Focus(stops[if at is .Some(i) && i > 0 { i - 1 } else { last }]) }
+    .Focus(stops[if at is .Some(i) && i < last { i + 1 } else { 0 }])
+}
+
+/// What gets the keyboard when a dialog opens: what the dialog wants, or else its first control. A dialog without any keeps
+/// it, until its first control appears.
+pub fn first(controls: Vec<Control>, wanted: Option<u64>) -> Act {
+    if wanted is .Some(i) { return .Focus(i) }
+    if controls.is_empty() { .FocusDialog } else { .Focus(0) }
+}
+
+fn stops_of(controls: Vec<Control>) -> Vec<u64> { [i for i in 0..controls.len() if controls[i].is_stop] }
+fn place_of(stops: Vec<u64>, focused: Option<u64>) -> Option<u64> {
+    let .Some(at) = focused else { return .None }
+    for i in 0..stops.len() { if stops[i] == at { return .Some(i) } }
+    .None
+}
+
+/// `.Pass` when the key was not for the letters.
+fn Labels.typed_key(mut l: Labels, name: str, controls: Vec<Control>) -> Act {
+    if !l.is_shown() { return .Pass }
+    if name == "Escape" {
+        l.hide()
+        return .Taken
+    }
+    if name == "Backspace" {
+        if !l.typed.is_empty() { l.typed = l.typed[0..l.typed.len() - 1].clone() }
+        return .Taken
+    }
+    if name.len() != 1 || !std.text.is_ascii_alpha(name.byte(0)) {
+        // Shift alone comes before a capital letter.
+        if name != "Alt" && name != "Control" && name != "Shift" { l.hide() }
+        return .Pass
+    }
+    let typed = l.typed.clone()
+    typed.push(std.text.ascii_upper_str(name))
+    for i in 0..l.names.len() {
+        if l.names[i] == typed {
+            let control = l.on[i]
+            l.hide()
+            // What is typed in or chosen from only gets the keyboard.
+            return if controls[control].kind is .Button | .Checkbox { .Press(control) } else { .Focus(control) }
+        }
+    }
+    if l.names.any({ n => n.starts_with(typed) }) { l.typed = typed }
+    .Taken
+}
+
+@derive(Copy, Eq)
+pub struct Area { x: f32, y: f32, w: f32, h: f32 }

@@ -1,0 +1,261 @@
+/// Everything there is to do with Glub's source.
+///
+///     tools\glub.cmd run         the app, with its own data in target/dev-data
+///     tools\glub.cmd new-user    the app as a new user sees it: empty data, welcome and tour
+///     tools\glub.cmd check       what CI runs: the types, the linter and the unit tests
+///     tools\glub.cmd selftest    the real app end to end, on a hidden desktop. Or only some parts of it:
+///                                selftest shell keyboard. What it says and its pictures go to target/selftest
+///     tools\glub.cmd package     the files of a release, in target/package
+///     tools\glub.cmd build       only builds target/glub-browser.exe
+///     tools\glub.cmd slots       see slots.blood
+///
+/// `blood build` alone would do for a program of its own. Glub also needs its manifest (without it the exe does not
+/// start), its icon, the pages of the tour and the reader inside the exe, and a C runtime that is part of it. So Blood
+/// writes LLVM IR here, and Clang does the rest.
+namespace tool
+
+/// Microsoft's package for WebView2. Its loader goes into the exe, and `slots.blood` reads its header.
+const SDK: str = "1.0.3650.58"
+const SDK_SHA256: str = "911a472128c82ac8baa0c486c23342cc9dd6e7dc50d754e676726642ca065c60"
+
+const LIBRARIES: str = "user32 gdi32 ole32 oleaut32 shell32 shlwapi advapi32 version shcore bcrypt ws2_32 synchronization dcomp dwmapi winhttp d3d12 dxgi dwrite imm32 dxguid"
+
+/// Blood draws on the graphics chip that needs the least power. In a PC with a card that one has no screen, so it sleeps, and
+/// every movement began with up to half a second of waiting for it. The first one Windows names is the one with the screen.
+const LEAST_POWER: str = "s->factory, idx, DXGI_GPU_PREFERENCE_MINIMUM_POWER"
+const WITH_SCREEN: str = "s->factory, idx, DXGI_GPU_PREFERENCE_UNSPECIFIED"
+
+struct Failed { why: str }
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    let args = std.os.args()
+    let what = args.get(0) ?? "build"
+    try {
+        match what {
+            "build" => build(false)?
+            "run" => start("target\\dev-data")?
+            "new-user" => {
+                let data = "target\\new-user-data"
+                if std.sys.Fs.exists(data)? { std.sys.Fs.remove_tree(data)? }
+                start(data)?
+            }
+            "check" => check()?
+            "selftest" => selftest(args[1..].to_vec())?
+            "package" => package()?
+            _ => fail Failed { why: "There is build, run, new-user, check, selftest and package." }
+        }
+        0
+    } catch {
+        Failed { why } => told(why)
+        std.sys.Nonzero { output } => told("${output.stdout}\n${output.stderr}")
+        std.sys.IoError { path, .. } => told("Windows could not use $path")
+        std.Malformed { .. } => told("One of the files is not text")
+    }
+}
+fn told(why: str) -> u8 needs { std.sys.Stdio } {
+    let _ = try std.sys.Stdio.write_err_bytes("$why\n")
+    1
+}
+
+/// With data of its own, so that it never touches the Glub that somebody browses with.
+fn start(data: str) needs { std.sys.Host } fails { Failed, std.sys.IoError, std.sys.Nonzero, std.Malformed } {
+    build(false)?
+    run("target\\glub-browser.exe", ["--data-dir=$data"])?
+}
+
+fn check() needs { std.sys.Host } fails { Failed, std.sys.IoError, std.sys.Nonzero } {
+    // The tests are linked with the loader of WebView2.
+    fetch_sdk()?
+    for step in ["check --all-errors", "lint", "test"] {
+        let args = [a.clone() for a in "$step --no-color".split(" ")]
+        let o = std.sys.run_batch([std.sys.Command { args, ..std.sys.command("blood") }], 1)?[0].clone()
+        let is_ok = o.status == (std.sys.Exit.Code { code: 0 })
+        // The linter also gives advice, which is long and passes.
+        for l in "${o.stdout}${o.stderr}".lines() { if !l.contains(": advice lint[") { std.sys.Stdio.write_out("$l\n")? } }
+        if !is_ok { fail Failed { why: "blood $step failed" } }
+    }
+}
+
+/// `pages` is the main run. Two more need the internet and are for looking at, not for checking: `pictures` and `memory`.
+const PARTS: str = "pages shell keyboard data input reader permissions downloads placing links status blocking docs bookmarks themes sleep update motion tour"
+fn selftest(asked: Vec<str>) needs { std.sys.Host } fails { Failed, std.sys.IoError, std.sys.Nonzero, std.Malformed } {
+    build(true)?
+    std.sys.Fs.make_dir_all("target\\selftest")?
+    let parts = if asked.is_empty() { [p.clone() for p in PARTS.split(" ")] } else { asked.clone() }
+    let jobs = [std.sys.Command { args: [p.clone()], ..std.sys.command("target\\glub-selftest.exe") } for p in parts]
+    let done: Vec<std.sys.Output> = []
+    let progress = std.sys.batch_progress()
+    // More at once would be so slow that some checks stop waiting.
+    let trouble = std.sys.run_batch_each(jobs, 2, mut done, mut progress, { now, o =>
+        let part = parts[now.order[now.order.len() - 1]]
+        let _ = try std.sys.Fs.write("target\\selftest\\$part.txt", std.bytes.of_str(o.stdout))
+        let passed = 0u64
+        for l in o.stdout.lines() { if l.starts_with("pass") { passed += 1 } }
+        let bad = [l.clone() for l in o.stdout.lines() if l.starts_with("FAIL")]
+        let _ = try std.sys.Stdio.write_out("$part: $passed passed, ${bad.len()} failed\n")
+        for l in bad { let _ = try std.sys.Stdio.write_out("  $l\n") }
+        true
+    })
+    if trouble is .Some(e) { fail e }
+    if progress.failed > 0 { fail Failed { why: "Look in target\\selftest" } }
+}
+
+fn build(is_test: bool) needs { std.sys.Host } fails { Failed, std.sys.IoError, std.sys.Nonzero, std.Malformed } {
+    let start = std.perf.now_ns()
+    let llvm = llvm_folder()?
+    let clang = "$llvm\\clang.exe"
+    let ir = if is_test { "target\\ir-selftest" } else { "target\\ir" }
+    if std.sys.Fs.exists(ir)? { std.sys.Fs.remove_tree(ir)? }
+    fetch_sdk()?
+    write_resources()?
+    run("$llvm\\llvm-rc.exe", ["/FO", "target\\app.res", "target\\app.rc"])?
+
+    // An older PC has to be able to run it. Blood's own default needs AVX2.
+    let entry = if is_test { "glub.selftest.main" } else { "glub.main" }
+    let shell = std.sys.Env.var("COMSPEC") ?? "cmd.exe"
+    let _ = std.sys.Process.run(std.sys.Command.win_shell(shell, "set \"BLOOD_CPU=x86-64\"&& blood build $entry --emit ir -o $ir"))?
+
+    let list = std.sys.Fs.read_text("$ir\\MANIFEST.txt")?
+    let jobs: Vec<std.sys.Command> = []
+    let objects: Vec<str> = []
+    let flags = words(list, "cflags:")
+    for e in std.sys.Fs.list(ir)? {
+        if !e.name.ends_with(".ll") { continue }
+        let object = "${e.name[0..e.name.len() - 3]}.obj"
+        let args = [if f == "-O3" { "-O2" } else { f.clone() } for f in flags]
+        for a in ["-fms-runtime-lib=static", "-c", e.name.clone(), "-o", object.clone()] { args.push(a.clone()) }
+        jobs.push(std.sys.Command { args, cwd: ir.clone(), ..std.sys.command(clang) })
+        objects.push(object)
+    }
+    // The renderer. Its host asks Glub for a surface instead of making one: see layer.blood.
+    let native = "$ir\\native\\p0000"
+    let c_flags = words(list, "native-cflags:")
+    for line in list.lines() {
+        if !line.starts_with("native-src: native/p0000/") { continue }
+        let file = line.split(" ")[1]["native/p0000/".len()..].clone()
+        if file.ends_with("d3d12_win.c") {
+            let code = std.sys.Fs.read_text("$native\\$file")?
+            if !code.contains(LEAST_POWER) { fail Failed { why: "The renderer of Blood chooses its graphics chip in another way now: see glub.blood" } }
+            std.sys.Fs.write("$native\\$file", std.bytes.of_str(code.replace(LEAST_POWER, WITH_SCREEN)))?
+        }
+        let object = "${file.replace("/", "-")}.obj"
+        let args = [f.clone() for f in c_flags]
+        for a in ["-fms-runtime-lib=static", "-w", "-Iwin", "-Imac", "-I.", "-c", file.clone(), "-o", object.clone()] { args.push(a.clone()) }
+        if file.ends_with("shell_win.c") { args.push("-Dui_gpu_create=glub_gpu_create") }
+        jobs.push(std.sys.Command { args, cwd: native.clone(), ..std.sys.command(clang) })
+        objects.push("native\\p0000\\$object")
+    }
+    all(jobs)?
+
+    let exe = if is_test { "glub-selftest.exe" } else { "glub-browser.exe" }
+    let args: Vec<str> = ["--target=x86_64-pc-windows-msvc", "-fuse-ld=lld", "-fms-runtime-lib=static"]
+    for o in objects { args.push(o.clone()) }
+    args.push("..\\app.res")
+    args.push("..\\sdk\\x64\\WebView2LoaderStatic.lib")
+    for l in LIBRARIES.split(" ") { args.push("-l$l") }
+    for a in ["/MANIFEST:NO", "/STACK:8388608", "/OPT:REF", "/OPT:ICF"] { args.push("-Wl,$a") }
+    if !is_test { for a in ["/SUBSYSTEM:WINDOWS", "/ENTRY:mainCRTStartup"] { args.push("-Wl,$a") } }
+    args.push("-o")
+    args.push("..\\$exe")
+    all([std.sys.Command { args, cwd: ir.clone(), ..std.sys.command(clang) }])?
+    let size = std.sys.Fs.stat("target\\$exe")?.len
+    std.sys.Stdio.write_out("target\\$exe: ${size / 1024} KB, ${(std.perf.now_ns() - start) / 1_000_000} ms\n")?
+}
+
+/// The exe is its own installer: the name is what makes it one.
+fn package() needs { std.sys.Host } fails { Failed, std.sys.IoError, std.sys.Nonzero, std.Malformed } {
+    build(false)?
+    let name = "Glub-Browser-Setup-${version()?}-x64.exe"
+    let to = "target\\package"
+    if std.sys.Fs.exists(to)? { std.sys.Fs.remove_tree(to)? }
+    std.sys.Fs.make_dir_all(to)?
+    let exe = std.sys.Fs.read("target\\glub-browser.exe")?
+    let hash = std.enc.hex_str(std.crypto.sha256(exe))
+    std.sys.Fs.write("$to\\$name", exe)?
+    std.sys.Fs.write("$to\\SHA256SUMS.txt", std.bytes.of_str("$hash  $name\n"))?
+    std.sys.Stdio.write_out("$to\\$name\n$hash\n")?
+}
+
+fn run(program: str, args: Vec<str>) needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let _ = std.sys.Process.run(std.sys.Command { args: args.clone(), ..std.sys.command(program) })?
+}
+/// Several at once, as many as the PC can.
+fn all(jobs: Vec<std.sys.Command>) needs { std.sys.Host } fails { Failed, std.sys.IoError } {
+    let width = std.text.parse_u64(std.sys.Env.var("NUMBER_OF_PROCESSORS") ?? "") ?? 4
+    for o in std.sys.run_batch(jobs, width)? { if o.status != (std.sys.Exit.Code { code: 0 }) { fail Failed { why: "${o.stdout}\n${o.stderr}" } } }
+}
+fn words(list: str, name: str) -> Vec<str> {
+    for line in list.lines() { if line.starts_with(name) { return [w.clone() for w in line[name.len()..].trim().split(" ")] } }
+    []
+}
+fn llvm_folder() -> str needs { std.sys.Host } fails { Failed, std.sys.IoError } {
+    let clang = std.sys.Env.var("BLOOD_CC") ?? ""
+    let folder = clang[0..clang.rfind("\\") ?? 0].clone()
+    if folder == "" || !std.sys.Fs.exists("$folder\\llvm-rc.exe")? {
+        fail Failed { why: "LLVM is needed (scoop install llvm). If it is somewhere else, set BLOOD_CC to its clang.exe. Start this with tools\\glub.cmd." }
+    }
+    folder
+}
+
+/// The version of Glub, which stands in two files.
+fn version() -> str needs { std.sys.Fs } fails { Failed, std.sys.IoError, std.Malformed } {
+    let a = quoted(std.sys.Fs.read_text("package.blood")?, "version: \"")
+    let b = quoted(std.sys.Fs.read_text("src\\app\\install.blood")?, "VERSION: str = \"")
+    if a != b { fail Failed { why: "package.blood says version $a and install.blood says $b" } }
+    a
+}
+fn quoted(text: str, before: str) -> str {
+    let from = (text.find(before) ?? return "") + before.len()
+    let rest = text[from..]
+    rest[0..rest.find("\"") ?? 0].clone()
+}
+
+/// The loader and the header of WebView2, in target/sdk.
+fn fetch_sdk() needs { std.sys.Host } fails { Failed, std.sys.IoError, std.sys.Nonzero } {
+    if std.sys.Fs.exists("target\\sdk\\$SDK")? { return }
+    std.sys.Fs.make_dir_all("target\\sdk")?
+    let zip = "target\\sdk.zip"
+    let system = "${std.sys.Env.var("SystemRoot") ?? "C:\\Windows"}\\System32"
+    run("$system\\curl.exe", ["-sSfL", "-o", zip.clone(), "https://www.nuget.org/api/v2/package/Microsoft.Web.WebView2/$SDK"])?
+    if std.enc.hex_str(std.crypto.sha256(std.sys.Fs.read(zip)?)) != SDK_SHA256 { fail Failed { why: "The WebView2 package from nuget.org is not the expected one." } }
+    run("$system\\tar.exe", ["-xf", zip.clone(), "-C", "target\\sdk", "--strip-components", "2", "build/native/x64/WebView2LoaderStatic.lib", "build/native/include/WebView2.h"])?
+    std.sys.Fs.write("target\\sdk\\$SDK", [])?
+    std.sys.Fs.remove(zip)?
+}
+
+fn write_resources() needs { std.sys.Host } fails { Failed, std.sys.IoError, std.Malformed } {
+    let version = version()?
+    // The pages of Glub's own that the engine shows, by their address, and the licenses of what is in the exe.
+    let names: Vec<str> = []
+    let paths: Vec<str> = []
+    for (folder, from) in [("practice", "assets\\pages\\practice"), ("reader", "assets\\pages\\reader"), ("licenses", "assets\\licenses")] {
+        for e in std.sys.Fs.list(from)? {
+            names.push("$folder/${e.name}")
+            paths.push("$from\\${e.name}")
+        }
+    }
+    write("target\\assets.txt", std.text.join(names, "\n"))?
+    // The scripts of the reader view, each in a function of its own.
+    let part = "src\\js\\reader"
+    let allowed = std.sys.Fs.read_text("$part\\allowed.js")?
+    write("target\\reader-page.js", "(() => {\n$allowed${std.sys.Fs.read_text("$part\\page.js")?}})()")?
+    write("target\\reader-extract.js", "(() => { let module;\n${std.sys.Fs.read_text("$part\\Readability.js")?}$allowed${std.sys.Fs.read_text("$part\\extract.js")?}return extract(); })()")?
+
+    let rc = "#pragma code_page(65001)\n1 ICON ${file("assets\\icon.ico")}\n1 24 ${file("assets\\glub.manifest")}\n"
+    // The order of assets.blood.
+    let id: u64 = 900
+    for f in ["src\\js\\guest.js", "target\\reader-page.js", "target\\reader-extract.js", "src\\js\\scroll.js", "src\\js\\next.js", "src\\js\\deep.js", "src\\js\\media.js", "src\\js\\hints.js"] {
+        rc.push("$id RCDATA ${file(f)}\n")
+        id += 1
+    }
+    rc.push("1000 RCDATA ${file("target\\assets.txt")}\n")
+    for i in 0..paths.len() { rc.push("${1001 + i} RCDATA ${file(paths[i])}\n") }
+    let numbers = version.replace(".", ",")
+    rc.push("1 VERSIONINFO FILEVERSION $numbers,0 PRODUCTVERSION $numbers,0 FILEOS 0x40004 FILETYPE 1\nBEGIN BLOCK \"StringFileInfo\" BEGIN BLOCK \"000004b0\" BEGIN\n")
+    for (k, v) in [("CompanyName", "Glub Corporation"), ("FileDescription", "Glub Browser"), ("FileVersion", version.clone()), ("ProductName", "Glub Browser"), ("ProductVersion", version)] { rc.push("VALUE \"$k\", \"$v\"\n") }
+    rc.push("END END BLOCK \"VarFileInfo\" BEGIN VALUE \"Translation\", 0x0, 1200 END END\n")
+    write("target\\app.rc", rc)?
+}
+fn write(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } { std.sys.Fs.write(path, std.bytes.of_str(text))? }
+/// A path in the resource script, where a backslash is written twice. It counts from the folder this runs in.
+fn file(path: str) -> str { "\"${path.replace("\\", "\\\\")}\"" }

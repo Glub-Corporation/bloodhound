@@ -1,0 +1,13 @@
+{
+  "$schema": "https://t3.codes/schema/t3.json",
+  "iconPath": "assets/icon.png",
+  "defaultThreadEnvMode": "worktree",
+  "scripts": [
+    { "name": "Run", "command": "cmd /c tools\\glub.cmd run", "icon": "play", "stopOnSettle": true },
+    { "name": "Run as a new user", "command": "cmd /c tools\\glub.cmd new-user", "icon": "play", "stopOnSettle": true },
+    { "name": "Checks", "command": "cmd /c tools\\glub.cmd check", "icon": "test" },
+    { "name": "Full app test", "command": "cmd /c tools\\glub.cmd selftest", "icon": "test" },
+    { "name": "Build release files", "command": "cmd /c tools\\glub.cmd package", "icon": "build" },
+    { "name": "Free disk space", "command": "cmd /c rmdir /s /q target", "icon": "configure", "runOnSettle": true }
+  ]
+}

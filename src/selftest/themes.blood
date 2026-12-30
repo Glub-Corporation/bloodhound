@@ -1,0 +1,187 @@
+/// `themes`: trying, choosing, making and adding themes with real keys, and the window's own color.
+/// The clipboard belongs to whoever is using this PC, so nothing here copies.
+namespace glub.selftest
+
+const SHARED: str = "Look at this: glub-theme/Pond%20night/102030-1c3040-e8f0f0-7fd0c0-8fb0e0-9fd08f-f0d080-f09090 !"
+
+/// The theme on the card that has the keyboard, and nothing anywhere else.
+fn Test.theme_card(t: Test) -> str {
+    let on = t.on()
+    t.state { s =>
+        let .Some(it) = s.settings.theme.find(s.themes.selected) else { return "" }
+        let is_there = s.top() == .Themes && s.themes.draft.is_none() && (on == it.name || on == "${it.name} In use")
+        if is_there { it.id.clone() } else { "" }
+    }
+}
+/// The background that all of Glub is drawn with.
+fn Test.canvas(t: Test) -> str { t.state { s => theme.write(s.look.canvas) } }
+fn Test.themes_title(t: Test) -> str {
+    if t.panel() != .Themes { return "" }
+    if t.shows("Your theme") { "Your theme" } else { "Themes" }
+}
+fn Test.top_of_focus(t: Test) -> i32 { t.place(t.on()).top }
+/// The colors that the editor had to change, as it says them.
+fn Test.clearer_colors(t: Test) -> str {
+    let words = t.panel_words()
+    let before = "shows a clearer shade of: "
+    if !words.contains(before) { return "" }
+    let rest = words[(words.find(before) ?? 0) + before.len()..]
+    rest[0..rest.find(".") ?? rest.len()].clone()
+}
+
+fn Test.themes_from_settings(t: Test) -> bool needs { std.Unsafe, win.Win, Os } {
+    glub.focus(t.a, glub.SHELL)
+    t.idle(300)
+    t.hold([VK_CONTROL], 0xBC)
+    let _ = t.until_on("Open themes")
+    t.key(0x0D)
+    t.wait(8000) { => t.theme_card() != "" }
+}
+/// Move to a theme with the arrow keys, as far as needed.
+fn Test.go_to_theme(t: Test, id: str) -> bool needs { std.Unsafe, win.Win, Os } {
+    for vk in [0x25u32, 0x27] {
+        for _ in 0..40u64 {
+            if t.theme_card() == id { return true }
+            t.key_down_up(vk)
+            t.idle(40)
+            // The keyboard is on the next card once that is drawn.
+            let _ = t.wait(1000) { => t.theme_card() != "" }
+        }
+    }
+    t.theme_card() == id
+}
+fn part(color: u32, i: u32) -> i32 { ((color >> (8 * i)) & 0xff).to_i32() }
+/// Is this the color of the ring somewhere between the two tiles?
+fn Test.has_ring(t: Test, left: view.View, right: view.View, ring: u32) -> bool needs { std.Unsafe, win.Win, Os } {
+    let l = t.rect(left)
+    let r = t.rect(right)
+    let p = picture(t.a.hwnd)
+    for x in l.right..r.left {
+        let c = color_at(p, x, (l.top + l.bottom) / 2)
+        let is_near = true
+        for i in 0..3u32 { if part(c, i) - part(ring, i) > 2 || part(ring, i) - part(c, i) > 2 { is_near = false } }
+        if is_near { return true }
+    }
+    false
+}
+fn Test.window_color(t: Test) -> str { glub.peek(t.a) { c => c.color.clone() } ?? "" }
+
+pub fn Test.themes(mut t: Test) needs { std.Unsafe, win.Win, Os } {
+    let _ = t.until_shell()
+    let _ = t.skip_welcome()
+    t.shot("themes-0-start")
+    let left = t.open("/keys?left")
+    t.click_page(left, 500.0, 300.0)
+    let right = t.open_right("/reader-article")
+    t.idle(900)
+    t.shot("themes-1-before")
+
+    // --- trying and leaving ---
+    let open = t.themes_from_settings()
+    t.idle(400)
+    t.shot("themes-2-library")
+    t.check("Settings opens the themes on the one in use", open && t.theme_card() == "glub" && t.themes_title() == "Themes", "${t.theme_card()} ${t.themes_title()}")
+    let found = t.go_to_theme("gruvbox-dark")
+    t.idle(400)
+    t.shot("themes-3-trying")
+    t.check("the arrow keys try a theme on all of Glub", found && t.canvas() == "#282828", "${t.theme_card()} ${t.canvas()}")
+    let row = t.top_of_focus()
+    t.key(0x28)
+    t.check("Down goes to the next row", t.top_of_focus() > row, "$row ${t.theme_card()}")
+    t.key(0x1B)
+    t.idle(400)
+    t.check("Escape brings the old theme back", t.canvas() == "#2e3440" && t.themes_title() == "", "${t.canvas()} ${t.themes_title()}")
+    t.key(0x4A)
+    t.check("and the keyboard is back at the page", mode_of(t) == .Normal && focused(t) == right.id, "${focused(t)} ${right.id}")
+
+    // The window itself is a little lighter or darker than the ring that the interface draws around the pages.
+    t.wears_theme(left, right, "tokyo-night", "#171822", 0x15161e)
+    t.wears_theme(left, right, "solarized-light", "#f5efdc", 0xece7d6)
+    t.wears_theme(left, right, "contrast-dark", "#000000", 0)
+    t.wears_theme(left, right, "catppuccin-latte", "#e8eaee", 0xe1e2e6)
+    t.own_themes()
+}
+
+/// Each kind of theme on the places people see most.
+fn Test.wears_theme(mut t: Test, left: view.View, right: view.View, id: str, color: str, ring: u32) needs { std.Unsafe, win.Win, Os } {
+    let _ = t.themes_from_settings()
+    let found = t.go_to_theme(id)
+    t.idle(300)
+    t.shot("themes-$id-1-library")
+    t.key(0x0D)
+    t.idle(500)
+    // The arrow keys drew every theme on the way here, and a busy PC may still be showing those.
+    let is_near = t.wait(4000) { => t.has_ring(left, right, ring) }
+    t.shot("themes-$id-2-pages")
+    t.check("Enter keeps $id, also between the pages", found && t.themes_title() == "" && is_near, "$found $is_near")
+    t.check("and the window itself wears $id", t.window_color() == color, "${t.window_color()}, wanted $color")
+    let names: Vec<str> = ["settings", "help", "control", "history", "downloads", "search", "overview"]
+    let mods = [VK_CONTROL, VK_CONTROL, VK_SHIFT, VK_SHIFT, VK_SHIFT, 0, VK_SHIFT]
+    let keys_of = [0xBCu32, 0xBF, 0x54, 0x48, 0x44, 0x4F, 0x57]
+    for i in 0..names.len() {
+        t.hold(if mods[i] == 0 { [] } else { [mods[i]] }, keys_of[i])
+        t.idle(600)
+        t.shot("themes-$id-3-${names[i]}")
+        for _ in 0..3u64 {
+            if mode_of(t) != .Normal {
+                t.key(0x1B)
+                t.idle(250)
+            }
+        }
+    }
+}
+
+fn Test.own_themes(mut t: Test) needs { std.Unsafe, win.Win, Os } {
+    // --- a theme somebody shared ---
+    let _ = t.themes_from_settings()
+    t.key(0x50) // p
+    t.type_text(SHARED)
+    let added = t.wait(8000) { => t.theme_card().starts_with("own-") }
+    t.idle(300)
+    t.shot("themes-4-added")
+    t.check("a pasted theme is added and tried at once", added && t.canvas() == "#102030", "${t.canvas()} ${t.state { s => s.themes.message.clone() }}")
+
+    // --- and one of your own ---
+    t.key(0x45) // e
+    let _ = t.wait(8000) { => t.is_typing() && t.value() == "Pond night" }
+    t.type_text("Lagoon")
+    t.key(0x09) // past the picker, to the color itself
+    t.key(0x09)
+    t.type_text("fff")
+    t.idle(400)
+    t.shot("themes-5-editor")
+    let note = t.clearer_colors()
+    t.check("the editor shows a color as soon as it is typed, and says what it had to change", t.canvas() == "#ffffff" && note.contains("Text"), "${t.canvas()} $note")
+    t.key(0x0D)
+    t.idle(500)
+    t.shot("themes-6-saved")
+    let named = t.on()
+    t.check("Enter saves it under its new name", named.contains("Lagoon") && named.contains("In use"), named)
+    t.key(0x1B)
+
+    // --- after a restart ---
+    let _ = t.close()
+    let .Some(again) = launch(t.dir) else {
+        t.check("Glub starts again", false, "")
+        return
+    }
+    t.a = again
+    t.check("the window starts in the color of the theme, before the interface is there", !t.state { s => s.is_ready } && t.window_color() == "#f7f7f7", t.window_color())
+    let _ = t.until_shell()
+    let _ = t.wait(8000) { => views_in_ui(t) > 1 }
+    // The interface is there long before the engine has the pages.
+    let _ = t.wait(8000) { => t.page("/keys").is_some() && t.page("/reader-article").is_some() }
+    t.idle(1500)
+    t.shot("themes-7-restarted")
+    t.check("the theme is still there after a restart", t.canvas() == "#ffffff", t.canvas())
+
+    // --- deleting it ---
+    let _ = t.themes_from_settings()
+    t.key(0x2E)
+    let still = t.theme_card()
+    t.key(0x2E)
+    t.idle(400)
+    t.shot("themes-8-deleted")
+    t.check("Delete asks once, then Glub has its own theme again", still.starts_with("own-") && t.theme_card() == "glub" && t.canvas() == "#2e3440", "$still ${t.theme_card()} ${t.canvas()}")
+    t.key(0x1B)
+}

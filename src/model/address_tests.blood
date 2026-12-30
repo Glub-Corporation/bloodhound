@@ -1,0 +1,30 @@
+namespace address
+
+test "what was typed becomes an address or a search" {
+    let s = search.default_setting()
+    assert(from_typed(" example.com ", s) == "https://example.com")
+    assert(from_typed("pond life", s) == "https://www.google.com/search?q=pond%20life")
+    assert(from_typed("https://Glub.example/a b", s) == "https://Glub.example/a b")
+    assert(from_typed("javascript://x", s).starts_with("https://www.google.com/search"))
+    assert(from_typed("file:///C:/a/b.pdf", s) == "file:///C:/a/b.pdf")
+    assert(from_typed("file:///C:/a/b.exe", s).starts_with("https://www.google.com/search"))
+    assert(from_typed("", s) == "https://www.google.com/search?q=")
+    assert(from_typed("localhost", s).starts_with("https://www.google.com/"))
+    assert(from_typed("a.b/c d", s) == "https://a.b/c d")
+    assert(from_typed("a b.c/d", s).starts_with("https://www.google.com/"))
+    assert(from_typed("\u{a0}https://a.b/\u{3000}", s) == "https://a.b/")
+    assert(from_typed("file:///C€", s).starts_with("https://www.google.com/"))
+    assert(from_typed("(a)!", s) == "https://www.google.com/search?q=(a)!")
+}
+test "a tile is called after its site until the page says a title" {
+    assert(title("") == "New Tab")
+    assert(title("https://www.pond.example/x") == "pond.example")
+    assert(title("pond life") == "pond life")
+    assert(title("file:///C:/My%20files/plan.pdf") == "plan.pdf")
+}
+test "one page has one identity" {
+    assert(identity("HTTPS://Pond.Example") == "https://pond.example/")
+    assert(identity(" no address ") == "no address")
+    assert(site("https://Pond.example/x/y") == "pond.example")
+    assert(cut("aé😀b", 3) == "aé")
+}

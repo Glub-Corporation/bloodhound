@@ -1,0 +1,43 @@
+namespace history_map_tests
+
+test "trees hold only pages, in the order of the branches" {
+    let s = trail.new_state()
+    let root = samples.page(mut s, "https://root.test", "Root", "")
+    let folder = samples.page(mut s, "", "Research", root)
+    let _ = s.nodes.modify(folder) { mut n => n.is_folder = true }
+    let child = samples.page(mut s, "https://child.test", "Child", folder)
+    let sibling = samples.page(mut s, "https://sibling.test", "Sibling", root)
+    let below = samples.page(mut s, "https://below.test", "Below", child)
+    let m = history_map.build(s)
+    assert(m.groups == [history_map.Group { area: "area-1", pages: [root.clone()] }])
+    let .Some(top) = m.entries.get_view_str(root) else { return assert(false) }
+    assert(top.children == [child.clone(), sibling.clone()])
+    let .Some(c) = m.entries.get_view_str(child) else { return assert(false) }
+    assert(c.depth == 1 && c.parent == root && c.children == [below])
+    assert(!m.entries.contains_str(folder))
+}
+test "every Workspace has its own group, also without pages" {
+    let s = trail.new_state()
+    let one = samples.page(mut s, "https://one.test", "One", "")
+    let side = samples.next_area(mut s, "Side")
+    let two = samples.page(mut s, "https://two.test", "Two", "")
+    let empty = samples.next_area(mut s, "Empty")
+    let m = history_map.build(s)
+    assert(m.groups.len() == 3)
+    assert(m.groups[0].pages == [one])
+    assert(m.groups[1] == history_map.Group { area: side.clone(), pages: [two.clone()] })
+    assert(m.groups[2] == history_map.Group { area: empty, pages: [] })
+    let .Some(e) = m.entries.get_view_str(two) else { return assert(false) }
+    assert(e.area == side)
+}
+test "pages that point at each other in a circle do not hang it, and a very long branch fits" {
+    let s = trail.new_state()
+    let one = samples.page(mut s, "https://one.test", "One", "")
+    let last = one.clone()
+    for i in 0..5000 { last = samples.page(mut s, "https://p$i.test", "P$i", last) }
+    let _ = s.nodes.modify(last) { mut n => n.children.push(one.clone()) }
+    let m = history_map.build(s)
+    assert(m.entries.len() == 5001)
+    let .Some(e) = m.entries.get_view_str(last) else { return assert(false) }
+    assert(e.depth == 5000 && e.children.is_empty())
+}

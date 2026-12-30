@@ -1,0 +1,85 @@
+/// What was closed, and how it finds its place again.
+namespace trail
+
+/// Far enough back to undo a clean-up, and few enough that the last press still means something.
+pub const MAX_CLOSED: u64 = 25
+
+/// Adds one closing, which comes back as one step.
+fn remember(mut closed: Vec<Closed>, move c: Closed) {
+    // A page closed, opened from history and closed again is one step back, not two.
+    let page = only_page(c)
+    if page != "" { closed.retain { other => only_page(other) != page } }
+    closed.push(c)
+    if closed.len() > MAX_CLOSED { closed.drop_front(closed.len() - MAX_CLOSED) }
+}
+fn only_page(c: Closed) -> str { if c.nodes.is_empty() && c.tiles.len() == 1 { c.tiles[0].page.clone() } else { "" } }
+
+/// The pages, column by column. Ids of tiles are used again later, those of pages never are.
+pub fn Layout.pages(l: Layout) -> Vec<Vec<str>> {
+    let out: Vec<Vec<str>> = []
+    for id in l.order {
+        let pages: Vec<str> = []
+        if l.columns.get_view_str(id) is .Some(c) {
+            for p in c.panes { if l.panes.contains_str(p) { pages.push(l.page_in(p)) } }
+        }
+        out.push(pages)
+    }
+    out
+}
+/// What the tiles of these pages need to come back as they were.
+fn describe_tiles(l: Layout, pages: Vec<str>) -> Vec<ClosedTile> {
+    let out: Vec<ClosedTile> = []
+    for id in l.order {
+        let .Some(c) = l.columns.get_view_str(id) else { continue }
+        for pane in c.panes {
+            let .Some(p) = l.panes.get_view_str(pane) else { continue }
+            if pages.contains(p.page) { out.push(ClosedTile { page: p.page.clone(), height: p.height, width: c.width }) }
+        }
+    }
+    out
+}
+
+/// Puts a page back among the tiles it was between. Tiles may have come, gone or moved since, so the nearest old
+/// neighbor that is still there decides.
+fn put_back(mut l: Layout, tile: ClosedTile, columns: Vec<Vec<str>>) {
+    let now = l.pages()
+    let before: i64 = -1
+    let mates: Vec<str> = []
+    for i in 0..columns.len() {
+        if columns[i].contains(tile.page) {
+            before = i.to_i64()
+            mates = columns[i].clone()
+            break
+        }
+    }
+    for i in 0..now.len() {
+        if !shares(now[i], mates) { continue }
+        let row = old_place([[id.clone()] for id in mates], (mates.index_of(tile.page) ?? 0).to_i64(), [[id.clone()] for id in now[i]])
+        let pane = new_pane(mut l, tile.page)
+        set_size(mut l, pane, tidy_size(tile.height))
+        let _ = l.columns.modify(l.order[i].clone()) { mut c => put(mut c.panes, row, pane.clone()) }
+        return
+    }
+    let place = old_place(columns, before, now)
+    let active = l.active.clone()
+    add_column(mut l, tile.page, place)
+    set_size(mut l, l.active.clone(), tidy_size(tile.height))
+    set_size(mut l, l.order[std.num.min(place, l.order.len() - 1)].clone(), tidy_size(tile.width))
+    l.active = active
+}
+fn shares(a: Vec<str>, b: Vec<str>) -> bool {
+    for x in a { if b.contains(x) { return true } }
+    false
+}
+/// Where the group at `at` in `before` belongs in `now`: beside its nearest old neighbor.
+fn old_place(before: Vec<Vec<str>>, at: i64, now: Vec<Vec<str>>) -> u64 {
+    let i = at - 1
+    while i >= 0 {
+        if now.find_index({ g => shares(g, before[i.to_u64()]) }) is .Some(place) { return place + 1 }
+        i -= 1
+    }
+    for j in (at + 1).to_u64()..before.len() {
+        if now.find_index({ g => shares(g, before[j]) }) is .Some(place) { return place }
+    }
+    now.len()
+}

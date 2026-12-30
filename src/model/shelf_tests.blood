@@ -1,0 +1,179 @@
+namespace trail
+
+fn page_url(title: str) -> str { "https://${title.lower()}.test/" }
+fn link(title: str, folder: str) -> Bookmark { Bookmark { id: "", title: title.clone(), url: page_url(title), folder: folder.clone() } }
+fn group(title: str, links: Vec<Bookmark>) -> Group { Group { id: "", title: title.clone(), links: links.clone() } }
+fn planned(title: str) -> PlannedPage { PlannedPage { title: title.clone(), url: page_url(title) } }
+fn trip(pages: Vec<str>) -> Plan {
+    Plan {
+        source: "Chrome"
+        at: 5
+        groups: [group("Recipes", [link("Soup", ""), link("Rye", "Bread")]), group("News", [link("Paper", "")])]
+        areas: [PlannedArea { title: "Trip", pages: [planned(p) for p in pages] }]
+    }
+}
+fn cakes() -> Plan { Plan { source: "Chrome", at: 5, groups: [group("recipes", [link("Cake", "")])], areas: [] } }
+fn mine() -> State {
+    let s = new_state()
+    let _ = s.open_tile("https://mine.test/", .Right)
+    s
+}
+fn with_import() -> State {
+    let s = mine()
+    let _ = s.import_bookmarks(trip(["Map", "Hotel", "Train"]))
+    s
+}
+fn shelf_of(s: State) -> Shelf { s.shelf.clone() ?? Shelf {} }
+fn counts(s: State) -> Vec<u64> { [i.count for i in s.list_imports()] }
+
+test "bringing bookmarks in opens nothing and leaves the screen as it was" {
+    let before = mine()
+    let s = with_import()
+    assert(s.active_area == before.active_area && s.active == before.active && s.roots == before.roots && s.tiles == before.tiles)
+    assert(s.count_bookmarks() == 3 && s.nodes.len() == before.nodes.len() + 3 && is_sound(s))
+    let same = s.clone()
+    assert(same.import_bookmarks(Plan { source: "Edge", at: 1, groups: [], areas: [] }) == "" && same == s)
+}
+test "a folder becomes a Workspace that opens as usual" {
+    let s = with_import()
+    let id = s.area_ids[1].clone()
+    assert(area_named(s, id).title == "Trip" && area_named(s, id).import == "import-1")
+    s.set_active_area(id)
+    assert(s.tiles.panes.len() == 3 && s.tiles.order.len() == 2 && node_of(s, s.active).title == "Map" && is_sound(s))
+}
+test "four pages become two columns of two" {
+    let s = mine()
+    let _ = s.import_bookmarks(trip(["One", "Two", "Three", "Four"]))
+    s.set_active_area("area-2")
+    let columns: Vec<str> = []
+    for c in s.tiles.pages() {
+        let names: Vec<str> = [node_of(s, id).title.clone() for id in c]
+        columns.push(std.text.join(names, "+"))
+    }
+    assert(columns == ["One+Four", "Two+Three"])
+}
+test "a group of the same name gets the new bookmarks" {
+    let s = with_import()
+    assert(s.import_bookmarks(cakes()) == "import-7")
+    let groups = shelf_of(s).groups
+    assert(groups.len() == 2 && groups[0].title == "Recipes" && groups[0].links.len() == 3 && groups[1].links.len() == 1)
+    assert(counts(s) == [1, 6])
+}
+test "taking an import back restores what was there" {
+    let before = mine()
+    let s = with_import()
+    s.remove_import("import-1")
+    assert(s.area_ids == before.area_ids && s.areas.len() == 1 && s.nodes == before.nodes && s.tiles == before.tiles && s.active == before.active)
+    assert(shelf_of(s).groups.is_empty() && shelf_of(s).imports.is_empty())
+}
+test "other imports stay" {
+    let s = with_import()
+    let _ = s.import_bookmarks(cakes())
+    s.remove_import("import-1")
+    let groups = shelf_of(s).groups
+    assert(groups.len() == 1 && groups[0].links.len() == 1 && groups[0].links[0].title == "Cake" && s.list_imports().len() == 1)
+    let before = s.clone()
+    s.remove_import("import-99")
+    assert(s == before)
+}
+test "pages somebody made their own stay" {
+    let s = with_import()
+    let area = s.area_ids[1].clone()
+    let roots = area_named(s, area).roots
+    s.set_active_area(area)
+    s.toggle_landmark(roots[0], 1)
+    let own = s.open_child(roots[1], "https://own.test/")
+    s.remove_import("import-1")
+    assert(s.area_ids.contains(area) && !s.nodes.contains_str(roots[1]) && !s.nodes.contains_str(roots[2]))
+    assert(node_of(s, own).parent == "" && area_named(s, area).roots == [roots[0].clone(), own.clone()] && is_sound(s))
+}
+test "a page that went to another site stays, and one that stayed on its site goes" {
+    let s = with_import()
+    let roots = area_named(s, "area-2").roots
+    s.set_url(roots[0], "https://elsewhere.test/")
+    s.set_url(roots[1], "https://www.hotel.test/rooms")
+    s.stashed = [Stashed { id: "stash", page: roots[2].clone(), from: "area-2", at: 1 }]
+    s.remove_import("import-1")
+    assert(area_named(s, "area-2").roots == [roots[0].clone(), roots[2].clone()])
+}
+test "an import can be taken back from inside its Workspace" {
+    let s = with_import()
+    s.set_active_area("area-2")
+    s.remove_import("import-1")
+    assert(s.active_area == "area-1" && node_of(s, s.active).url == "https://mine.test/" && is_sound(s))
+}
+test "the last Workspace stays, even when all of it is taken back" {
+    let s = with_import()
+    s.delete_area("area-1")
+    s.remove_import("import-1")
+    assert(s.area_ids == ["area-2"] && s.nodes.is_empty() && s.active == "" && s.tiles.panes.is_empty())
+}
+test "a page opened from a bookmark stays" {
+    let s = with_import()
+    let id = shelf_of(s).groups[0].links[0].id.clone()
+    let page = s.open_bookmark(id, "area-2")
+    assert(page == "trail-5" && s.active == page && s.active_area == "area-2" && s.count_bookmarks() == 3 && is_sound(s))
+    assert(node_of(s, page).title == "Soup" && node_of(s, page).url == "https://soup.test/")
+    s.remove_import("import-1")
+    assert(node_of(s, page).title == "Soup" && s.active == page && columns_of(s) == [[page.clone()]])
+}
+test "one bookmark goes, or a group" {
+    let s = with_import()
+    let groups = shelf_of(s).groups
+    s.delete_bookmarks(groups[0].links[0].id)
+    assert(shelf_of(s).groups[0].links.len() == 1)
+    s.delete_bookmarks(groups[1].id)
+    assert(shelf_of(s).groups.len() == 1 && shelf_of(s).groups[0].title == "Recipes")
+    // Without its last bookmark the group has nothing to show.
+    s.delete_bookmarks(groups[0].links[1].id)
+    assert(shelf_of(s).groups.is_empty() && shelf_of(s).imports.len() == 1)
+}
+fn found(s: State, typed: str) -> Vec<str> { [f.link.title.clone() for f in s.search_bookmarks(typed)] }
+test "bookmarks are found by name, address and folder" {
+    let s = with_import()
+    let _ = s.import_bookmarks(Plan { source: "Edge", at: 1, groups: [group("More", [link("Hot soup", ""), link("Soup two", "")])], areas: [] })
+    assert(found(s, "soup") == ["Soup", "Soup two", "Hot soup"])
+    assert(found(s, "recipes\u{a0} bread") == ["Rye"] && found(s, "PAPER.test") == ["Paper"])
+    assert(found(s, " ").is_empty() && found(s, "nothing").is_empty())
+    let rye = s.search_bookmarks("rye")
+    assert(rye[0].group == "group-2" && rye[0].group_title == "Recipes" && rye[0].link.folder == "Bread")
+}
+test "addresses are known in the form a parser gives them" {
+    let s = with_import()
+    s.set_url("trail-2", "https://elsewhere.test/")
+    let known = s.imported_addresses()
+    assert(known.len() == 6 && known.contains_str("https://map.test/") && known.contains_str("https://soup.test/"))
+}
+test "imported bookmarks stay when the history is cleared" {
+    let s = with_import()
+    s.clear_history()
+    let imported: u64 = 0
+    for n in s.nodes.values_view() { if n.imported.is_some() { imported += 1 } }
+    assert(imported == 3 && s.count_bookmarks() == 3)
+}
+test "a title is one line of a sensible length" {
+    assert(clean_title("  A\u{202e} \n b\u{7}c ", "x") == "A b c" && clean_title(" \u{200f} ", "x") == "x" && clean_title("", "x") == "x")
+    let long = "é".repeat(250)
+    assert(clean_title(long, "") == "é".repeat(200))
+    // An emoji counts as two, and is never cut in half.
+    let odd = "a"
+    for _ in 0..150 { odd.push("😀") }
+    assert(address.cut(clean_title(odd, ""), 199) == clean_title(odd, ""))
+}
+test "only web pages are bookmarks" {
+    assert(web_address("https://Good.test") == "https://good.test/" && web_address("http://a.test/b?c#d") == "http://a.test/b?c#d")
+    for odd in ["", "javascript:alert(1)", "file:///C:/a.html", "good.test", "data:text/html,x"] { assert(web_address(odd) == "") }
+    assert(web_address("https://a.test/${"x".repeat(5000)}") == "")
+}
+test "a damaged shelf is read without losing the good part" {
+    for odd in ["null", "7", "{}", r#"{"groups":{},"imports":[]}"#] { assert(read_shelf(js.parse(odd)).is_none()) }
+    let good = r#"{"id":"bookmark-9","title":"Good","url":"https://good.test/","folder":"","importId":"import-1"}"#
+    let script = r#"{"id":"bookmark-10","title":"Good","url":"javascript:alert(1)","folder":"","importId":"import-1"}"#
+    let odd_id = r#"{"id":7,"title":"Good","url":"https://good.test/","folder":"","importId":"import-1"}"#
+    let groups = "[null,{\"id\":\"group-2\",\"links\":\"no\"},{\"id\":\"group-3\",\"title\":7,\"links\":[null,$good,$good,$script,$odd_id]}]"
+    let imports = r#"[null,{"id":"import-5","importedAt":"x"},{"id":"import-1","importedAt":1,"source":"Edge"}]"#
+    let shelf = read_shelf(js.parse("{\"groups\":$groups,\"imports\":$imports,\"nextNumber\":\"x\"}")) ?? Shelf {}
+    let expected = Bookmark { id: "bookmark-9", title: "Good", url: "https://good.test/", import: "import-1" }
+    assert(shelf.groups == [Group { id: "group-3", title: "Bookmarks", links: [expected] }])
+    assert(shelf.imports == [Import { id: "import-1", source: "Edge", at: 1 }] && shelf.next == 10)
+}

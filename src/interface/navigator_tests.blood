@@ -1,0 +1,129 @@
+namespace navigator_tests
+
+fn say(hints: Vec<[str; 2]>) -> str { std.text.join(["${h[0]}=${h[1]}" for h in hints], ", ") }
+fn titles(items: Vec<navigator.Item>) -> Vec<str> { [i.title.clone() for i in items] }
+/// Two Workspaces with a page open in each, one page in the Stash, and one that is closed.
+fn state() -> trail.State {
+    let s = trail.new_state()
+    let two = samples.page(mut s, "https://www.two.test/x", "Open Two", "")
+    s.tiles = samples.layout([[two]])
+    let _ = s.areas.modify("area-1") { mut a => a.title = "Research" }
+    let _ = samples.next_area(mut s, "Home")
+    let one = samples.page(mut s, "https://one.test", "Open One", "")
+    let _ = samples.page(mut s, "https://history.test", "History Only", "")
+    let saved = samples.page(mut s, "https://saved.test", "Saved for Later", one)
+    s.tiles = samples.layout([[one.clone()], [one.clone()]])
+    samples.go_to(mut s, one)
+    s.stashed = [trail.Stashed { id: "stash-1", page: saved, from: "area-2", at: 3 }, trail.Stashed { id: "stash-2", page: "gone", from: "", at: 4 }]
+    s
+}
+
+test "one letter is enough while there are no more rows than letters" {
+    assert(navigator.hint_labels(3) == ["A", "D", "H"])
+    assert(navigator.hint_labels(0).is_empty())
+    assert(navigator.hint_labels(13)[12] == "V")
+}
+test "then all hints get longer, and none is lost" {
+    let labels = navigator.hint_labels(30)
+    assert(labels.len() == 30 && labels[0] == "AA" && labels[1] == "AD" && labels[2] == "AH" && labels[13] == "DA")
+    let seen: std.Set<str> = std.Set.new()
+    for l in labels { assert(l.len() == 2 && seen.insert(l.clone())) }
+    // No row may be behind a letter that does something else.
+    let all = std.text.join(navigator.hint_labels(200), "")
+    for c in ["B", "C", "F", "G", "J", "K", "M", "N", "P", "S", "T", "X", "Z"] { assert(!all.contains(c)) }
+}
+test "it has only open and stashed pages, by Workspace" {
+    let s = state()
+    let items = navigator.new_panel(false).items(s)
+    assert(["${i.label}: ${i.title} (${i.subtitle})" for i in items] == [
+        "Research: Open Two (two.test)"
+        "Home: Current: Open One (one.test)"
+        "Stashed: Saved for Later (Home · saved.test)"
+    ])
+    assert([i.section.clone() for i in items] == ["workspace:area-1", "workspace:area-2", "stashed"])
+    assert(items[2].stash == "stash-1" && items[2].id == "stashed-trail-4" && items[2].hint == "H")
+}
+test "a page says where it came from, and shows its own icon" {
+    let s = state()
+    let _ = s.nodes.modify("trail-2") { mut n => n.icon = "🌱"; n.favicon = "data:image/png,x" }
+    s.tiles = samples.layout([["trail-4"], ["trail-2"]])
+    s.active = "trail-4"
+    let items = navigator.new_panel(false).items(s)
+    assert(items[1].subtitle == "🌱 Open One / saved.test")
+    assert(items[2].title == "🌱 Open One" && items[2].favicon == "")
+}
+test "searching looks at names, places and addresses, and finds bookmarks" {
+    let s = state()
+    s.shelf = samples.shelf("Birds", [samples.bookmark("b1", "One heron", "https://www.birds.test/", "")])
+    let p = navigator.new_panel(true)
+    // Without words there are no bookmarks, and nothing says which page is the current one.
+    assert(titles(p.items(s)) == ["Open Two", "Open One", "Saved for Later"])
+    p.search(" ONE ")
+    let items = p.items(s)
+    assert(titles(items) == ["Open One", "One heron"])
+    assert(items[1].subtitle == "Birds · birds.test" && items[1].page == "" && items[1].id == "b1" && items[1].hint == "D")
+    p.search("/x")
+    assert(titles(p.items(s)) == ["Open Two"])
+    p.search("history")
+    assert(p.items(s).is_empty())
+}
+test "J and K mark a row, and stop at the ends" {
+    let items = navigator.new_panel(false).items(state())
+    let p = navigator.new_panel(false)
+    assert(p.marked(items) == .None)
+    p.step(false, 3)
+    assert(p.at == 0 && p.marked(items) == .Some(items[0].clone()))
+    for _ in 0..5 { p.step(true, 3) }
+    assert(p.at == 2)
+    p.clamp(1)
+    assert(p.at == 0)
+    p.step(true, 0)
+    assert(p.at == 0)
+}
+test "letters mark a row, one after the other when hints are longer" {
+    let s = trail.new_state()
+    let column = [samples.page(mut s, "https://site-$i.test", "Site $i", "") for i in 1..28]
+    s.tiles = samples.layout([column])
+    let p = navigator.new_panel(false)
+    let items = p.items(s)
+    assert(items.len() == 27 && p.letter("a", items) && p.typed == "A" && !p.has_mark)
+    assert(p.letter("d", items) && p.at == 1 && p.has_mark && p.typed == "")
+    // "HD" is no row, but "D" begins one.
+    assert(!p.letter("v", items) && p.letter("h", items) && p.typed == "H")
+    assert(p.letter("d", items) && p.typed == "D")
+    assert(p.erase() && !p.erase())
+    // Moving with J forgets the letters typed so far.
+    assert(p.letter("a", items))
+    p.step(true, 27)
+    assert(p.typed == "")
+}
+test "a search marks its first row, and leaving it forgets the words" {
+    let items = navigator.new_panel(false).items(state())
+    let p = navigator.new_panel(false)
+    p.step(true, 3)
+    p.start_search()
+    assert(p.at == 0 && p.marked(items) == .Some(items[0].clone()))
+    p.search("open")
+    p.step(true, 2)
+    assert(p.at == 1 && !p.has_mark)
+    p.stop_search()
+    assert(p.query == "" && p.marked(items) == .None)
+}
+fn keys(i: navigator.Item) -> str { say(navigator.footer(.Some(i.clone()), false, "area-2", "", "")) }
+test "only what makes sense for a row is offered" {
+    let items = navigator.new_panel(false).items(state())
+    assert(keys(items[0]) == "F=Find, J K=Move, Letters=Select, Enter=Jump, G=Grab, C=Clone, S=Stash, X=Close page, T | Esc=Close")
+    assert(keys(items[1]) == "F=Find, J K=Move, Letters=Select, Enter=Jump, S=Stash, X=Close page, T | Esc=Close")
+    assert(keys(items[2]) == "F=Find, J K=Move, Letters=Select, G=Grab, C=Clone, X=Close page, T | Esc=Close")
+    assert(say(navigator.footer(.None, false, "area-2", "Mute", "Pause")) == "F=Find, J K=Move, Letters=Select, M=Mute, P=Pause, T | Esc=Close")
+    assert(say(navigator.footer(.Some(items[0].clone()), true, "area-2", "Mute", "Play")) == "↑ ↓=Move, Enter=Jump, Esc=Stop searching")
+    let mark = navigator.Item { id: "b1", section: "bookmarks", label: "Bookmarks", title: "", subtitle: "" }
+    assert(!navigator.allows(.Delete, mark, "area-2"))
+    assert(navigator.action_for("G") == .Some(.Move) && navigator.action_for("m") == .None)
+}
+test "M mutes the marked page, or the one that plays" {
+    let items = navigator.new_panel(false).items(state())
+    assert(navigator.mute_target(.None, "trail-9") == "trail-9")
+    assert(navigator.mute_target(.Some(items[0].clone()), "trail-9") == "trail-1")
+    assert(navigator.mute_target(.Some(items[2].clone()), "trail-9") == "")
+}

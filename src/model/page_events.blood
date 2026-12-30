@@ -1,0 +1,142 @@
+/// What pages report about themselves, and what that means for the Workspace they are in. Nothing is changed here: the
+/// answer is a list of what to do.
+namespace page_events
+
+/// What the host reports about one page.
+@derive(Eq, Show)
+pub enum Event {
+    LoadStarted
+    DomReady
+    LoadFinished
+    LoadFailed
+    LoadStopped
+    /// Another page is there. The address is the one after every redirect.
+    Navigated(str)
+    /// The address changed without a new page, such as at a jump within it.
+    Moved(str)
+    Title(str)
+    Icon(str)
+    /// Whether the caret is in something to type in.
+    Editable(bool)
+    /// Also true for a muted page that plays.
+    Sound(bool)
+    FullScreen(bool)
+    Zoomed(f64)
+    /// The link under the mouse, or "". The place of the mouse is in the screen's own pixels.
+    Link { text: str, x: i64, y: i64 }
+    Found { text: str, matches: i64, active: i64 }
+    /// The mouse went down in it.
+    Pressed
+    ClosedItself
+    BecameDownload
+}
+
+/// What to do. A page and a tile are given by their id.
+@derive(Eq)
+pub enum Outcome {
+    /// The page went there by itself, so its view is there already.
+    SetAddress { page: str, url: str }
+    /// For the history. `from` is the page it was opened from, or "".
+    AddVisit { page: str, from: str, url: str, how: visits.How }
+    SetTitle { page: str, title: str }
+    /// The title belongs to the last visit of this address as well.
+    NameVisit { page: str, title: str, url: str }
+    SetIcon { page: str, icon: str }
+    /// Whether keys go to the page. A page that reloads under a dialog must not take the dialog's keys, nor may a field
+    /// that takes the caret by itself take the letters meant for the labels. So this counts only while browsing.
+    SetTyping(bool)
+    /// A link opened a new window: it becomes a page of its own beside this one.
+    Open { parent: str, url: str }
+    /// That page is open already. The new window is not needed.
+    Show { page: str }
+    SetSound { page: str, is_playing: bool }
+    /// The page wants the whole window, or gives it back.
+    FillWindow { tile: str }
+    LeaveWindow { tile: str }
+    /// The page closed itself.
+    CloseTile { tile: str }
+    /// Its address was a file, so there is no page to show. The tile becomes one to type in.
+    MakeEmpty { page: str }
+    /// The same, but there is a page with the link to go back to. That one gets the keyboard if the page had it.
+    GoBackTo { parent: str, forget: str, had_keyboard: bool }
+}
+
+/// Which navigation is still expected, after a link opened a new window.
+pub struct Watch {
+    /// The address of that window.
+    opened: str = ""
+    /// The address of the active page when that was noted.
+    at: str = ""
+}
+/// Another page is active, or the active one has another address: nothing is expected any more.
+fn Watch.follow(mut w: Watch, url: str) {
+    if w.at == url { return }
+    w.at = url.clone()
+    w.opened = ""
+}
+
+/// An event of `page`. `url` is where its view is now.
+pub fn Watch.on(mut w: Watch, s: trail.State, page: str, url: str, e: Event) -> Vec<Outcome> {
+    let active = active_address(s)
+    if active is .Some(at) { w.follow(at) } else { w.follow("") }
+    let is_active = active.is_some() && s.active == page
+    match e {
+        .Navigated(to) => if is_active && to != "" { w.on_navigated(s, to) } else { [] }
+        .Title(title) => {
+            let t = address.trim(title)
+            if t == "" { return [] }
+            // Every tile has a title, but only of the active page is it known which visit it belongs to.
+            let out = [Outcome.SetTitle { page: page.clone(), title: title.clone() }].to_vec()
+            let visited = if url == "" { active ?? "" } else { url.clone() }
+            if is_active { out.push(.NameVisit { page: page.clone(), title: t, url: visited }) }
+            out
+        }
+        .Icon(icon) => if icon == "" { [] } else { [Outcome.SetIcon { page: page.clone(), icon: icon.clone() }] }
+        .Editable(on) => if is_active { [Outcome.SetTyping(on)] } else { [] }
+        .Sound(on) => [Outcome.SetSound { page: page.clone(), is_playing: on }]
+        .FullScreen(on) => {
+            let tile = tile_of(s, page)
+            if tile == "" { [] } else if on { [Outcome.FillWindow { tile }] } else { [Outcome.LeaveWindow { tile }] }
+        }
+        .ClosedItself => {
+            let tile = tile_of(s, page)
+            if tile == "" { [] } else { [Outcome.CloseTile { tile }] }
+        }
+        .BecameDownload => {
+            let .Some(n) = s.node(page) else { return [] }
+            if n.parent == "" || n.children.len() > 0 { return [Outcome.MakeEmpty { page: page.clone() }] }
+            [Outcome.GoBackTo { parent: n.parent.clone(), forget: page.clone(), had_keyboard: s.active == page }]
+        }
+        _ => []
+    }
+}
+fn Watch.on_navigated(mut w: Watch, s: trail.State, to: str) -> Vec<Outcome> {
+    let page = s.active.clone()
+    if w.opened != "" && address.is_same(w.opened, to) {
+        w.opened = ""
+        let from = if s.node(page) is .Some(n) { n.parent.clone() } else { "" }
+        return [Outcome.AddVisit { page, from, url: to.clone(), how: .Branch }]
+    }
+    [Outcome.SetAddress { page: page.clone(), url: to.clone() }, Outcome.AddVisit { page, from: "", url: to.clone(), how: .InPlace }]
+}
+
+/// A page asked for a new window: a link, which `guest.js` points there, one pressed with Ctrl or Shift, or a script.
+/// Nothing when it was not the active page. Its window is then closed, as it is when the page is open already.
+pub fn Watch.on_new_window(mut w: Watch, s: trail.State, from: str, url: str) -> Option<Outcome> {
+    let .Some(at) = active_address(s) else { return .None }
+    if s.active != from { return .None }
+    w.at = at
+    w.opened = url.clone()
+    for n in s.nodes.values_view() {
+        if !n.is_folder && n.id != from && address.is_same(n.url, url) { return .Some(.Show { page: n.id.clone() }) }
+    }
+    .Some(.Open { parent: from.clone(), url: url.clone() })
+}
+
+/// The address of the page in use, or nothing when none is.
+fn active_address(s: trail.State) -> Option<str> { if s.page(s.active) is .Some(n) { .Some(n.url.clone()) } else { .None } }
+/// The tile that shows a page, in the Workspace in use, or "".
+fn tile_of(s: trail.State, page: str) -> str {
+    for p in s.tiles.panes.values_view() { if p.page == page { return p.id.clone() } }
+    ""
+}

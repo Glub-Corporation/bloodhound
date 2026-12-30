@@ -1,0 +1,275 @@
+/// Touch and pen. Injecting real ones would land on the desktop of whoever is using the computer, so the window
+/// procedure gets the messages Windows would send, and this stands in for Windows when Glub asks about the finger
+/// behind them. Everything after that question is the real thing, up to what the page sees.
+namespace glub.selftest
+
+const PT_TOUCH: u32 = 2
+const PT_PEN: u32 = 3
+const FINGER_MOVES: u32 = 0x245
+const FINGER_DOWN: u32 = 0x246
+const FINGER_UP: u32 = 0x247
+const FINGER_COMES: u32 = 0x249
+const FINGER_LEAVES: u32 = 0x24A
+const FINGER_TAKEN: u32 = 0x24C
+const IN_RANGE: u32 = 2
+const IN_CONTACT: u32 = 4
+const TOUCHING: u32 = 0x16
+
+/// One message about a finger or the pen, at a point in the window.
+fn Test.pointer(t: Test, kind: u32, id: u32, message: u32, to: win.Point) needs { std.Unsafe, win.Win, Os } {
+    let before = glub.peek(t.a) { c => c.pointers.pretended.lookup(id) }
+    let was_down = if before is .Some(b) { b.words[3] & IN_CONTACT != 0 } else { false }
+    let at = to
+    let _ = win.Win.to_screen(t.a.hwnd, mut at)
+    let now: i64 = 0
+    let _ = Os.counter(mut now)
+    let flags: u32 = match message {
+        FINGER_DOWN => TOUCHING | 0x10000
+        FINGER_UP => if kind == PT_PEN { IN_RANGE | 0x40000 } else { 0x40000 }
+        FINGER_LEAVES => 0x20000
+        _ => if was_down { TOUCHING | 0x20000 } else { IN_RANGE | 0x20000 }
+    }
+    flags = flags | 0x4000
+    if id % 10 == 1 { flags = flags | 0x2000 }
+    let words: Vec<u32> = Vec.filled(36, 0)
+    words[0] = kind
+    words[1] = id
+    words[2] = win.Win.now().to_u32()
+    words[3] = flags
+    words[6] = (t.a.hwnd & 0xffff_ffff).to_u32()
+    words[7] = (t.a.hwnd >> 32).to_u32()
+    // On the screen and in hundredths of a millimetre, each twice.
+    for i in [8u64, 12] {
+        words[i] = at.x.to_u32()
+        words[i + 1] = at.y.to_u32()
+        words[i + 2] = (at.x * 2540 / 96).to_u32()
+        words[i + 3] = (at.y * 2540 / 96).to_u32()
+    }
+    words[16] = (win.Win.now() & 0xffff_ffff).to_u32()
+    words[17] = 1
+    words[20] = (now.to_u64() & 0xffff_ffff).to_u32()
+    words[21] = (now.to_u64() >> 32).to_u32()
+    words[22] = match message {
+        FINGER_DOWN => 1
+        FINGER_UP => 2
+        _ => 0
+    }
+    if kind == PT_PEN {
+        words[25] = 5
+        words[26] = if flags & IN_CONTACT != 0 { 256 } else { 0 }
+        words[28] = 30
+    } else {
+        words[25] = 5
+        for i in [26u64, 30] {
+            words[i] = (at.x - 8).to_u32()
+            words[i + 1] = (at.y - 8).to_u32()
+            words[i + 2] = (at.x + 8).to_u32()
+            words[i + 3] = (at.y + 8).to_u32()
+        }
+        words[35] = 512
+    }
+    let display = win.Rect { left: 0, top: 0, right: win.Win.metric(0, 96), bottom: win.Win.metric(1, 96) }
+    let device = win.Rect { left: 0, top: 0, right: display.right * 2540 / 96, bottom: display.bottom * 2540 / 96 }
+    glub.edit(t.a) { mut c => c.pointers.pretended.insert(id, pointer.Contact { words: words.clone(), device, display }) }
+    // Windows refuses to post or send these from a program, so go straight to our window procedure.
+    let l = (at.y.to_u32().to_u64() << 16) | (at.x.to_u32() & 0xffff).to_u64()
+    let _ = Os.call_proc(win.Win.get_window_long(t.a.hwnd, -4), t.a.hwnd, message, id.to_u64() | ((flags & 0xffff).to_u64() << 16), l)
+    t.idle(16)
+}
+fn Test.touch(t: Test, id: u32, message: u32, at: win.Point) needs { std.Unsafe, win.Win, Os } { t.pointer(PT_TOUCH, id, message, at) }
+fn Test.put_down(t: Test, id: u32, at: win.Point) needs { std.Unsafe, win.Win, Os } {
+    t.touch(id, FINGER_COMES, at)
+    t.touch(id, FINGER_DOWN, at)
+}
+fn Test.lift(t: Test, id: u32, at: win.Point) needs { std.Unsafe, win.Win, Os } {
+    t.touch(id, FINGER_UP, at)
+    t.touch(id, FINGER_LEAVES, at)
+}
+fn Test.tap(t: Test, at: win.Point) needs { std.Unsafe, win.Win, Os } {
+    t.put_down(11, at)
+    t.idle(50)
+    t.lift(11, at)
+    t.idle(600)
+}
+fn on_the_way(from: win.Point, to: win.Point, n: i32, of: i32) -> win.Point { win.Point { x: from.x + (to.x - from.x) * n / of, y: from.y + (to.y - from.y) * n / of } }
+fn beside(p: win.Point, x: i32) -> win.Point { win.Point { x: p.x + x, y: p.y } }
+fn Test.slide(t: Test, from: win.Point, to: win.Point) needs { std.Unsafe, win.Win, Os } {
+    t.put_down(21, from)
+    for n in 1..16i32 { t.touch(21, FINGER_MOVES, on_the_way(from, to, n, 15)) }
+    t.idle(150) // a finger that rests before it lifts, so nothing glides on
+    t.lift(21, to)
+    t.idle(400)
+}
+fn Test.pinch(t: Test, at: win.Point, apart: i32, first: u32) needs { std.Unsafe, win.Win, Os } {
+    t.put_down(first, beside(at, -apart))
+    t.put_down(first + 1, beside(at, apart))
+    for n in 1..13i32 {
+        t.touch(first, FINGER_MOVES, beside(at, -apart - n * 8))
+        t.touch(first + 1, FINGER_MOVES, beside(at, apart + n * 8))
+    }
+    t.lift(first + 1, beside(at, apart + 96))
+    t.lift(first, beside(at, -apart - 96))
+    t.idle(400)
+}
+
+/// What the page saw since the last time.
+fn Test.page_log(t: Test, v: view.View) -> Vec<std.json.Value> needs { std.Unsafe, win.Win, Os } {
+    let all = js.parse(t.eval(v, "__log"))
+    let _ = t.eval(v, "__log.length=0")
+    [all.at(i) ?? .Null for i in 0..all.len()]
+}
+fn kinds_of(all: Vec<std.json.Value>) -> Vec<str> { ["${js.str(e, "t")}:${js.str(e, "k")}" for e in all] }
+fn show_log(all: Vec<std.json.Value>) -> str { std.text.join([e.encode() for e in all], " ") }
+
+fn Test.touches(mut t: Test) needs { std.Unsafe, win.Win, Os } {
+    let left = t.open("/touch?left")
+    let right = t.open_right("/touch?right")
+    t.idle(500)
+    let _ = t.page_log(left)
+    let _ = t.page_log(right)
+    t.taps_and_slides(left, right)
+    t.pen_strokes(left, right)
+    t.lost_touches(left)
+    t.touch_the_interface(left, right)
+}
+
+fn Test.taps_and_slides(mut t: Test, left: view.View, right: view.View) needs { std.Unsafe, win.Win, Os } {
+    t.tap(t.inside(left, 100.0, 50.0))
+    let n = t.eval(left, "__clicks")
+    let log = t.page_log(left)
+    let downs = [k.clone() for k in kinds_of(log) if k.starts_with("pointerdown") || k.starts_with("mousedown")]
+    let is_there = !log.is_empty() && js.num(log[0], "x") == 100 && js.num(log[0], "y") == 50
+    t.check("a tap clicks once, as touch, at that spot", n == "1" && std.text.join(downs, " ") == "pointerdown:touch mousedown:" && is_there, "$n ${show_log(log)}")
+    t.check("and only in the tile it is on, which becomes the one you are in", t.page_log(right).is_empty() && focused(t) == left.id, "${focused(t)}")
+    t.tap(t.inside(left, 100.0, 120.0))
+    t.key(0x4A)
+    t.key(0x46)
+    let typed = t.text(left, "i.value")
+    t.check("a tap on a text field starts typing", typed == "jf", typed)
+    t.key(0x1B)
+
+    // --- scrolling ---
+    t.slide(t.inside(left, 200.0, 600.0), t.inside(left, 200.0, 300.0))
+    // The last bit follows a moment after the finger.
+    let _ = t.wait(1000) { => t.number(left, "scrollY") >= 250.0 }
+    let a = t.number(left, "scrollY")
+    let b = t.eval(right, "scrollY")
+    t.check("a finger scrolls the page it is on, as far as it moves", a >= 250.0 && a <= 310.0 && b == "0", "$a $b")
+    let _ = t.eval(left, "scrollTo(0,0)")
+    // Over the edge, but more up than sideways: the engine keeps a mostly sideways slide from scrolling down.
+    let from = t.inside(left, t.number(left, "innerWidth") - 30.0, 600.0)
+    let to = win.Point { x: t.inside(right, 30.0, 450.0).x, y: from.y - 200 }
+    t.slide(from, to)
+    let far = t.number(left, "scrollY")
+    let other = t.eval(right, "scrollY")
+    t.check("and stays with that page when it slides into the next tile", far > 100.0 && other == "0" && t.page_log(right).is_empty(), "$far $other")
+    let _ = t.eval(left, "scrollTo(0,0)")
+    let _ = t.page_log(left)
+
+    // --- a pinch ---
+    t.pinch(t.inside(right, 300.0, 500.0), 40, 31)
+    let scale = t.number(right, "visualViewport.scale")
+    t.shot("touch-pinched")
+    t.check("two fingers zoom in", scale > 1.5, "$scale")
+    let _ = t.page_log(right)
+}
+
+fn Test.pen_strokes(mut t: Test, left: view.View, right: view.View) needs { std.Unsafe, win.Win, Os } {
+    let above = t.inside(left, 60.0, 180.0)
+    let start = t.inside(left, 60.0, 200.0)
+    let end = t.inside(left, 160.0, 300.0)
+    let over_right = t.inside(right, 500.0, 200.0)
+    t.pointer(PT_PEN, 41, FINGER_COMES, above)
+    t.pointer(PT_PEN, 41, FINGER_MOVES, above)
+    t.idle(200)
+    let hovering = t.page_log(left)
+    t.pointer(PT_PEN, 41, FINGER_DOWN, start)
+    for n in 1..11i32 { t.pointer(PT_PEN, 41, FINGER_MOVES, on_the_way(start, end, n, 10)) }
+    t.pointer(PT_PEN, 41, FINGER_UP, end)
+    t.idle(200)
+    let drawn = t.page_log(left)
+    t.pointer(PT_PEN, 41, FINGER_MOVES, over_right)
+    t.idle(200)
+    let gone = t.page_log(left)
+    let next = t.page_log(right)
+    t.pointer(PT_PEN, 41, FINGER_LEAVES, over_right)
+    t.idle(200)
+    t.check("a pen above the page only points", !hovering.is_empty() && !hovering.any({ e => js.str(e, "k") != "pen" || js.num(e, "b") != 0 }), show_log(hovering))
+    // A busy engine hands the page several moves in one event, and says how many.
+    let points: u64 = 0
+    let is_right = true
+    for e in drawn {
+        if js.str(e, "t") == "pointermove" && js.num(e, "b") == 1 {
+            points += std.num.max(js.num(e, "n"), 1)
+            let pressure = js.get(e, "p").as_f64() ?? 0.0
+            if std.f64.abs(pressure - 0.25) >= 0.01 || js.num(e, "tilt") != 30 { is_right = false }
+        }
+    }
+    t.check("a pen draws, with pressure and tilt", points >= 3 && is_right && t.eval(left, "scrollY") == "0", show_log(drawn))
+    t.check("a pen that moves to the next tile leaves the first", kinds_of(gone).any({ k => k == "pointerleave:pen" }) && kinds_of(next).any({ k => k == "pointermove:pen" }), "${show_log(gone)} / ${show_log(next)}")
+}
+
+fn Test.lost_touches(mut t: Test, left: view.View) needs { std.Unsafe, win.Win, Os } {
+    let p = t.inside(left, 200.0, 600.0)
+    t.put_down(51, p)
+    t.touch(51, FINGER_MOVES, win.Point { x: p.x, y: p.y - 5 })
+    t.touch(51, FINGER_TAKEN, p)
+    t.idle(300)
+    let ends = kinds_of(t.page_log(left))
+    t.slide(t.inside(left, 200.0, 600.0), t.inside(left, 200.0, 400.0))
+    let y = t.number(left, "scrollY")
+    let scale = t.eval(left, "visualViewport.scale")
+    let held = glub.peek(t.a) { c => c.pointers.held.len() }
+    t.check("a touch that is taken away ends, and the next one is a plain scroll", ends.any({ k => k.starts_with("pointerup") || k.starts_with("pointercancel") }) && y > 100.0 && scale == "1" && held == 0, "${std.text.join(ends, " ")} $y $scale $held")
+    let _ = t.eval(left, "scrollTo(0,0);__clicks=0")
+    let _ = t.page_log(left)
+
+    // --- the mouse afterwards ---
+    t.click_page(left, 100.0, 50.0)
+    let n = t.eval(left, "__clicks")
+    let log = t.page_log(left)
+    t.check("the mouse still clicks once, as a mouse", n == "1" && !kinds_of(log).any({ k => k.starts_with("pointerdown") && k != "pointerdown:mouse" }), "$n ${show_log(log)}")
+}
+
+const SLEEP_BOX: str = "Let hidden pages sleep"
+/// A tap on the box, and how many times that turned it.
+fn Test.turns_of_box(t: Test, at: win.Point) -> u64 needs { std.Unsafe, win.Win, Os } {
+    let was = t.is_ticked(SLEEP_BOX)
+    let turns: u64 = 0
+    t.put_down(11, at)
+    let _ = t.wait(50) { => t.is_ticked(SLEEP_BOX) != was }
+    t.lift(11, at)
+    let start = win.Win.now()
+    while win.Win.now() - start < 600 {
+        let is_on = t.is_ticked(SLEEP_BOX)
+        if is_on != was { turns += 1 }
+        was = is_on
+        let _ = t.turn()
+    }
+    turns
+}
+fn Test.touch_the_interface(mut t: Test, left: view.View, right: view.View) needs { std.Unsafe, win.Win, Os } {
+    glub.focus(t.a, glub.SHELL)
+    t.idle(300)
+    t.hold([VK_CONTROL], 0xBC) // Ctrl+,
+    let _ = t.until_has(SLEEP_BOX)
+    t.idle(500)
+    let was = t.is_ticked(SLEEP_BOX)
+    let _ = t.go_on(SLEEP_BOX)
+    t.idle(300)
+    let place = t.place(SLEEP_BOX)
+    let at = win.Point { x: (place.left + place.right) / 2, y: (place.top + place.bottom) / 2 }
+    let n = t.turns_of_box(at)
+    t.shot("touch-interface")
+    let on = t.is_ticked(SLEEP_BOX)
+    let behind = kinds_of(t.page_log(left))
+    for k in kinds_of(t.page_log(right)) { behind.push(k.clone()) }
+    let is_calm = !behind.any({ k => k.contains("down") || k.contains("touch") })
+    t.check("a tap works in Glub's own interface, once, and not behind it", n == 1 && on != was && is_calm, "$n $was $on ${std.text.join(behind, " ")}")
+    t.tap(at)
+    t.pinch(at, 30, 61)
+    let then = t.place(SLEEP_BOX)
+    t.check("a pinch does not pull the interface away from the pages", then == place, "${then.left} ${then.top} ${then.right} ${then.bottom}")
+    t.key(0x1B)
+    t.idle(400)
+}

@@ -1,0 +1,199 @@
+/// The list of keys, for where the user is.
+namespace help_text
+
+/// A row is a key and what it does. A `|` stands between keys, and is drawn as part of the same cap.
+@derive(Eq)
+pub struct Section { title: str, rows: Vec<[str; 2]> }
+@derive(Eq)
+pub struct Help {
+    title: str
+    /// Set by hand, so that the two sides end at about the same height.
+    columns: Vec<Vec<Section>>
+}
+
+/// The heading over all of them.
+pub fn Help.heading(h: Help) -> str { "${h.title} controls" }
+
+/// Along the bottom, with `TOUR` behind them as a button when the tour can be taken.
+pub const HINTS: [[str; 2]; 2] = [["J K", "Scroll"], ["Ctrl+? | Esc", "Close"]]
+pub const TOUR: [str; 2] = ["T", "Take the tour"]
+
+@derive(Copy, Eq)
+pub enum Act { Pass, Close, StartTour, Scroll(f32) }
+/// After Tab, which `labels.tab` answers: there is nothing to choose here, so the list itself keeps the keyboard and no
+/// button is ever marked. The tour is not for private mode.
+pub fn act(k: commands.Key, has_tour: bool) -> Act {
+    if k.name == "Escape" || k.ctrl && (k.name == "/" || k.name == "?") { return .Close }
+    match std.text.ascii_lower_str(k.name) {
+        "t" if has_tour && !k.ctrl => .StartTour
+        "j" | "arrowdown" => .Scroll(72.0)
+        "k" | "arrowup" => .Scroll(-72.0)
+        _ => .Pass
+    }
+}
+
+const REOPEN: [str; 2] = ["Ctrl+Shift+T", "Reopen what was closed last (also Ctrl+Z)"]
+const ANSWER: [str; 2] = ["Alt+P", "Answer a camera, location or other request"]
+const FOCUS_TILE: [str; 2] = ["Alt+HJKL", "Focus neighboring tile"]
+const CLOSE_TILE: [str; 2] = ["Alt+W", "Close active tile"]
+const MUTE: [str; 2] = ["Alt+M", "Mute or unmute page"]
+const MUTE_OTHERS: [str; 2] = ["Alt+Shift+M", "Mute or unmute the other pages"]
+
+fn section(title: str, rows: [[str; 2]]) -> Section { Section { title: title.clone(), rows: rows.to_vec() } }
+
+/// The help itself has no list. Asking for it gives that of the browser.
+pub fn groups(context: commands.Context) -> Help {
+    match context {
+        .Normal | .Help => Help { title: "Browser", columns: browser() }
+        .Insert => Help { title: "Page input", columns: [
+            [section("Page", [["Esc", "Return to browser controls"], MUTE, MUTE_OTHERS, ANSWER])]
+            [section("Tiles", [FOCUS_TILE, CLOSE_TILE, ["Ctrl+Shift+T", "Reopen the last closed page"], ["Alt+Enter", "Toggle tile fullscreen"]])]
+        ] }
+        .Hints => Help { title: "Letters on the page", columns: [
+            [section("Choose", [
+                ["Letters", "Press what has them"]
+                ["Tab", "Change between links and buttons"]
+                ["Backspace", "Take back the last letter"]
+                ["Esc", "Take the letters away"]
+            ])]
+            [section("Open", [["f, letters, Enter", "Open the link in this tile"], ["f, letters, HJKL", "Open it in a tile on that side"]])]
+        ] }
+        .TileDirection => Help { title: "New tile direction", columns: [
+            [section("Place", [["HJKL", "Choose a direction"], ["Enter", "Open in the current tile"], ["Esc", "Cancel"]])]
+        ] }
+        .TileOverview => Help { title: "Window Overview", columns: window_overview() }
+        .MindMap => Help { title: "Workspaces", columns: workspaces() }
+        .CenterNavigator => Help { title: "Open page control", columns: page_control() }
+        .Find => Help { title: "Find in page", columns: [
+            [section("Matches", [["Enter", "Next match"], ["Shift+Enter", "Previous match"], ["Esc", "Close find"]])]
+        ] }
+        .History => Help { title: "History", columns: [
+            [section("Navigate", [
+                ["Tab | Shift+Tab", "Move between controls"]
+                ["H L", "Move to parent or first child"]
+                ["J K", "Move between routes or Workspaces"]
+            ])]
+            [section("Route", [
+                ["Space", "Show or hide the selected route"]
+                ["Enter", "Open selected page"]
+                ["Esc | Ctrl+H", "Close History"]
+            ])]
+        ] }
+    }
+}
+
+fn browser() -> Vec<Vec<Section>> {
+    [
+        [
+            section("Go", [
+                ["o", "Search or type an address in this tile"]
+                ["Ctrl+L", "Edit the address of the page"]
+                ["h | l | r", "Back, forward, reload"]
+                ["Esc", "Stop loading"]
+                ["[[ | ]] | gu", "Previous, next, or up URL"]
+            ])
+            section("Press without a mouse", [["f", "Links: type the letters, then pick a tile"], ["i", "Buttons, menus and fields"]])
+            section("Read", [
+                ["j | k | d | u", "Scroll"]
+                ["gg | G", "Top or bottom"]
+                ["/ | n | N", "Find, next, previous"]
+                ["+ | - | =", "Zoom in, out, or reset"]
+                ["R", "Reader view: only the article"]
+                [", | . | < | >", "Text size and width in the reader"]
+            ])
+            section("Glub", [
+                ["Ctrl+,", "Open Settings"]
+                ["Ctrl+Shift+N", "Turn private mode on or off"]
+                ["Ctrl+Shift+M", "Move and resize Glub"]
+            ])
+        ]
+        [
+            section("Tiles", [
+                ["t then HJKL", "Open a new directional tile"]
+                FOCUS_TILE
+                ["Alt+Shift+HJKL", "Move the edge of the tile that way"]
+                ["Ctrl+Alt+HJKL", "Swap tile with neighbor"]
+                ["Alt+Enter", "Fullscreen tile"]
+                ["Alt+=", "Reset tile sizes"]
+                CLOSE_TILE
+                ["Ctrl+Shift+T", "Reopen closed pages (also Ctrl+Z)"]
+            ])
+            section("Sound and site", [MUTE, MUTE_OTHERS, ANSWER, ["B", "Allow or block ads on this site"]])
+            section("Open", [["W", "Open Window Overview"], ["T", "Open Page Control"], ["H", "Open History"], ["D", "Open Downloads"]])
+        ]
+    ]
+}
+
+fn window_overview() -> Vec<Vec<Section>> {
+    [
+        [
+            section("Navigate", [
+                ["HJKL", "Select a visible tile"]
+                ["Enter", "Focus selected tile"]
+                ["/", "Search history"]
+                ["W", "Advance to Workspaces"]
+                ["D", "Open Downloads"]
+            ])
+            section("Layout", [
+                ["E", "Enter or finish layout editing"]
+                ["Shift+HJKL", "Swap tile while editing"]
+                ["Alt+HJKL", "Resize tile while editing"]
+                ["0", "Reset tile sizes"]
+            ])
+        ]
+        [
+            section("Manage", [
+                ["I", "Open Site Controls"]
+                ["M", "Move tile to a Workspace"]
+                ["S", "Stash selected tile"]
+                ["P", "Toggle landmark"]
+                ["X | Delete", "Close selected tile"]
+                REOPEN
+            ])
+            section("Sound", [["Alt+M", "Mute or unmute selected tile"], ["Alt+Shift+M", "Mute or unmute the other tiles"]])
+        ]
+    ]
+}
+
+fn workspaces() -> Vec<Vec<Section>> {
+    [
+        [
+            section("Navigate", [["HJKL", "Move selection"], ["Enter", "Open selection"], ["/", "Search history"]])
+            section("View", [["+ | - | =", "Focus root or change scale"], ["W", "Return toward browsing"], ["D", "Open Downloads"]])
+        ]
+        [
+            section("Manage", [
+                ["N | A", "Create Workspace"]
+                ["R", "Rename Workspace"]
+                ["P", "Toggle landmark"]
+                ["C | S", "Toggle stash or focus it"]
+                ["← →", "Close or open a stash group"]
+                ["X | Delete", "Close selected item"]
+                REOPEN
+            ])
+        ]
+    ]
+}
+
+fn page_control() -> Vec<Vec<Section>> {
+    [
+        [
+            section("Navigate", [
+                ["F", "Find pages"]
+                ["J K", "Move selection"]
+                ["Letters", "Select the page with that label"]
+                ["Enter", "Jump to an available page"]
+                ["T | Esc", "Close"]
+            ])
+        ]
+        [
+            section("Manage", [["G | C", "Grab or clone from another Workspace"], ["S | X", "Stash or close when available"], REOPEN])
+            section("Sound", [
+                ["P", "Pause or play"]
+                ["B | N", "Previous or next"]
+                ["Z", "Stop"]
+                ["M", "Mute the selected page, or the one playing"]
+            ])
+        ]
+    ]
+}

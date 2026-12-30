@@ -1,0 +1,628 @@
+/// The parts that every panel of Glub is made of. They know the theme and nothing else, so any message type works.
+namespace kit
+
+// Every size here is in points: one point is one pixel at 100% scale.
+pub const RADIUS_XS: f32 = 6.0
+pub const RADIUS_SM: f32 = 10.0
+pub const RADIUS_MD: f32 = 14.0
+pub const RADIUS_LG: f32 = 18.0
+
+pub const TINY: f32 = 11.0
+pub const SMALL: f32 = 12.0
+pub const NORMAL: f32 = 13.0
+pub const MEDIUM: f32 = 14.0
+pub const LARGE: f32 = 16.0
+
+pub fn color(rgb: u32, alpha: f32 = 1.0) -> ui.Color { ui.Color.from_rgb(rgb, alpha) }
+// Mixed here and not by the renderer, which adds light instead of numbers and makes thin lines too bright.
+pub fn border(l: theme.Look) -> ui.Color { color(theme.mix(l.canvas, l.second, 0.14)) }
+pub fn border_strong(l: theme.Look) -> ui.Color { color(theme.mix(l.canvas, l.second, 0.28)) }
+/// The thin border of something that has a color of its own.
+pub fn border_on(bg: u32, l: theme.Look) -> ui.Color { over(bg, l.second, 0.14) }
+pub fn border_hover(l: theme.Look) -> ui.Color { color(theme.mix(l.canvas, l.second, 0.42)) }
+
+pub fn plain(rgb: u32, size: f32) -> ui.Style { ui.Style { font: ui.Font.sized(size, ui.FACE_REGULAR), color: .Some(color(rgb)) } }
+pub fn strong(rgb: u32, size: f32) -> ui.Style { ui.Style { font: ui.Font.sized(size, ui.FACE_SEMIBOLD), color: .Some(color(rgb)) } }
+
+/// `share` of `tint` over `base`, as an opaque color.
+pub fn over(base: u32, tint: u32, share: f64) -> ui.Color { color(theme.mix(base, tint, share)) }
+/// Text whose lines are `line` apart, as they are in a style sheet: the room above and below the letters counts.
+pub fn words(rgb: u32, size: f32, line: f32, face: u8 = ui.FACE_REGULAR) -> ui.Style {
+    ui.Style { font: ui.Font { line_height: line, trim_line_height: false, ..ui.Font.sized(size, face) }, color: .Some(color(rgb)) }
+}
+/// Text over more than one line, in a part that is `room` wide.
+// Broken into lines here and not by Blood, so that a panel that counts its lines beforehand always counts right.
+/// Empty room between two parts of a column.
+pub fn gap<Msg>(mut v: ui.View<Msg>, id: str, h: f32) { v.spacer(id, .Fixed { pt: 0.0 }, .Fixed { pt: h }) }
+/// `12,345`.
+pub fn grouped(n: u64) -> str {
+    let digits = "$n"
+    let out = ""
+    for i in 0..digits.len() {
+        if i > 0 && (digits.len() - i) % 3 == 0 { out.push(",") }
+        out.push(digits[i..i + 1])
+    }
+    out
+}
+/// `1 page`, `1,200 pages`.
+pub fn count_of(n: u64, one: str) -> str { "${grouped(n)} $one${if n == 1 { "" } else { "s" }}" }
+pub fn block<Msg>(mut v: ui.View<Msg>, id: str, text: str, s: ui.Style, room: f32) {
+    let style = v.style(s)
+    let lines = lines_of(mut v, text, s.font, room)
+    v.col(id, ui.Box { w: .Hug }) { mut v =>
+        for i in 0..lines.len() {
+            v.row_ix(i, ui.Box { w: .Hug }) { mut v => v.text("line", lines[i], style) }
+            v.decorative()
+        }
+    }
+    v.describe_label(text)
+}
+/// One line whose letters are further apart than in the font, or closer together. Blood does this itself only on Android.
+pub fn spaced<Msg>(mut v: ui.View<Msg>, id: str, text: str, s: ui.Style, apart: f32) {
+    let style = v.style(s)
+    v.row(id, ui.Box { w: .Hug }) { mut v =>
+        let before = ""
+        let at: f32 = 0.0
+        for u in text.chars() {
+            let one = std.text.from_scalar(u)
+            before.push(one)
+            // Measured with what stands before it, because some pairs of letters are closer than others.
+            let next = v.measure_text(before, s.font)
+            // A space in a box that is too narrow for it would take a second line.
+            if u == ' ' { v.rect("${before.len()}", ui.Box { w: .Fixed { pt: next - at + apart }, h: .Fixed { pt: 1.0 } }) } else {
+                v.text_box("${before.len()}", one, .Fixed { pt: next - at + apart }, .Hug, style)
+                v.decorative()
+            }
+            at = next
+        }
+    }
+    v.describe_label(text)
+}
+// Each word is measured by itself: Blood asks Windows for a width only after the drawing that wanted it, and draws again a
+// few times at most. Lines that were measured whole, one after the other, would not all be known by then.
+pub fn lines_of<Msg>(mut v: ui.View<Msg>, text: str, font: ui.Font, room: f32) -> Vec<str> {
+    let out: Vec<str> = []
+    let space = v.measure_text("n n", font) - v.measure_text("nn", font)
+    for paragraph in text.split("\n") {
+        let line = ""
+        let used: f32 = 0.0
+        for word in words_of(mut v, paragraph, font, room) {
+            let wide = v.measure_text(word, font)
+            if line.is_empty() {
+                line = word.clone()
+                used = wide
+            } else if used + space + wide <= room {
+                line = "$line $word"
+                used += space + wide
+            } else {
+                out.push(line)
+                line = word.clone()
+                used = wide
+            }
+        }
+        out.push(line)
+    }
+    out
+}
+// A word that is too long for a line goes over several. The end of an address says whose it is, so nothing may be lost.
+fn words_of<Msg>(mut v: ui.View<Msg>, text: str, font: ui.Font, room: f32) -> Vec<str> {
+    let out: Vec<str> = []
+    for word in text.split(" ") {
+        if v.measure_text(word, font) <= room {
+            out.push(word.clone())
+            continue
+        }
+        let part = ""
+        for u in word.chars() {
+            let longer = part.clone()
+            std.text.push_char(mut longer, u)
+            if !part.is_empty() && v.measure_text(longer, font) > room {
+                out.push(part)
+                longer = ""
+                std.text.push_char(mut longer, u)
+            }
+            part = longer
+        }
+        out.push(part)
+    }
+    out
+}
+/// As much of `text` as fits in `room`, on one line.
+pub fn cut<Msg>(mut v: ui.View<Msg>, text: str, font: ui.Font, room: f32) -> str {
+    if room <= 0.0 || v.measure_text(text, font) <= room { return text.clone() }
+    let least: u64 = 0
+    let most = text.len()
+    while least < most {
+        let middle = (least + most + 1) / 2
+        // Not through the middle of a letter.
+        while middle > least && middle < text.len() && (text.byte(middle) & 0xc0) == 0x80 { middle -= 1 }
+        if middle == least { break }
+        if v.measure_text("${text[0..middle].trim_end()}…", font) <= room { least = middle } else { most = middle - 1 }
+    }
+    "${text[0..least].trim_end()}…"
+}
+
+/// Bold letters of one width, for keys, and plain ones, for counts and codes. Blood has no bold ones of its own.
+pub const FACE_KEYS: u8 = 16
+pub const FACE_CODE: u8 = 17
+/// Call this once for every window. Without it keys are written in the normal letters.
+pub fn use_fonts(mut shell: ui.Window) needs { ui.WindowHost } {
+    let _ = shell.font(FACE_KEYS, "Consolas", ui.FACE_BOLD)
+    let _ = shell.font(FACE_CODE, "Consolas", ui.FACE_REGULAR)
+    let _ = shell.font(FACE_BLACK, "C:\\Windows\\Fonts\\seguibl.ttf", ui.FACE_REGULAR)
+}
+const KEY_FONT: ui.Font = ui.Font { size_pt: 11.0, face: 16 }
+const KEY_PAD: f32 = 7.2
+/// How wide a key is drawn, for keys that stand under each other.
+pub fn key_width<Msg>(mut v: ui.View<Msg>, text: str) -> f32 { std.num.max(v.measure_text(text,
+    KEY_FONT) + KEY_PAD * 2.0 + 2.0, 25.6) }
+/// Every key that Glub shows looks like this, in a dialog or anywhere else.
+pub fn key<Msg>(mut v: ui.View<Msg>, id: str, text: str, l: theme.Look) {
+    let cap = v.style(ui.Style { bg: .Some(color(l.panel2)), border: .Some(border_strong(l)), border_w: 1.0, radius: RADIUS_XS })
+    let edge = v.style(ui.Style { bg: .Some(color(l.dusk, 0.55 * l.depth)) })
+    let ink = v.style(ui.Style { font: KEY_FONT, color: .Some(color(l.text)) })
+    let w = key_width(mut v, text)
+    v.stack(id, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: 23.2 }, style: cap }) { mut v =>
+        // The darker lower edge.
+        v.col("low", ui.Box { w: .Fill, h: .Fill, justify: .End, pad: ui.Insets.xy(4.0, 1.0) }) { mut v => v.rect("edge",
+            ui.Box { h: .Fixed { pt: 1.0 }, style: edge }) }
+        v.row("text", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v => v.text("t", text, ink) }
+    }
+}
+
+/// The keys of a dialog, along its bottom. Every dialog shows them with this, so that they look and read the same:
+/// J K for down and up, H L for left and right, and a | between keys that do the same. `room` is the width of the bar, for
+/// one that needs more than one line.
+pub fn key_hints<Msg>(mut v: ui.View<Msg>, hints: [[str; 2]], l: theme.Look, room: f32 = 0.0) {
+    let ground = theme.mix(panel_low(l), l.canvas, 0.9)
+    let bar = v.style(ui.Style { bg: .Some(color(ground)) })
+    let lines = if room > 0.0 { key_lines(mut v, hints, room - 35.2) } else { [] }
+    v.stack("keys", ui.Box { style: bar }) { mut v =>
+        if lines.len() < 2 { key_row(mut v, "in", hints, 51.0, l) } else {
+            v.col("in", ui.Box { gap: 9.6, pad: ui.Insets { left: 0.0, top: 11.4, right: 0.0, bottom: 10.4 } }) { mut v =>
+                for i in 0..lines.len() { key_row(mut v, "line$i", lines[i], 23.2, l) }
+            }
+        }
+        // Drawn last: between whole pixels the bar would cover it.
+        line_on(mut v, "above", ground, l)
+    }
+    v.describe_label("Keys")
+}
+fn key_lines<Msg>(mut v: ui.View<Msg>, hints: [[str; 2]], room: f32) -> Vec<Vec<[str; 2]>> {
+    let out: Vec<Vec<[str; 2]>> = [[]]
+    let at: f32 = 0.0
+    for h in hints {
+        let wide = key_width(mut v, h[0]) + 6.4 + v.measure_text(h[1], ui.Font.sized(TINY, ui.FACE_REGULAR))
+        if at > 0.0 && at + wide > room {
+            out.push([])
+            at = 0.0
+        }
+        out[out.len() - 1].push(h.clone())
+        at += wide + 17.6
+    }
+    out
+}
+/// How high `key_hints` is with this many lines.
+pub fn keys_high(lines: u64) -> f32 { if lines < 2 { 51.0 } else { 12.2 + lines.to_f32() * 32.8 } }
+/// The same keys without the bar, for a small panel over the pages.
+pub fn key_row<Msg>(mut v: ui.View<Msg>, id: str, hints: [[str; 2]], min_h: f32, l: theme.Look, w: ui.Sizing = .Fill) {
+    let words = v.style(plain(l.muted, TINY))
+    v.row(id, ui.Box { w, min_h, gap: 17.6, align: .Center, justify: .Center, pad: ui.Insets.xy(17.6, 0.0) }) { mut v =>
+        for i in 0..hints.len() {
+            v.row_ix(i, ui.Box { w: .Hug, gap: 6.4, align: .Center }) { mut v =>
+                key(mut v, "key", hints[i][0], l)
+                v.text("does", hints[i][1], words)
+            }
+        }
+    }
+}
+/// A hairline between two parts.
+pub fn line<Msg>(mut v: ui.View<Msg>, id: str, l: theme.Look) { line_on(mut v, id, l.canvas, l) }
+fn line_on<Msg>(mut v: ui.View<Msg>, id: str, ground: u32, l: theme.Look, share: f64 = 0.14) {
+    let s = v.style(ui.Style { bg: .Some(over(ground, l.second, share)) })
+    v.rect(id, ui.Box { h: .Fixed { pt: 1.0 }, style: s })
+}
+
+/// What a dialog lies on: the page behind it, darkened. A press beside the dialog says `beside`.
+@inline
+pub fn backdrop<Msg: std.Clone>(mut v: ui.View<Msg>, id: str, l: theme.Look, beside: Msg, body: |mut ui.View<Msg>| -> ()) {
+    let scrim = open_scrim(mut v, id, l, beside.clone(), 0.88)
+    defer v.end(move scrim)
+    let middle = open_middle(mut v, 0.0)
+    defer v.end(move middle)
+    body(mut v)
+}
+/// The same with the dialog `top` below the upper edge, so that it stays in place while its list grows. 0 is the
+/// middle.
+@inline
+pub fn backdrop_from<Msg: std.Clone>(mut v: ui.View<Msg>, id: str, l: theme.Look, beside: Msg, top: f32, dark: f32,
+    body: |mut ui.View<Msg>| -> ()) {
+    let scrim = open_scrim(mut v, id, l, beside.clone(), dark)
+    defer v.end(move scrim)
+    let middle = open_middle(mut v, top)
+    defer v.end(move middle)
+    body(mut v)
+}
+// The parts that take a block open their groups by hand: a block can be handed on only once.
+fn open_scrim<Msg>(mut v: ui.View<Msg>, id: str, l: theme.Look, move beside: Msg, dark: f32) -> ui.Group {
+    let scrim = v.style(ui.Style { bg: .Some(color(l.dusk, dark * l.depth)), overlay: true, fade_enter: true })
+    let g = v.open_stack(id, ui.Box { w: .Fill, h: .Fill, style: scrim })
+    let wide = v.width()
+    let y = v.height() * 0.08
+    // As far as the corner that is furthest away, times what a style sheet would say.
+    let low = v.height() - y
+    spot(mut v, wide / 2.0, y, std.f32.sqrt(wide * wide / 4.0 + low * low) * 0.36, l.accent, 0.1, l.dusk)
+    v.rect("beside", ui.Box.fill())
+    v.on_click(move beside)
+    v.decorative()
+    g
+}
+fn open_middle<Msg>(mut v: ui.View<Msg>, top: f32) -> ui.Group {
+    let pad = if top > 0.0 { ui.Insets { left: 24.0, top, right: 24.0, bottom: 24.0 } } else { ui.Insets.all(24.0) }
+    v.open_col("middle", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: if top > 0.0 { .Start } else { .Center }, pad })
+}
+
+/// A dialog that needs more than a name and an icon.
+pub struct Panel {
+    title: str
+    icon: str
+    w: ui.Sizing
+    /// 0 is as high as it needs.
+    max_h: f32 = 0.0
+    min_h: f32 = 0.0
+    /// A line under the title.
+    about: str = ""
+    /// A line over the title, in small capitals.
+    above: str = ""
+    radius: f32 = 16.0
+    /// The header has a little more room, as in Settings.
+    airy: bool = false
+    /// It has a little less, as over the address box.
+    tight: bool = false
+    /// For a question whose answer cannot be taken back.
+    alarming: bool = false
+    /// The title is in smaller letters, over a single field.
+    small: bool = false
+    /// Without the header, for a dialog that draws it itself with `top_bar`, and for a small panel that has none.
+    bare: bool = false
+    /// What a screen reader says for the dialog. "" is the title.
+    name: str = ""
+}
+/// The panel of a dialog, with its name along the top.
+@inline
+pub fn dialog<Msg>(mut v: ui.View<Msg>, id: str, title: str, icon: str, w: ui.Sizing, max_h: f32, l: theme.Look,
+    body: |mut ui.View<Msg>| -> ()) {
+    let g = open_panel(mut v, id, Panel { title: title.clone(), icon: icon.clone(), w, max_h }, l)
+    defer v.end(move g)
+    body(mut v)
+}
+@inline
+pub fn panel<Msg>(mut v: ui.View<Msg>, id: str, p: Panel, l: theme.Look, body: |mut ui.View<Msg>| -> ()) {
+    let g = open_panel(mut v, id, p, l)
+    defer v.end(move g)
+    body(mut v)
+}
+/// A panel with more under its name, still in the header: a field to search in, or what plays. Draw that after this,
+/// then call `end_header`, draw the rest and end `all`. The header has the room of an `airy` one at its sides.
+pub struct Headed { all: ui.Group, bar: ui.Group, inside: ui.Group }
+pub fn open_headed<Msg>(mut v: ui.View<Msg>, id: str, p: Panel, l: theme.Look) -> Headed {
+    let all = open_frame(mut v, id, p, l)
+    let bar = open_top_bar(mut v, p.w, l)
+    let inside = v.open_col("in", ui.Box { pad: ui.Insets.xy(20.0, 8.0) })
+    v.row("name", ui.Box { min_h: 28.0, gap: 12.0, align: .Center }) { mut v => name_of(mut v, p, l) }
+    Headed { all, bar, inside }
+}
+/// Gives the group of the whole panel, which is still open.
+pub fn end_header<Msg>(mut v: ui.View<Msg>, move h: Headed, l: theme.Look) -> ui.Group {
+    let Headed { all, bar, inside } = move h
+    v.end(move inside)
+    v.end(move bar)
+    line_on(mut v, "under-header", bar_ground(l), l)
+    move all
+}
+fn open_panel<Msg>(mut v: ui.View<Msg>, id: str, p: Panel, l: theme.Look) -> ui.Group {
+    let g = open_frame(mut v, id, p, l)
+    if !p.bare { top_bar(mut v, p.w, l) { mut v => title_row(mut v, p, l) } }
+    g
+}
+fn open_frame<Msg>(mut v: ui.View<Msg>, id: str, p: Panel, l: theme.Look) -> ui.Group {
+    let back = v.style(ui.Style {
+        bg: .Some(color(l.canvas)), gradient: .Some(ui.Gradient { from: color(panel_top(l)), to: color(panel_low(l)),
+            vertical: true })
+        border: .Some(border_strong(l)), border_w: 1.0, radius: p.radius, clip_children: true
+        shadow_blur: 90.0, shadow_dy: 28.0, shadow_alpha: 0.62 * l.depth
+        // So that a press between two controls does not reach the backdrop, which would close the dialog.
+        overlay: true, blocks_input: true
+    })
+    let g = v.open_col(id, ui.Box { w: p.w, min_h: p.min_h, max_h: p.max_h, style: back, pad: ui.Insets.all(1.0) })
+    v.describe_dialog()
+    v.describe_label(if p.name.is_empty() { p.title } else { p.name })
+    g
+}
+/// The color of a dialog at its top.
+pub fn panel_top(l: theme.Look) -> u32 { theme.mix(l.canvas, l.panel, 0.86) }
+fn panel_low(l: theme.Look) -> u32 { theme.mix(l.canvas, l.deep, 0.96) }
+/// The color under the header of a dialog, without the glow.
+pub fn bar_ground(l: theme.Look) -> u32 { theme.mix(panel_top(l), l.canvas, 0.84) }
+/// The bar along the top of a dialog that is `w` wide, for one with more in it than its name.
+@inline
+pub fn top_bar<Msg>(mut v: ui.View<Msg>, w: ui.Sizing, l: theme.Look, body: |mut ui.View<Msg>| -> ()) {
+    let g = open_top_bar(mut v, w, l)
+    body(mut v)
+    v.end(move g)
+    line_on(mut v, "under-header", bar_ground(l), l)
+}
+fn open_top_bar<Msg>(mut v: ui.View<Msg>, w: ui.Sizing, l: theme.Look) -> ui.Group {
+    let base = bar_ground(l)
+    let bar = v.style(ui.Style { bg: .Some(color(base)) })
+    let glow = v.style(ui.Style { bg: .Some(color(base)),
+        gradient: .Some(ui.Gradient { from: color(theme.mix(base, l.accent, 0.1)), to: color(base), vertical: false }) })
+    // The glow ends a little past the middle.
+    let reach: ui.Sizing = if w is .Fixed { pt } { .Fixed { pt: (pt - 2.0) * 0.54 } } else { .Fill }
+    let g = v.open_stack("header", ui.Box { style: bar })
+    v.rect("glow", ui.Box { w: reach, h: .Fill, style: glow })
+    g
+}
+fn header_side(p: Panel) -> f32 { if p.airy || p.small { 20.0 } else if p.tight { 13.6 } else { 16.0 } }
+/// The icon and the name of a dialog, for its `top_bar`.
+pub fn title_row<Msg>(mut v: ui.View<Msg>, p: Panel, l: theme.Look) {
+    v.row("name", ui.Box { min_h: if p.tight { 44.0 } else { 45.3 }, gap: if p.tight { 11.2 } else { 12.0 }, align: .Center,
+        pad: ui.Insets.xy(header_side(p), if p.tight { 7.0 } else { 8.0 }) }) { mut v => name_of(mut v, p, l) }
+}
+fn name_of<Msg>(mut v: ui.View<Msg>, p: Panel, l: theme.Look) {
+    mark(mut v, "mark", p.icon, p.alarming, theme.mix(bar_ground(l), l.accent, 0.1), l)
+    v.col("words", ui.Box { }) { mut v =>
+        if !p.above.is_empty() { heading(mut v, "above", p.above, l.accent, 0.0, 0.9, 10.0) }
+        // A line of 18.8 cuts off the lower ends of the letters, so it is only that low above another line.
+        let low: f32 = if p.airy || p.about.is_empty() { 24.0 } else { 18.8 }
+        let name = words(l.text, if p.small { MEDIUM } else { LARGE }, if p.small { 20.0 } else { low },
+            if p.airy || p.small { ui.FACE_SEMIBOLD } else { ui.FACE_BOLD })
+        // The name of a page or a Workspace in it can be long.
+        let room = if p.w is .Fixed { pt } { pt - 42.0 - header_side(p) * 2.0 } else { 0.0 }
+        if room > 0.0 && v.measure_text(p.title, name.font) > room { block(mut v, "title", p.title, name, room) } else {
+            let one = v.style(name)
+            v.text("title", p.title, one)
+        }
+        v.describe_heading()
+        if !p.about.is_empty() {
+            let quiet = v.style(ui.Style { pad: ui.Insets { left: 0.0, top: if p.airy { 0.0 } else { 1.9 },
+                right: 0.0, bottom: 0.0 }, ..words(l.muted, SMALL, if p.airy { 16.0 } else { 18.0 }) })
+            v.text("about", p.about, quiet)
+        }
+    }
+}
+// The small framed icon before the name of a dialog. It lies on `ground`.
+fn mark<Msg>(mut v: ui.View<Msg>, id: str, icon: str, alarming: bool, ground: u32, l: theme.Look) {
+    let tint = if alarming { l.danger } else { l.accent }
+    let bg = theme.mix(ground, tint, if alarming { 0.1 } else { 0.08 })
+    let box = v.style(ui.Style { bg: .Some(color(bg)), border: .Some(over(bg, tint, if alarming { 0.32 } else { 0.28 })),
+        border_w: 1.0, radius: 8.8 })
+    v.row(id, ui.Box { w: .Fixed { pt: 28.0 }, h: .Fixed { pt: 28.0 }, align: .Center, justify: .Center, style: box }) { mut v =>
+        symbol(mut v, "icon", icon, 15.2, if alarming { l.danger } else { l.text })
+        v.decorative()
+    }
+}
+/// About the color of what the content of a dialog lies on, to mix other colors with.
+pub fn floor(l: theme.Look) -> u32 { theme.mix(theme.mix(panel_top(l), panel_low(l), 0.5), l.deep, 0.76) }
+/// What the content of a dialog lies on: a shade darker than its header.
+pub fn body_style(l: theme.Look) -> ui.Style {
+    let from = color(theme.mix(panel_top(l), l.deep, 0.76))
+    let to = color(theme.mix(panel_low(l), l.deep, 0.76))
+    ui.Style { bg: .Some(to), gradient: .Some(ui.Gradient { from, to, vertical: true }) }
+}
+/// An icon by its name. See `icons`.
+pub fn symbol<Msg>(mut v: ui.View<Msg>, id: str, name: str, size: f32, rgb: u32) {
+    v.canvas(id, ui.Size { w: size, h: size }) { mut c, _ => icons.draw(mut c, name, size, color(rgb)) }
+}
+
+// ---------- what the last frame looked like ----------
+
+/// What a part cannot know while it is drawn: where the keyboard is, and how far things are scrolled.
+@derive(Copy, Eq)
+pub struct Seen {
+    /// The control with the ring around it. None after a click.
+    focus: ui.Id = ui.Id.none()
+    wide: f32 = 0.0
+    high: f32 = 0.0
+    /// Windows is set to show less movement.
+    still: bool = false
+    /// How far `scroll_by` still has to scroll.
+    ahead: f32 = 0.0
+    /// The open list of a field with choices.
+    list: ui.Id = ui.Id.none()
+    areas: [Area; 4] = [Area {}; 4]
+}
+@derive(Copy, Eq)
+pub struct Area {
+    id: ui.Id = ui.Id.none()
+    at: f32 = 0.0
+    /// How far it can be scrolled.
+    most: f32 = 0.0
+    view: f32 = 0.0
+    /// Its selected row.
+    chosen: ui.Id = ui.Id.none()
+}
+/// A line of text stays readable above and below the control the keyboard went to, and a row only just shows.
+const ROOM_FOR_CONTROL: f32 = 56.0
+const ROOM_FOR_ROW: f32 = 4.8
+/// The large cards of the overview scroll below its bar of keys.
+const ROOM_FOR_CARD: f32 = 112.0
+const CARD_FROM: f32 = 200.0
+
+/// Call this after every step of the scene. It scrolls to the row that was just selected, to the control the keyboard has
+/// just gone to and to a list of choices that has just opened, and draws again when a ring or a scroll bar has to move.
+pub fn follow<Msg>(mut scene: ui.Scene<Msg>, mut l: theme.Look) {
+    let now = Seen { still: !(scene.motion.pref is .Full) }
+    if scene.focus_visible() {
+        if scene.rect_of(scene.focused()) is .Some(r) {
+            now.focus = scene.focused()
+            now.wide = r.w
+            now.high = r.h
+        }
+    }
+    let last: Option<(ui.Id, f32)> = .None
+    let n: u64 = 0
+    for i in 0..scene.slab.v.decl.len() {
+        if n == now.areas.len() || !(scene.slab.v.decl.kind[i] is .Scroll) { continue }
+        let id = scene.slab.v.decl.id[i]
+        let .Some(range) = scene.scroll_range_of(id) else { continue }
+        if range.most > 0.5 { last = .Some((id, range.most)) }
+        let chosen = selected_in(scene, i)
+        if !chosen.is_none() && chosen != area_of(l.seen, id).chosen {
+            let high = if scene.rect_of(chosen) is .Some(r) { r.h } else { 0.0 }
+            show(mut scene, id, chosen, range.most, if high > CARD_FROM { ROOM_FOR_CARD } else { ROOM_FOR_ROW })
+        }
+        if now.focus != l.seen.focus && is_inside(scene, now.focus,
+            i) { show(mut scene, id, now.focus, range.most, ROOM_FOR_CONTROL) }
+        let list = list_in(scene, i)
+        if !list.is_none() {
+            if list != l.seen.list { show(mut scene, id, list, range.most, ROOM_FOR_ROW) }
+            now.list = list
+        }
+        now.areas[n] = Area { id, at: scene.scroll_of(id), most: range.most, view: range.height, chosen }
+        n += 1
+    }
+    // A panel that is opened again starts at the top.
+    for a in l.seen.areas {
+        if a.at != 0.0 && scene.slab.v.decl.find(a.id).is_none() {
+            let _ = scene.eph.scroll_by(a.id, -scene.scroll_of(a.id), a.most, scene.now_ns)
+        }
+    }
+    if last is .Some((id, most)) {
+        // A part of the way in each frame, so that the eye can follow.
+        let ahead = l.seen.ahead
+        let by = if now.still || ahead > -1.0 && ahead < 1.0 { ahead } else { ahead * 0.25 }
+        if by != 0.0 && scene.eph.scroll_by(id, by, most, scene.now_ns) {
+            now.ahead = ahead - by
+            scene.scroll_moved = true
+            scene.pending = scene.pending.join(.Paint)
+        }
+    }
+    if now != l.seen {
+        l.seen = now
+        scene.invalidate()
+    }
+}
+/// Scrolls the panel in front, for a key. `follow` does it: what is drawn cannot be scrolled from a message.
+pub fn scroll_by(mut l: theme.Look, by: f32) { l.seen.ahead += by }
+fn area_of(s: Seen, id: ui.Id) -> Area {
+    for a in s.areas { if a.id == id { return a } }
+    Area {}
+}
+fn selected_in<Msg>(scene: ui.Scene<Msg>, area: u64) -> ui.Id {
+    let end = scene.slab.v.decl.end[area].to_u64()
+    for m in scene.slab.v.decl.marks {
+        let i = m.node.to_u64()
+        if i > area && i < end && (m.flags & ui.SELECTED) != 0 && !is_deeper(scene, i, area) { return scene.slab.v.decl.id[i] }
+    }
+    ui.Id.none()
+}
+/// `face.choice` draws the list beside the box of the field, as `list`.
+fn list_in<Msg>(scene: ui.Scene<Msg>, area: u64) -> ui.Id {
+    for m in scene.slab.v.decl.marks {
+        let i = m.node.to_u64()
+        if (m.flags & ui.EXPANDED) == 0 || !is_inside(scene, scene.slab.v.decl.id[i], area) { continue }
+        let around = scene.slab.v.decl.parent[scene.slab.v.decl.parent[i].to_u64()].to_u64()
+        let list = scene.slab.v.decl.id[around].child("list")
+        if scene.slab.v.decl.find(list).is_some() { return list }
+    }
+    ui.Id.none()
+}
+/// It is in another part that scrolls, inside this one.
+fn is_deeper<Msg>(scene: ui.Scene<Msg>, i: u64, area: u64) -> bool {
+    let up = scene.slab.v.decl.parent[i].to_u64()
+    while up > area {
+        if scene.slab.v.decl.kind[up] is .Scroll { return true }
+        up = scene.slab.v.decl.parent[up].to_u64()
+    }
+    false
+}
+fn is_inside<Msg>(scene: ui.Scene<Msg>, id: ui.Id, area: u64) -> bool {
+    let .Some(i) = scene.slab.v.decl.find(id) else { return false }
+    i.to_u64() > area && i.to_u64() < scene.slab.v.decl.end[area].to_u64()
+}
+/// Scrolls no further than it has to.
+fn show<Msg>(mut scene: ui.Scene<Msg>, area: ui.Id, row: ui.Id, most: f32, room: f32) {
+    let .Some(a) = scene.rect_of(area) else { return }
+    let .Some(r) = scene.rect_of(row) else { return }
+    let space = std.num.min(room, std.num.max((a.h - r.h) / 2.0, 0.0))
+    let above = r.y - space - a.y
+    let below = r.y + r.h + space - (a.y + a.h)
+    move_by(mut scene, area, if above < 0.0 { above } else if below > 0.0 { std.num.min(below, above) } else { 0.0 }, most)
+}
+fn move_by<Msg>(mut scene: ui.Scene<Msg>, area: ui.Id, by: f32, most: f32) {
+    if by == 0.0 || !scene.eph.scroll_by(area, by, most, scene.now_ns) { return }
+    scene.scroll_moved = true
+    scene.pending = scene.pending.join(.Paint)
+}
+
+
+/// A press gives the keyboard to what is pressed, but a suggestion leaves it in its field, or the list would close before
+/// the button is let go. `before` is what had the keyboard before `ui.Input.Down`. Give the result to the scene as
+/// `ui.Input.Focus` right after that, unless it is none.
+pub fn focus_after_press<Msg>(scene: ui.Scene<Msg>, before: ui.Id) -> ui.Id {
+    let .Some(i) = scene.slab.v.decl.find(scene.focused()) else { return ui.Id.none() }
+    for m in scene.slab.v.decl.marks { if m.node.to_u64() == i.to_u64() && is_no_stop(m) { return before } }
+    ui.Id.none()
+}
+pub fn is_no_stop(m: ui.engine.Mark) -> bool { m.extra == ui.engine.MARK_TRAVERSAL && m.aux0 == std.u32.MAX }
+pub fn is_backdrop<Msg>(scene: ui.Scene<Msg>, i: u64) -> bool {
+    let up = scene.slab.v.decl.parent[i]
+    up != ui.NO_NODE && scene.slab.v.decl.id[i] == scene.slab.v.decl.id[up.to_u64()].child("beside")
+}
+/// The id of a row that belongs to the field above it: Tab stays in the field, and the arrows go to the row.
+pub const OPTION: str = "option"
+
+/// For what can be pressed but is not a stop for Tab, because it has a key of its own or moves with the arrows, as the
+/// suggestions of a field. Call it right after the control.
+pub fn no_stop<Msg>(mut v: ui.View<Msg>) { v.describe_traversal(-1) }
+
+/// The ring around the control the keyboard is on. It has to be the first thing in the control. `radius` is the
+/// one of the control itself.
+pub fn ring<Msg>(mut v: ui.View<Msg>, l: theme.Look, radius: f32, away: f32 = 2.0) {
+    if l.seen.focus.is_none() || l.seen.focus != v.scope_id() { return }
+    ring_at(mut v, l, radius, away, l.seen.wide, l.seen.high)
+}
+/// The ring around a part of the control, which is `w` wide and `h` high.
+fn ring_at<Msg>(mut v: ui.View<Msg>, l: theme.Look, radius: f32, away: f32, w: f32, h: f32) {
+    let out = away + 2.0
+    let at = ui.Rect.new(-out, -out, w + out * 2.0, h + out * 2.0)
+    let _ = v.paint_rect(ui.PaintRect { at, fill: ui.Color.clear(), radius: std.num.max(radius + out, 0.0), border_w: 2.0,
+        border_color: color(l.accent) })
+}
+
+/// A part that scrolls when it does not fit, with a thin bar. The selected row in it stays in view.
+@inline
+pub fn scroll<Msg>(mut v: ui.View<Msg>, id: str, l: theme.Look, pad: ui.Insets, gap: f32, h: ui.Sizing,
+    body: |mut ui.View<Msg>| -> ()) {
+    let g = v.open_stack(id, ui.Box { h })
+    defer v.end(move g)
+    let area = v.open_scroll("area", ui.Box { w: .Fill, h, gap, pad: beside_bar(v, pad, l) })
+    body(mut v)
+    v.end(move area)
+    bar(mut v, v.scope_id().child("area"), l)
+}
+const BAR: f32 = 9.0
+/// What the bar takes from the width of a list that is too long for its place.
+pub const BAR_ROOM: f32 = 15.0
+/// What the bar takes right now from the list that is being drawn, for content that needs its width in numbers.
+pub fn bar_room<Msg>(v: ui.View<Msg>, l: theme.Look) -> f32 {
+    if area_of(l.seen, v.scope_id()).most <= 0.5 { 0.0 } else { BAR_ROOM }
+}
+fn beside_bar<Msg>(v: ui.View<Msg>, pad: ui.Insets, l: theme.Look) -> ui.Insets {
+    if area_of(l.seen, v.scope_id().child("area")).most <= 0.5 { pad } else { ui.Insets { left: pad.left, top: pad.top,
+        right: pad.right + BAR_ROOM, bottom: pad.bottom } }
+}
+fn bar<Msg>(mut v: ui.View<Msg>, area: ui.Id, l: theme.Look) {
+    let a = area_of(l.seen, area)
+    if a.id.is_none() || a.most <= 0.5 { return }
+    let thumb = v.style(ui.Style { bg: .Some(over(l.canvas, l.second, 0.42)), radius: BAR / 2.0 })
+    let room = a.view - 4.0
+    let high = std.num.max(room * a.view / (a.view + a.most), 24.0)
+    let top = 2.0 + (room - high) * std.num.min(a.at / a.most, 1.0)
+    v.row("bar", ui.Box { w: .Fill, h: .Fixed { pt: top + high }, justify: .End,
+        pad: ui.Insets { left: 0.0, top, right: 3.0, bottom: 0.0 } }) { mut v =>
+        v.rect("thumb", ui.Box { w: .Fixed { pt: BAR }, h: .Fixed { pt: high }, style: thumb })
+        v.decorative()
+    }
+}

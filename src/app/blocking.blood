@@ -1,0 +1,580 @@
+/// Ad and tracker blocking. Glub asks its filter engine about each request a page makes and answers the listed
+/// ones itself. The lists are not part of Glub: they are text files in the data folder, fetched from their
+/// authors, so every `.txt` put there by hand counts too.
+///
+/// Two things are left alone on purpose:
+/// - The page's own navigation. Glub looks at the frames inside a page, never at the page itself, so no list
+///   can cancel it.
+/// - `fetch` and XHR. To show us such a request the engine copies its whole body into this process, and a
+///   300 MB upload took 2.5 GB here. The scripts that make these requests are blocked before they can. For the
+///   same reason a page that is sent a form does not come past here.
+namespace blocking
+
+pub struct List { name: str, url: str }
+/// Where the lists come from. Without any, only the files already in the folder are used.
+pub fn official_lists() -> Vec<List> { [List { name: "$n.txt", url: "https://easylist.to/easylist/$n.txt" } for n in ["easylist", "easyprivacy"]] }
+
+/// What the lists themselves ask for ("Expires: 4 days"), in milliseconds. Their server is run by volunteers.
+const MAX_AGE: u64 = 4 * 24 * 60 * 60 * 1000
+const MAX_LIST: u64 = 20_000_000
+const CHECK_EVERY: u32 = 60 * 60 * 1000
+const RETRY: u32 = 5 * 60 * 1000
+pub const NEWS: u32 = 0x8028
+pub const TIMER: u64 = 41
+
+const DOCUMENT: u64 = 1
+const SCRIPT: u64 = 6
+/// The requests to look at, by the engine's number for them. Not "all": fetch and XHR stay out (see above), documents
+/// have a filter of their own that is not always on, and asking for text tracks, web sockets, manifests or signed
+/// exchanges makes the engine report nothing at all.
+const KINDS: [u64; 8] = [SCRIPT, 3, 2, 4, 5, 10, 14, 16]
+fn kind_name(kind: u64) -> str {
+    match kind {
+        SCRIPT => "script"
+        3 => "image"
+        2 => "stylesheet"
+        4 => "media"
+        5 => "font"
+        14 => "ping"
+        10 | 16 => "other"
+        _ => ""
+    }
+}
+
+pub struct State {
+    folder: str
+    lists: Vec<List>
+    on: bool
+    /// Sites the user does not want blocking on, in order.
+    sites: Vec<str>
+    /// The same for the current private session, by its profile name. Never written to disk.
+    private_name: str
+    private_sites: Vec<str>
+    /// The box of the filter engine, or 0 while there is none, and why there is none.
+    engine: u64
+    failure: Option<str>
+    /// The work that is going on, or 0. While it is `reading` files that are already here it takes a moment, not
+    /// a download.
+    job: u64
+    reading: bool
+    reload_when_ready: bool
+}
+pub fn new_state(data: str, lists: Vec<List>, saved: std.json.Value) -> State {
+    let sites: Vec<str> = []
+    let list = js.get(saved, "sites")
+    for i in 0..list.len() { if list.at_view(i) is .Some(s) { if s.as_str() is .Some(name) { sites.push(name.clone()) } } }
+    State { folder: files.join(data, "filters"), lists: lists.clone(), on: !js.is(saved, "on", false), sites, private_name: "", private_sites: [], engine: 0, failure: .None, job: 0, reading: false, reload_when_ready: false }
+}
+/// What blocking keeps about one page.
+pub struct Shield {
+    /// Requests that were stopped since the page came.
+    count: u32
+    /// Its requests come past this process.
+    is_on: bool
+    /// So do those for documents, of the page itself and of the frames in it.
+    sees_documents: bool
+    /// The navigation of the page itself that is on its way, or 0. Until it is there, a document can be the page.
+    coming: u64
+}
+pub fn new_shield() -> Shield { Shield { count: 0, is_on: false, sees_documents: false, coming: 0 } }
+
+pub fn start(a: glub.App) needs { std.Unsafe, win.Win } { if is_on(a) { load(a) } }
+pub fn on_timer(a: glub.App) needs { std.Unsafe, win.Win } { if is_on(a) { load(a) } }
+fn is_on(a: glub.App) -> bool { glub.peek(a) { c => c.blocking.on } }
+fn engine_of(a: glub.App) -> u64 { glub.peek(a) { c => c.blocking.engine } }
+
+// ---------- work on another thread ----------
+
+/// A box that two threads share. Each takes it for a moment, and the window is told when there is news in it.
+struct Job {
+    folder: str
+    lists: Vec<List>
+    window: u64
+    /// Read the lists that are here first, because no engine is running on them.
+    reads: bool
+    /// A new engine, in a box for whoever takes it out of here.
+    engine: u64
+    failure: Option<str>
+    is_done: bool
+}
+fn take(job: u64) -> Job needs { win.Win } {
+    loop {
+        if std.hot.try_box_take<Job>(job) is .Some(j) { return j }
+        win.Win.sleep(1)
+    }
+}
+fn tell(job: u64, window: u64, engine: u64, failure: Option<str>, is_done: bool) needs { win.Win } {
+    let j = take(job)
+    if engine != 0 {
+        if j.engine != 0 { std.hot.box_drop<filters.Engine>(j.engine) }
+        j.engine = engine
+        j.failure = .None
+    }
+    if failure.is_some() { j.failure = failure.clone() }
+    j.is_done = is_done
+    std.hot.box_put<Job>(job, move j)
+    // When it is done, the box belongs to the window from here on.
+    let _ = win.Win.post(window, NEWS, 0, 0)
+}
+
+/// On another thread: read the lists that are here, unless an engine is already running on them, then fetch
+/// those that are missing or old.
+fn load(a: glub.App) needs { std.Unsafe, win.Win } {
+    let reads = engine_of(a) == 0
+    let _ = win.Win.set_timer(a.hwnd, TIMER, if reads { RETRY } else { CHECK_EVERY }, 0)
+    if glub.peek(a, { c => c.blocking.job != 0 }) { return }
+    let folder = glub.peek(a) { c => c.blocking.folder.clone() }
+    let lists = glub.peek(a) { c => c.blocking.lists.clone() }
+    let job = std.hot.box_new_shared(Job { folder, lists, window: a.hwnd, reads, engine: 0, failure: .None, is_done: false })
+    let thread = win.Win.create_thread(0, 0, win.Win.on_blocking_work(), job, 0, 0)
+    if thread == 0 {
+        std.hot.box_drop<Job>(job)
+        return
+    }
+    let _ = win.Win.close_handle(thread)
+    glub.edit(a) { mut c =>
+        c.blocking.job = job
+        c.blocking.reading = reads
+    }
+}
+@c_fn("glub_blocking_work")
+pub fn work(job: u64) -> u32 {
+    provide { std.Unsafe } {
+        provide { win.Win } {
+            let j = take(job)
+            let folder = j.folder.clone()
+            let lists = j.lists.clone()
+            let window = j.window
+            let works = !j.reads
+            std.hot.box_put<Job>(job, move j)
+            if !works {
+                match try read_lists(folder) {
+                    .Ok(engine) => {
+                        works = true
+                        tell(job, window, engine, .None, false)
+                    }
+                    .Err(e) => { if lists.is_empty() { tell(job, window, 0, .Some(e.why.clone()), false) } }
+                }
+            }
+            match try fetch_lists(folder, lists) {
+                .Ok(0) => {}
+                .Ok(_) => match try read_lists(folder) {
+                    .Ok(engine) => tell(job, window, engine, .None, false)
+                    .Err(e) => tell(job, window, 0, .Some(e.why.clone()), false)
+                }
+                // Old lists still work, and being offline is normal.
+                .Err(e) => { if !works { tell(job, window, 0, .Some(e.why.clone()), false) } }
+            }
+            tell(job, window, 0, .None, true)
+            0
+        }
+    }
+}
+
+pub fn on_news(a: glub.App) needs { std.Unsafe, win.Win } {
+    let job = glub.peek(a) { c => c.blocking.job }
+    // Two messages can be about news that was taken out together.
+    if job == 0 { return }
+    let j = take(job)
+    let engine = j.engine
+    let failure = j.failure.clone()
+    let is_done = j.is_done
+    j.engine = 0
+    j.failure = .None
+    std.hot.box_put<Job>(job, move j)
+    if is_done {
+        std.hot.box_drop<Job>(job)
+        glub.edit(a) { mut c => c.blocking.job = 0 }
+    }
+    if !is_on(a) {
+        if engine != 0 { std.hot.box_drop<filters.Engine>(engine) }
+    } else if engine != 0 || failure.is_some() {
+        use_engine(a, engine)
+        glub.edit(a) { mut c =>
+            c.blocking.failure = failure.clone()
+            c.blocking.reading = false
+        }
+        let reload = glub.edit(a) { mut c => std.mem.replace(mut c.blocking.reload_when_ready, false) }
+        apply(a, reload)
+    }
+    // Switched off and on again while the thread was working: its answer was thrown away.
+    let is_waiting = glub.peek(a) { c => c.blocking.on && c.blocking.engine == 0 && c.blocking.failure.is_none() }
+    if is_done && is_waiting { load(a) }
+}
+fn use_engine(a: glub.App, engine: u64) {
+    let old = glub.edit(a) { mut c => std.mem.replace(mut c.blocking.engine, engine) }
+    if old != 0 { std.hot.box_drop<filters.Engine>(old) }
+}
+/// Pages that open while Glub starts wait for the lists on this PC, but never for a download.
+fn finish_reading(a: glub.App) needs { std.Unsafe, win.Win } {
+    let start = win.Win.now()
+    while glub.peek(a, { c => c.blocking.reading }) && win.Win.now() - start < 1000 {
+        let job = glub.peek(a) { c => c.blocking.job }
+        let j = take(job)
+        let is_there = j.engine != 0 || j.failure.is_some() || j.is_done
+        std.hot.box_put<Job>(job, move j)
+        if is_there {
+            on_news(a)
+            break
+        }
+        win.Win.sleep(1)
+    }
+    glub.edit(a) { mut c => c.blocking.reading = false }
+}
+/// The thread may still be at a download. It ends with the process.
+pub fn let_go(a: glub.App) { use_engine(a, 0) }
+
+/// Make every page and the interface follow a change.
+fn apply(a: glub.App, reload: bool) needs { std.Unsafe, win.Win } {
+    for id in view.ids(a) {
+        if id == glub.SHELL { continue }
+        let .Some(v) = view.find(a, id) else { continue }
+        intercept(a, v)
+        if reload && view.is_visible(a, id) && host(page.url(v)).is_some() { let _ = com.call(v.wv, slot.WV_RELOAD) }
+    }
+    glub.tell(a, .BlockingChanged)
+}
+
+// ---------- pages ----------
+
+/// Called once for every page. Without blocking a page still has to open, so nothing here is an error.
+pub fn watch(a: glub.App, v: view.View) needs { std.Unsafe, win.Win } {
+    finish_reading(a)
+    let _ = com.on(a, v.wv, slot.WV_ADD_WEB_RESOURCE_REQUESTED, slot.ID_WEB_RESOURCE_REQUESTED_EVENT_HANDLER, .Event { on: .Requested, id: v.id })
+    // Only frames inside a page. The page's own navigation is a different event.
+    let _ = com.on(a, v.wv, slot.WV_ADD_FRAME_NAVIGATION_STARTING, slot.ID_NAVIGATION_STARTING_EVENT_HANDLER, .Event { on: .FrameNavigating, id: v.id })
+    intercept(a, v)
+}
+/// Requests take a detour through this process only while there is something to check them against.
+fn intercept(a: glub.App, v: view.View) needs { std.Unsafe, win.Win } {
+    let on = is_on(a) && engine_of(a) != 0
+    let was = view.peek(a, v.id, on) { s => s.shield.is_on }
+    if on == was { return }
+    view.edit(a, v.id) { mut s => s.shield.is_on = on }
+    for kind in KINDS { let _ = filter(v, "*", kind, on) }
+    see_documents(a, v, on)
+}
+fn see_documents(a: glub.App, v: view.View, on: bool) needs { std.Unsafe, win.Win } {
+    let was = view.peek(a, v.id, on) { s => s.shield.sees_documents }
+    if on == was { return }
+    view.edit(a, v.id) { mut s => s.shield.sees_documents = on }
+    let _ = filter(v, "*", DOCUMENT, on)
+}
+/// Ask the engine to show us requests of one kind, or stop asking.
+fn filter(v: view.View, url: str, kind: u64, on: bool) -> bool needs { std.Unsafe, win.Win } {
+    let text = com.lend(url)
+    let newer = com.query(v.wv, slot.WV22_ID)
+    let hr: i32 = 0
+    if newer != 0 {
+        hr = com.call3(newer, if on { slot.WV22_ADD_WEB_RESOURCE_REQUESTED_FILTER_WITH_REQUEST_SOURCE_KINDS } else { slot.WV22_REMOVE_WEB_RESOURCE_REQUESTED_FILTER_WITH_REQUEST_SOURCE_KINDS }, text, kind, 0xFFFF_FFFF)
+    } else {
+        // An older engine. It misses what the workers of a page ask for.
+        hr = com.call2(v.wv, if on { slot.WV_ADD_WEB_RESOURCE_REQUESTED_FILTER } else { slot.WV_REMOVE_WEB_RESOURCE_REQUESTED_FILTER }, text, kind)
+    }
+    com.release(newer)
+    win.Win.free(text)
+    hr >= 0
+}
+
+/// A page asks for something.
+pub fn on_request(a: glub.App, id: u32, args: u64) -> i32 needs { std.Unsafe, win.Win } {
+    let .Some(v) = view.find(a, id) else { return 0 }
+    let kind = com.number(args, slot.RESARGS_RESOURCE_CONTEXT) & 0xFFFF_FFFF
+    let name = kind_name(kind)
+    if name.is_empty() && kind != DOCUMENT { return 0 }
+    let request = com.object(args, slot.RESARGS_REQUEST)
+    defer com.release(request)
+    let url = com.text(request, slot.REQ_URI)
+    if kind == DOCUMENT {
+        let is_page = view.peek(a, id, true) { s => s.shield.coming != 0 }
+        // `on_frame` has counted it.
+        return if !is_page && is_listed(a, v, url, "", "subdocument") { refuse(a, args) } else { 0 }
+    }
+    // A script belongs to the frame that asks for it. Other kinds can name a style sheet here.
+    let from = if kind == SCRIPT { referer(request) } else { "" }
+    if blocks(a, v, url, from, name) { refuse(a, args) } else { 0 }
+}
+fn refuse(a: glub.App, args: u64) -> i32 needs { std.Unsafe, win.Win } { view.respond(a, args, 0, 403, "Blocked by Glub", "") }
+fn referer(request: u64) -> str needs { std.Unsafe, win.Win } {
+    let headers = com.object(request, slot.REQ_HEADERS)
+    let text = header(headers, "Referer")
+    com.release(headers)
+    text
+}
+fn header(headers: u64, name: str) -> str needs { std.Unsafe, win.Win } {
+    let name = com.lend(name)
+    let to = win.Win.alloc(8)
+    win.store(to, 0, 0)
+    let _ = com.call2(headers, slot.HEADERS_GET_HEADER, name, to)
+    let p = win.load(to, 0)
+    let text = win.text_at(p)
+    if p != 0 { win.Win.free(p) }
+    win.Win.free(to)
+    win.Win.free(name)
+    text
+}
+/// A frame inside a page is about to open an address. The engine does not wait for what is said here, and often shows
+/// the frame although it was cancelled. So `on_request` answers its request too, which the engine does wait for.
+pub fn on_frame(a: glub.App, id: u32, args: u64) -> i32 needs { std.Unsafe, win.Win } {
+    let .Some(v) = view.find(a, id) else { return 0 }
+    let url = com.text(args, slot.NAVARGS_URI)
+    if !blocks(a, v, url, "", "subdocument") { return 0 }
+    com.set(args, slot.NAVARGS_SET_CANCEL, true)
+}
+/// The page itself goes somewhere. The user may be opening the very address that a frame may not show.
+pub fn on_navigating(a: glub.App, id: u32, args: u64) needs { std.Unsafe, win.Win } {
+    let .Some(v) = view.find(a, id) else { return }
+    let n = com.number(args, slot.NAVARGS_NAVIGATION_ID)
+    view.edit(a, id) { mut s => s.shield.coming = n }
+    let headers = com.object(args, slot.NAVARGS_REQUEST_HEADERS)
+    let is_form = header(headers, "Content-Type") != ""
+    com.release(headers)
+    see_documents(a, v, !is_form && is_on_page(a, id))
+}
+fn is_on_page(a: glub.App, id: u32) -> bool { view.peek(a, id, false) { s => s.shield.is_on } }
+/// Another page has other requests. From now on every document is one of a frame in it.
+pub fn on_loading(a: glub.App, id: u32) needs { std.Unsafe, win.Win } {
+    view.edit(a, id) { mut s =>
+        s.shield.count = 0
+        s.shield.coming = 0
+    }
+    if view.find(a, id) is .Some(v) { see_documents(a, v, is_on_page(a, id)) }
+}
+/// It went nowhere: a download, or an answer without a page.
+pub fn on_navigated(a: glub.App, id: u32, args: u64) needs { std.Unsafe, win.Win } {
+    let n = com.number(args, slot.DONEARGS_NAVIGATION_ID)
+    let is_last = view.peek(a, id, false) { s => s.shield.coming == n }
+    if !is_last { return }
+    view.edit(a, id) { mut s => s.shield.coming = 0 }
+    if view.find(a, id) is .Some(v) { see_documents(a, v, is_on_page(a, id)) }
+}
+
+fn blocks(a: glub.App, v: view.View, url: str, from: str, kind: str) -> bool needs { std.Unsafe, win.Win } {
+    let hit = is_listed(a, v, url, from, kind)
+    if hit { view.edit(a, v.id) { mut s => s.shield.count += 1 } }
+    hit
+}
+fn is_listed(a: glub.App, v: view.View, url: str, from: str, kind: str) -> bool needs { std.Unsafe, win.Win } {
+    let at = page.url(v)
+    let engine = engine_of(a)
+    if engine == 0 || !applies_to(a, v.id, at) { return false }
+    let is_from = host(from).is_some()
+    std.hot.with_box<filters.Engine, bool>(engine) { e => e.blocks(url, if is_from { from } else { at }, kind) }
+}
+fn applies_to(a: glub.App, id: u32, url: str) -> bool {
+    let .Some(name) = host(url) else { return false }
+    is_on(a) && !is_excepted(a, view.private_of(a, id), name)
+}
+fn is_excepted(a: glub.App, private: Option<str>, name: str) -> bool {
+    glub.peek(a) { c =>
+        if private is .Some(p) { c.blocking.private_name == p && c.blocking.private_sites.any({ s => covers(s, name) }) }
+        else { c.blocking.sites.any({ s => covers(s, name) }) }
+    }
+}
+
+/// Styles that hide the boxes blocked ads leave behind. A frame says hello once, then names the classes and ids
+/// it uses, because the lists have far too many rules to send them all.
+pub fn style(a: glub.App, v: view.View, w: page.World, m: std.json.Value) needs { std.Unsafe, win.Win } {
+    let url = js.str(m, "url")
+    // The page is new when it says hello, and the view may not have its address yet.
+    let at = if js.is(m, "top", true) { url.clone() } else { page.url(v) }
+    let engine = engine_of(a)
+    if engine == 0 || host(url).is_none() || !applies_to(a, v.id, at) { return }
+    let hidden = if js.str(m, "k") == "hello" { std.hot.with_box<filters.Engine, filters.Hidden>(engine) { e => e.hides(url) } } else {
+        let classes = names_in(m, "classes")
+        let ids = names_in(m, "ids")
+        filters.Hidden { selectors: std.hot.with_box<filters.Engine, Vec<str>>(engine) { e => e.hides_named(url, classes, ids) }, asks: false }
+    }
+    if hidden.selectors.is_empty() && !hidden.asks { return }
+    // One rule each: a selector this engine cannot read then spoils only itself.
+    let css = ""
+    for s in hidden.selectors {
+        css.push(s)
+        css.push("{display:none!important}")
+    }
+    page.tell(a, v, w, "__glubHide(${js.quote(css)},${hidden.asks})")
+}
+fn names_in(m: std.json.Value, key: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let list = js.get(m, key)
+    for i in 0..list.len() { if list.at_view(i) is .Some(n) { if n.as_str() is .Some(s) { out.push(s.clone()) } } }
+    out
+}
+
+// ---------- the interface ----------
+
+fn status(a: glub.App) -> site.Status {
+    glub.peek(a) { c =>
+        let b = c.blocking
+        if !b.on { .Off } else if b.engine != 0 { .Ready } else if b.failure.is_some() { .Failed } else { .Loading }
+    }
+}
+pub fn snapshot(a: glub.App, private: bool) -> site.Blocking needs { win.Win } {
+    let status = status(a)
+    let message = if status == .Failed { glub.peek(a) { c => c.blocking.failure.clone() } ?? "" } else { "" }
+    let updated_at: Option<i64> = .None
+    for f in list_files(glub.peek(a, { c => c.blocking.folder.clone() })) {
+        if files.changed_at(f) is .Some(t) { updated_at = .Some(std.num.max(t.to_i64(), updated_at ?? 0)) }
+    }
+    // Private mode does not show which sites normal mode visits.
+    let sites: Vec<str> = if private { [] } else { glub.peek(a) { c => c.blocking.sites.clone() } }
+    site.Blocking { is_on: is_on(a), status, message, updated_at, sites }
+}
+/// None for pages that are not websites.
+pub fn site_snapshot(a: glub.App, v: view.View) -> Option<site.Protection> needs { std.Unsafe, win.Win } {
+    let .Some(name) = host(page.url(v)) else { return .None }
+    let blocked = view.peek(a, v.id, 0) { s => s.shield.count }
+    .Some(site.Protection { site: address.without_www(name), blocked: blocked.to_u64(), is_on: !is_excepted(a, view.private_of(a, v.id), name), status: status(a) })
+}
+
+pub fn set_on(a: glub.App, on: bool) -> bool needs { std.Unsafe, win.Win } {
+    if is_on(a) == on { return true }
+    if !save(a, on, glub.peek(a, { c => c.blocking.sites.clone() })) { return false }
+    use_engine(a, 0)
+    glub.edit(a) { mut c =>
+        c.blocking.on = on
+        c.blocking.failure = .None
+        c.blocking.reload_when_ready = on
+    }
+    if on {
+        load(a)
+        glub.tell(a, .BlockingChanged)
+    } else { apply(a, true) }
+    true
+}
+/// Turn blocking on or off for the site a page shows, and reload that page and the visible ones of the site.
+pub fn set_site(a: glub.App, v: view.View, on: bool) -> bool needs { std.Unsafe, win.Win } {
+    let .Some(name) = host(page.url(v)) else { return false }
+    let private = view.private_of(a, v.id)
+    if private is .Some(p) {
+        glub.edit(a) { mut c =>
+            let before = if c.blocking.private_name == p { c.blocking.private_sites.clone() } else { Vec.new<str>() }
+            c.blocking.private_name = p.clone()
+            c.blocking.private_sites = changed(before, name, on)
+        }
+    } else {
+        let after = changed(glub.peek(a, { c => c.blocking.sites.clone() }), name, on)
+        if !save(a, is_on(a), after) { return false }
+        glub.edit(a) { mut c => c.blocking.sites = after.clone() }
+    }
+    reload_site(a, private, address.without_www(name), v.id)
+    true
+}
+/// Remove a site from the list in Settings.
+pub fn forget_site(a: glub.App, name: str) -> bool needs { std.Unsafe, win.Win } {
+    let sites = glub.peek(a) { c => c.blocking.sites.clone() }
+    if !sites.contains(name) { return false }
+    let after: Vec<str> = [s.clone() for s in sites if s != name]
+    if !save(a, is_on(a), after) { return false }
+    glub.edit(a) { mut c => c.blocking.sites = after.clone() }
+    reload_site(a, .None, name, 0)
+    true
+}
+fn save(a: glub.App, on: bool, sites: Vec<str>) -> bool needs { win.Win } {
+    let text = js.list([js.quote(s) for s in sites])
+    glub.files_of(a).save_blocking(on, text)
+}
+/// Pages in the background keep playing. `chosen` is the one the user changed, perhaps from the overview.
+fn reload_site(a: glub.App, private: Option<str>, name: str, chosen: u32) needs { std.Unsafe, win.Win } {
+    for id in view.ids(a) {
+        if id == glub.SHELL || (!view.is_visible(a, id) && id != chosen) || view.private_of(a, id) != private { continue }
+        let .Some(v) = view.find(a, id) else { continue }
+        if host(page.url(v)) is .Some(h) { if covers(name, h) { let _ = com.call(v.wv, slot.WV_RELOAD) } }
+    }
+    glub.tell(a, .BlockingChanged)
+}
+
+// ---------- sites ----------
+
+/// The exceptions after one change. Turning a site back on also removes the wider exception that covered it.
+fn changed(sites: Vec<str>, name: str, on: bool) -> Vec<str> {
+    if on { return [s.clone() for s in sites if !covers(s, name)] }
+    let out = sites.clone()
+    let new = address.without_www(name)
+    if !out.contains(new) { out.push(new) }
+    out.sort()
+    out
+}
+/// The host name of a website, in lower case. None for the tour's pages and everything that is not the web.
+fn host(url: str) -> Option<str> {
+    if url.starts_with(page.PRACTICE_ORIGIN) { return .None }
+    let from: u64 = if url.starts_with("https://") { 8 } else if url.starts_with("http://") { 7 } else { return .None }
+    let to = from
+    while to < url.len() && url.byte(to) != '/' && url.byte(to) != '?' && url.byte(to) != '#' { to += 1 }
+    for i in from..to { if url.byte(i) == '@' { from = i + 1 } }
+    let end = from
+    if from < to && url.byte(from) == '[' {
+        while end < to && url.byte(end) != ']' { end += 1 }
+        if end < to { end += 1 }
+    } else {
+        while end < to && url.byte(end) != ':' { end += 1 }
+    }
+    if end == from { .None } else { .Some(std.text.lower(url[from..end])) }
+}
+fn covers(above: str, name: str) -> bool { name == above || name.ends_with(".$above") }
+
+// ---------- lists ----------
+
+fn list_files(folder: str) -> Vec<str> needs { win.Win } {
+    let names: Vec<str> = [f.name.clone() for f in files.list(folder) if !f.is_dir && f.name.ends_with(".txt")]
+    names.sort()
+    [files.join(folder, n) for n in names]
+}
+/// A sign-in page must not replace a list that works.
+fn is_list(text: str) -> bool {
+    let first: u64 = if text.starts_with("\u{feff}") { 3 } else { 0 }
+    if !text[first..text.len()].starts_with("[Adblock") { return false }
+    let rules: u64 = 0
+    let at = first
+    while at < text.len() && rules < 2 {
+        if text.byte(at) != '!' { rules += 1 }
+        while at < text.len() && text.byte(at) != '\n' { at += 1 }
+        at += 1
+    }
+    rules == 2
+}
+
+struct Failed { why: str }
+/// Returns the box of a new engine.
+fn read_lists(folder: str) -> u64 needs { std.Unsafe, win.Win } fails { Failed } {
+    // Still here when reading a list ended the whole program. Set the lists aside, or no start would work again.
+    let mark = files.join(folder, "reading")
+    if files.exists(mark) { for f in list_files(folder) { let _ = try files.rename(f, "${f[0..f.len() - 4]}.bad") } }
+    let texts: Vec<str> = []
+    for f in list_files(folder) {
+        if files.read(f) is .Some(bytes) {
+            let text = std.text.from_utf8_lossy(bytes.view_of())
+            if is_list(text) { texts.push(text) }
+        }
+    }
+    if texts.is_empty() {
+        let _ = try files.remove(mark)
+        fail Failed { why: "There are no block lists on this PC." }
+    }
+    let _ = try files.write(mark, [])
+    let engine = std.hot.box_new_shared(filters.read(texts))
+    let _ = try files.remove(mark)
+    engine
+}
+/// Fetch every list that is missing or old. Returns how many are new.
+fn fetch_lists(folder: str, lists: Vec<List>) -> u64 needs { std.Unsafe, win.Win } fails { Failed } {
+    let new: u64 = 0
+    for l in lists {
+        let file = files.join(folder, l.name)
+        if files.changed_at(file) is .Some(t) {
+            let now = win.wall_clock()
+            if now < t || now - t < MAX_AGE { continue }
+        }
+        let body = net.get(l.url, MAX_LIST, false, { _ => }) catch { net.Failed { why } => fail Failed { why: "The block lists could not be downloaded. $why" } }
+        if !is_list(std.text.from_utf8_lossy(body.view_of())) { fail Failed { why: "The block lists could not be downloaded. The answer was not a list." } }
+        files.make_dirs(folder)
+        if (try keep(file, body)) is .Err(e) { fail Failed { why: "The block lists could not be saved. ${win.explain(e.code)}" } }
+        new += 1
+    }
+    new
+}
+fn keep(file: str, body: [u8]) needs { win.Win } fails { win.Failed } {
+    let part = "${file[0..file.len() - 4]}.part"
+    files.write(part, body)?
+    files.rename(part, file)?
+}

@@ -1,0 +1,239 @@
+/// Where the tiles are, also while they move.
+///
+/// A page keeps its place on the way, also when it goes from one tile to another. Places are kept as parts of the whole,
+/// so a window that gets another size moves nothing. `s.tiles` is what is on screen now, the later ones over the earlier
+/// ones. A tile that just closed has no pane: only its page is still there, below the others.
+namespace desk
+
+/// How long a tile takes to its new place, and all of them to the size of the overview.
+const MOVE_MS: i64 = 280
+/// A new tile lies over the others, and one that closed below them, for a little longer than they move.
+const COVER_MS: i64 = 320
+/// A tile that leaves the screen is gone before it gets to its place there.
+const FADE_MS: i64 = 160
+/// The line around everything.
+const EDGE: f32 = 1.0
+/// From the edge of a tile to its page: the border, and the ground around the page.
+pub const INSET: f32 = 7.0
+/// How far down the tiles go in the overview, which leaves room for the keys below.
+const DOWN: f32 = 40.0
+
+pub struct Stage {
+    /// By page, also for those that are not on screen.
+    at: std.Map<str, Motion> = std.Map.new()
+    opening: Option<Opening> = .None
+    closing: Option<Closing> = .None
+    /// 0 is the tiles in their own size, and 1 the overview.
+    zoom: Zoom = Zoom {}
+    /// Which pages these are. Those of private mode and the tour count up from the same numbers.
+    space: str = ""
+    area: str = ""
+    panes: Vec<str> = []
+    views: Vec<View> = []
+    /// Something is still on its way.
+    is_moving: bool = false
+}
+/// One page on its way.
+@derive(Copy)
+pub struct Motion {
+    from: placement.Rect
+    to: placement.Rect
+    since: i64
+    /// It is not on screen when it gets there.
+    is_hidden: bool = false
+    /// It has no tile.
+    is_loose: bool = false
+    is_opening: bool = false
+}
+/// The tile that a new one comes out of.
+struct Opening { pane: str, way: trail.Way, from: placement.Rect }
+struct Closing { page: str, at: placement.Rect, until: i64 }
+@derive(Copy)
+struct Zoom { from: f64 = 0.0, to: f64 = 0.0, since: i64 = 0 }
+/// Where the host has to show a page. All numbers are the screen's own pixels.
+pub struct View {
+    page: str
+    /// Left, top, right and bottom.
+    box: [i64; 4]
+    /// How large the page is laid out, and how much smaller it is drawn. It has the size its tile ends with, because
+    /// laying it out again in each frame would stutter. What does not fit yet is cut off.
+    size: [i64; 2]
+    scale: f64
+}
+
+/// How far something is on its way after this part of the time. It starts fast and ends slowly.
+pub fn ease(t: f64) -> f64 {
+    if t <= 0.0 { return 0.0 }
+    if t >= 1.0 { return 1.0 }
+    let low = 0.0
+    let high = 1.0
+    for _ in 0..40u64 {
+        let u = (low + high) / 2.0
+        if curve(u, 0.22, 0.36) < t { low = u } else { high = u }
+    }
+    curve((low + high) / 2.0, 1.0, 1.0)
+}
+fn curve(u: f64, a: f64, b: f64) -> f64 { 3.0 * (1.0 - u) * (1.0 - u) * u * a + 3.0 * (1.0 - u) * u * u * b + u * u * u }
+fn between(a: f64, b: f64, share: f64) -> f64 { a + (b - a) * share }
+fn share_of(since: i64, now: i64) -> f64 { ease((now - since).to_f64() / MOVE_MS.to_f64()) }
+/// Where it is now.
+pub fn Motion.place(m: Motion, now: i64) -> placement.Rect {
+    let t = share_of(m.since, now)
+    placement.Rect { x: between(m.from.x, m.to.x, t), y: between(m.from.y, m.to.y, t)
+        width: between(m.from.width, m.to.width, t), height: between(m.from.height, m.to.height, t) }
+}
+fn Motion.is_seen(m: Motion, now: i64) -> bool { !m.is_loose && (!m.is_hidden || now - m.since < FADE_MS) }
+fn Zoom.share(z: Zoom, now: i64) -> f64 { between(z.from, z.to, share_of(z.since, now)) }
+
+// ---------- what a command starts ----------
+
+/// The next tile comes in from this side of the tile in use, and pushes it away.
+fn slide_in(mut s: face.State, way: trail.Way) {
+    s.desk.stage.opening = .None
+    let page = s.trail.tiles.active_page()
+    let .Some(m) = s.desk.stage.at.get_cloned_str(page) else { return }
+    if m.is_loose { return }
+    s.desk.stage.opening = .Some(Opening { pane: "tile-pane-${s.trail.tiles.next}", way, from: m.place(s.now) })
+}
+/// The tile in use is about to close. Its page stays where it is while the others move over it.
+fn leave_behind(mut s: face.State) {
+    s.desk.stage.closing = .None
+    let page = s.trail.tiles.active_page()
+    if s.look.seen.still || s.overview == .Tiles || s.trail.tiles.panes.len() < 2 { return }
+    if is_start(s, page) || s.searched == page { return }
+    for p in placement.view(s.trail, false, s.offset, s.full).places {
+        if p.page == page { s.desk.stage.closing = .Some(Closing { page: page.clone(), at: p.rect, until: s.now + COVER_MS }) }
+    }
+}
+
+// ---------- after every change ----------
+
+fn lay_out(mut s: face.State) {
+    let is_overview = s.overview == .Tiles
+    let view = placement.view(s.trail, is_overview, s.offset, s.full)
+    let old = std.mem.take(mut s.desk.stage.at)
+    // Another set of pages is simply there.
+    if s.desk.stage.space != space(s) { old = std.Map.new() }
+    let is_same_area = s.desk.stage.area == s.trail.active_area
+    let opening = std.mem.replace(mut s.desk.stage.opening, .None)
+    let is_still = s.look.seen.still
+    for id in drawn(s) {
+        let pane = s.trail.tiles.pane_of(id)
+        let to = goal_of(view, id, pane)
+        let was = old.get_cloned_str(id)
+        if was is .Some(w) {
+            if w.is_loose == to.is_loose && w.is_hidden == to.is_hidden && w.to == to.to {
+                s.desk.stage.at.insert(id.clone(), w)
+                continue
+            }
+        }
+        let next = Motion { from: to.to, since: s.now - MOVE_MS, ..to }
+        if opening is .Some(o) && o.pane == pane && !is_overview && !is_still {
+            next = Motion { from: beside(o, to.to), since: s.now, is_opening: true, ..to }
+        } else if was is .Some(w) {
+            // A page that takes over a tile would cross the others on its way there.
+            let takes_over = w.is_loose && is_same_area && s.desk.stage.panes.contains(pane)
+            if !to.is_loose && !takes_over && !is_still { next = Motion { from: w.place(s.now), since: s.now, ..to } }
+        }
+        s.desk.stage.at.insert(id.clone(), next)
+    }
+    s.desk.stage.space = space(s)
+    s.desk.stage.area = s.trail.active_area.clone()
+    s.desk.stage.panes = [id.clone() for id in s.trail.tiles.panes.keys_view()]
+    let to = if is_overview { 1.0 } else { 0.0 }
+    if s.desk.stage.zoom.to != to {
+        let from = if is_still { to } else { s.desk.stage.zoom.share(s.now) }
+        s.desk.stage.zoom = Zoom { from, to, since: s.now }
+    }
+    place_tiles(mut s)
+}
+/// Where a page ends up. `from` and `since` are not set yet.
+fn goal_of(v: placement.View, page: str, pane: str) -> Motion {
+    let rest = placement.Rect {}
+    if pane == "" { return Motion { from: rest, to: placement.Rect { x: -1.0 }, since: 0, is_loose: true } }
+    for p in v.places { if p.pane == pane { return Motion { from: rest, to: p.rect, since: 0 } } }
+    for p in v.beside { if p.pane == pane { return Motion { from: rest, to: p.rect, since: 0 } } }
+    Motion { from: rest, to: placement.Rect { x: 1.0, y: 1.0 }, since: 0, is_hidden: true }
+}
+/// Its edge stays on the edge of the tile that makes room, so the two never cover each other.
+fn beside(o: Opening, to: placement.Rect) -> placement.Rect {
+    match o.way {
+        .Left => placement.Rect { x: o.from.x - to.width, ..to }
+        .Right => placement.Rect { x: o.from.x + o.from.width, ..to }
+        .Up => placement.Rect { y: o.from.y - to.height, ..to }
+        .Down => placement.Rect { y: o.from.y + o.from.height, ..to }
+    }
+}
+
+// ---------- in every frame ----------
+
+/// The part of the window for the tiles, without the line around it and the strip of the tour.
+@derive(Copy)
+struct Area { x: f32, y: f32, w: f32, h: f32 }
+fn area_of(s: face.State) -> Area { Area { x: EDGE, y: EDGE, w: s.wide - EDGE * 2.0, h: s.high - EDGE * 2.0 - s.strip } }
+/// How much smaller the tiles are in the overview.
+fn overview_scale(s: face.State) -> f64 {
+    let (w, h) = (s.wide.to_f64(), s.high.to_f64())
+    std.num.clamp(std.num.min((h - 152.0) / h, (w - 80.0) / w), 0.05, 1.0)
+}
+fn on_screen(s: face.State, r: placement.Rect, zoom: f64) -> [f32; 4] {
+    let a = area_of(s)
+    let k = (1.0 + (overview_scale(s) - 1.0) * zoom).to_f32()
+    let middle = a.x + a.w / 2.0
+    let left = a.x + a.w * r.x.to_f32()
+    let top = a.y + a.h * r.y.to_f32() * k + DOWN * zoom.to_f32()
+    [middle + (left - middle) * k, top, a.w * r.width.to_f32() * k, a.h * r.height.to_f32() * k]
+}
+/// Puts everything where it is at `s.now`.
+fn place_tiles(mut s: face.State) {
+    let now = s.now
+    let zoom = s.desk.stage.zoom.share(now)
+    let scale = 1.0 + (overview_scale(s) - 1.0) * zoom
+    let is_moving = now - s.desk.stage.zoom.since < MOVE_MS
+    let tiles: Vec<face.Tile> = []
+    let views: Vec<View> = []
+    if s.desk.stage.closing is .Some(c) {
+        let is_back = s.trail.tiles.pane_of(c.page) != ""
+        if now >= c.until || s.overview == .Tiles || is_back || !s.pages.contains_str(c.page) { s.desk.stage.closing = .None } else {
+            let at = on_screen(s, c.at, zoom)
+            views.push(view_at(s, c.page, at, c.at, scale))
+            tiles.push(face.Tile { pane: "", page: c.page.clone(), x: at[0], y: at[1], w: at[2], h: at[3] })
+            is_moving = true
+        }
+    }
+    let active = s.page()
+    for is_top in [false, true] {
+        for id in drawn(s) {
+            let .Some(m) = s.desk.stage.at.get_cloned_str(id) else { continue }
+            if (m.is_opening && now - m.since < COVER_MS) != is_top { continue }
+            if now - m.since < MOVE_MS { is_moving = true }
+            if !m.is_seen(now) { continue }
+            let at = on_screen(s, m.place(now), zoom)
+            if at[0] >= s.wide - EDGE || at[1] >= s.high || at[0] + at[2] <= EDGE || at[1] + at[3] <= 0.0 { continue }
+            if s.pages.contains_str(id) { views.push(view_at(s, id, at, m.to, scale)) }
+            let pane = s.trail.tiles.pane_of(id)
+            tiles.push(face.Tile { pane, page: id.clone(), x: at[0], y: at[1], w: at[2], h: at[3], is_active: id == active })
+        }
+    }
+    s.tiles = tiles
+    s.desk.stage.views = views
+    s.desk.stage.is_moving = is_moving
+}
+/// `at` is where the tile is, and `to` where it will be.
+fn view_at(s: face.State, page: str, at: [f32; 4], to: placement.Rect, scale: f64) -> View {
+    let inset = INSET * scale.to_f32()
+    let (left, top) = (pixels(s, at[0] + inset), pixels(s, at[1] + inset))
+    let box = [left, top, pixels(s, at[0] + at[2] - inset), pixels(s, at[1] + at[3] - inset)]
+    let end = on_screen(s, to, 0.0)
+    let wide = pixels(s, end[0] + end[2] - INSET) - pixels(s, end[0] + INSET)
+    let size = [wide, pixels(s, end[1] + end[3] - INSET) - pixels(s, end[1] + INSET)]
+    let is_changing = (at[2] / scale.to_f32() - end[2]).abs() > 1.0 || (at[3] / scale.to_f32() - end[3]).abs() > 1.0
+    for v in s.desk.stage.views {
+        if v.page == page && is_changing { size = [std.num.max(size[0], v.size[0]), std.num.max(size[1], v.size[1])] }
+    }
+    View { page: page.clone(), box, size, scale }
+}
+fn pixels(s: face.State, at: f32) -> i64 { (at.to_f64() * s.desk.scale).round().to_i64() }
+
+/// What the host has to show, the later ones over the earlier ones. Views of other pages are out of sight.
+pub fn views(s: face.State) -> Vec<View> { [View { page: v.page.clone(), ..v } for v in s.desk.stage.views] }

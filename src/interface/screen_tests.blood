@@ -1,0 +1,111 @@
+/// The interface as it is drawn, for the tests of panels: what it says, and presses on it.
+namespace screen_tests
+
+pub fn open(mut s: face.State) -> ui.Scene<face.Msg> {
+    s.is_ready = true
+    let w = ui.Scene.open<face.Msg>(2048, s.wide, s.high)
+    w.prefer(.Instant)
+    step(mut w, mut s)
+    w
+}
+/// Draws until what was scrolled or ringed is drawn too, and gives the keyboard to the control that was asked for.
+pub fn step(mut w: ui.Scene<face.Msg>, mut s: face.State) {
+    let shell = ui.FakeShell {}
+    w.invalidate()
+    for _ in 0..4u64 {
+        let _ = w.step_with(s, mut shell, ui.OutlineText {}, face.draw)
+        kit.follow(mut w, mut s.look)
+        let id = if s.wanted is .Some(name) { named(w, name) } else { ui.Id.none() }
+        if id.is_none() { continue }
+        s.wanted = .None
+        w.input_with(mut s, .Focus { id }, face.draw, face.on)
+    }
+}
+/// The same, but nothing gets the keyboard.
+pub fn frames(mut w: ui.Scene<face.Msg>, mut s: face.State) {
+    let shell = ui.FakeShell {}
+    w.invalidate()
+    for _ in 0..3u64 {
+        let _ = w.step_with(s, mut shell, ui.OutlineText {}, face.draw)
+        kit.follow(mut w, mut s.look)
+    }
+}
+pub fn place(w: ui.Scene<face.Msg>, id: ui.Id) -> ui.Rect { w.rect_of(id) ?? ui.Rect.zero() }
+/// What is written on it, one text after the other.
+pub fn text(w: ui.Scene<face.Msg>) -> str {
+    let out: Vec<u8> = []
+    for i in 0..w.slab.v.decl.len() {
+        let from = w.slab.v.decl.text_at[i].to_u64()
+        if w.slab.v.decl.text_len[i] == 0 { continue }
+        for n in from..from + w.slab.v.decl.text_len[i].to_u64() { out.push(w.slab.v.decl.bytes.items[n]) }
+        out.push(32)
+    }
+    std.text.from_utf8_lossy(out)
+}
+pub fn shows(w: ui.Scene<face.Msg>, words: str) -> bool { text(w).contains(words) }
+pub fn has(w: ui.Scene<face.Msg>, name: str) -> bool { !named(w, name).is_none() }
+/// The control that has the keyboard is the one with this name.
+pub fn is_on(w: ui.Scene<face.Msg>, name: str) -> bool { has(w, name) && w.focused() == named(w, name) }
+pub fn press(mut w: ui.Scene<face.Msg>, mut s: face.State, name: str) {
+    let id = named(w, name)
+    assert !id.is_none()
+    press_on(mut w, mut s, id)
+}
+pub fn press_on(mut w: ui.Scene<face.Msg>, mut s: face.State, id: ui.Id) {
+    let r = place(w, id)
+    press_at(mut w, mut s, r.x + r.w / 2.0, r.y + r.h / 2.0)
+}
+pub fn press_at(mut w: ui.Scene<face.Msg>, mut s: face.State, x: f32, y: f32) {
+    w.input_with(mut s, .Move { x, y }, face.draw, face.on)
+    w.input_with(mut s, .Down { x, y }, face.draw, face.on)
+    w.input_with(mut s, .Up { x, y }, face.draw, face.on)
+    step(mut w, mut s)
+}
+/// Tab, as the layer hands it on. What has the keyboard then.
+pub fn tab(mut w: ui.Scene<face.Msg>, mut s: face.State) -> ui.Id {
+    let t = dialog_keys.press(mut w, mut s, commands.Key { name: "Tab" })
+    frames(mut w, mut s)
+    for i in t.then { w.input_with(mut s, i, face.draw, face.on) }
+    frames(mut w, mut s)
+    w.focused()
+}
+/// The control with this name, or none. Of two with the same name it is the one inside `within`, if
+/// that is given.
+pub fn named(scene: ui.Scene<face.Msg>, name: str, within: ui.Id = ui.Id.none()) -> ui.Id {
+    for m in scene.slab.v.decl.marks {
+        let i = m.node.to_u64()
+        if !is_control(scene, i) || !(within.is_none() || kit.is_inside(scene, scene.slab.v.decl.id[i],
+            (scene.slab.v.decl.find(within) ?? 0).to_u64())) { continue }
+        let (at, long): (u32, u32) = if m.extra == ui.engine.MARK_LABEL { (m.value_at, m.value_len) } else { m.field_label ?? (0, 0) }
+        if long.to_u64() != name.len() { continue }
+        let same = true
+        for n in 0..name.len() { if scene.slab.v.decl.bytes.items[at.to_u64() + n] != name.byte(n) { same = false } }
+        if same { return scene.slab.v.decl.id[i] }
+    }
+    ui.Id.none()
+}
+fn is_option(scene: ui.Scene<face.Msg>, i: u64) -> bool {
+    let up = scene.slab.v.decl.parent[i]
+    up != ui.NO_NODE && scene.slab.v.decl.id[i] == scene.slab.v.decl.id[up.to_u64()].child(kit.OPTION)
+}
+fn is_control(scene: ui.Scene<face.Msg>, i: u64) -> bool {
+    if scene.slab.v.decl.kind[i] is .Scroll || kit.is_backdrop(scene, i) || is_option(scene, i) { return false }
+    if !(scene.slab.v.decl.kind[i] is .Button) && scene.slab.v.decl.msg[i] is .None { return false }
+    for m in scene.slab.v.decl.marks {
+        let off = m.node.to_u64()
+        if (m.flags & ui.DISABLED) != 0 && off <= i && i < scene.slab.v.decl.end[off].to_u64() { return false }
+        // See `no_stop`.
+        if off == i && kit.is_no_stop(m) { return false }
+    }
+    true
+}
+/// What it asked of the rest of Glub since the last time.
+pub fn asked(mut s: face.State) -> Vec<ask.Ask> {
+    let out: Vec<ask.Ask> = []
+    for d in s.todo { if d is .Ask(q) { out.push(q.clone()) } }
+    s.todo = []
+    out
+}
+pub fn key(name: str, is_repeat: bool = false, ctrl: bool = false) -> commands.Key {
+    commands.Key { name: name.clone(), is_repeat, ctrl }
+}

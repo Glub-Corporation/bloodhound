@@ -1,0 +1,19 @@
+namespace net
+
+test "only https addresses are accepted" {
+    let .Some(a) = split("https://github.com/a/b?c=1", true) else { assert(false); return }
+    assert(a.is_secure && a.host == "github.com" && a.port == 443 && a.path == "/a/b?c=1")
+    for bad in ["http://github.com/a", "http://127.0.0.1.example.com/a", "file:///c:/a", "https://", "https://me@host/a", "github.com/a"] {
+        assert(split(bad, true).is_none())
+    }
+    assert(split("http://127.0.0.1:80/a", true).is_some())
+    assert(split("http://127.0.0.1:80/a", false).is_none())
+}
+
+test "hashes" {
+    provide { std.Unsafe } {
+        provide { win.Win } {
+            assert(sha256(std.bytes.of_str("abc")) == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
+        }
+    }
+}

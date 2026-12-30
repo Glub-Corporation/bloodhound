@@ -1,0 +1,430 @@
+/// What a site may use: its permissions, its questions, and ad blocking on it.
+namespace site_panel
+
+pub struct State {
+    /// The page it is about. Set this before `open`.
+    page: str = ""
+    /// Every answer that is remembered, for all sites. None until it is known.
+    remembered: Option<Vec<site.Remembered>> = .None
+    protection: Option<site.Protection> = .None
+    /// What came of the last change.
+    notice: str = ""
+    /// Goes up each time the panel opens, so that the clock of the time before stops.
+    turn: u64 = 0
+    /// Answers that are still out after "Ask for all", and whether all of them were yes so far.
+    resetting: u64 = 0
+    was_reset: bool = true
+    prompt: site.Prompt = site.no_prompt()
+}
+@derive(Eq)
+pub enum Msg {
+    Protect(bool)
+    AskForAll
+    Choose { permission: site.Permission, at: u64 }
+    /// A press on the words beside a list gives the list the keyboard.
+    Point(site.Permission)
+    Refresh(u64)
+    Answer(site.Answer)
+    /// A press on the question of a site, beside its answers.
+    TakeKeyboard
+    /// Nothing changes but the look of the answers.
+    Ready
+}
+
+// ---------- the panel ----------
+
+/// A fresh one, for when it opens.
+pub fn open(mut s: face.State) {
+    s.site.protection = .None
+    s.site.notice = ""
+    s.site.resetting = 0
+    s.site.turn += 1
+    watch(mut s)
+    refresh(mut s)
+}
+/// Call this whenever another page is in use or its address changed: it may use something else.
+pub fn watch(mut s: face.State) {
+    s.watched = controls(s, s.page())
+    // Asked only when there is a website. The host has to open a page out of sight to find out.
+    let is_needed = is_website(s, s.page()) || s.panel == .Site && is_website(s, s.site.page)
+    if is_needed && !s.is_private() { s.ask(.Remembered) }
+}
+fn is_website(s: face.State, page: str) -> bool { read(s, page, []).is_some() }
+fn controls(s: face.State, page: str) -> Option<site.Controls> {
+    if s.is_private() { return read(s, page, []) }
+    let .Some(all) = s.site.remembered else { return .None }
+    read(s, page, all)
+}
+fn read(s: face.State, page: str, all: Vec<site.Remembered>) -> Option<site.Controls> {
+    let .Some(n) = s.trail.page(page) else { return .None }
+    if n.is_start { .None } else { site.controls(n.url, s.is_private(), all) }
+}
+fn refresh(mut s: face.State) {
+    look_again(mut s)
+    s.after(site.REFRESH_MS, .Site(.Refresh(s.site.turn)))
+}
+
+fn look_again(mut s: face.State) { s.ask(.Protection { page: s.site.page.clone(), by_key: false }) }
+
+pub fn on(mut s: face.State, move m: Msg) {
+    match move m {
+        .Protect(is_on) => s.ask(.Protect { page: s.site.page.clone(), is_on, by_key: .None })
+        .AskForAll => {
+            s.site.resetting = site.REMEMBERED.len()
+            s.site.was_reset = true
+            for p in site.REMEMBERED { decide(mut s, p, .Ask) }
+        }
+        .Choose { permission, at } => {
+            s.site.resetting = 0
+            decide(mut s, permission, site.DECISIONS[at])
+        }
+        .Point(p) => s.focus(name_of(p))
+        .Refresh(turn) => if turn == s.site.turn && s.panel == .Site { refresh(mut s) }
+        .Answer(a) => {
+            take_keyboard(mut s)
+            answer(mut s, a)
+        }
+        .TakeKeyboard => take_keyboard(mut s)
+        .Ready => {}
+    }
+}
+fn decide(mut s: face.State, p: site.Permission, d: site.Decision) {
+    let .Some(c) = controls(s, s.site.page) else { return }
+    if c.is_private { return }
+    s.ask(.Remember { origin: c.origin, permission: p, decision: d })
+}
+fn name_of(p: site.Permission) -> str { "${p.words().label} permission" }
+
+pub fn heard(mut s: face.State, move h: ask.Heard) {
+    match move h {
+        .Requests(all) => {
+            s.requests = all
+            show_request(mut s)
+        }
+        .PermissionsChanged => watch(mut s)
+        .BlockingChanged => if s.panel == .Site { look_again(mut s) }
+        .Remembered(all) => {
+            s.site.remembered = .Some(all)
+            s.watched = controls(s, s.page())
+        }
+        .PermissionSet { ok, .. } => {
+            if s.site.resetting == 0 {
+                if !ok { s.site.notice = site.after_choice(ok) }
+                return
+            }
+            s.site.resetting -= 1
+            if !ok { s.site.was_reset = false }
+            if s.site.resetting == 0 { s.site.notice = site.after_reset(s.site.was_reset) }
+        }
+        .Protection { page, by_key, now } => {
+            if by_key { switch_with(mut s, page, now) } else if page == s.site.page { s.site.protection = now }
+        }
+        .Protected { is_on, by_key, ok } => {
+            if by_key is .Some(name) { s.say(site.switched(name, is_on, ok)) } else { s.site.notice = site.after_switch(ok) }
+        }
+        _ => {}
+    }
+}
+/// Switches ad blocking for the site of the page in use without the panel, and says what came of it.
+pub fn toggle_blocking(mut s: face.State) {
+    let page = s.page()
+    if is_website(s, page) { s.ask(.Protection { page, by_key: true }) }
+    else { switch_with(mut s, page, .None) }
+}
+fn switch_with(mut s: face.State, page: str, p: Option<site.Protection>) {
+    match site.switch(p) {
+        .Say(text) => s.say(text)
+        .Set(is_on) => {
+            let name = if p is .Some(p) { p.site.clone() } else { "" }
+            s.ask(.Protect { page: page.clone(), is_on, by_key: .Some(name) })
+        }
+    }
+}
+/// The keys of its own, after those that every dialog has. False when it has no use for this one. While the question of
+/// a site has the keyboard, they are for that.
+pub fn key(mut s: face.State, k: commands.Key) -> bool { s.is_answering && request_key(mut s, k) }
+
+pub fn draw(mut v: ui.View<face.Msg>, s: face.State) {
+    let l = s.look
+    let wide = std.num.min(640.0, s.wide - 48.0)
+    let high = std.num.min(768.0, s.high - 48.0)
+    let c = controls(s, s.site.page)
+    let p = s.site.protection
+    let look = kit.Panel { title: "Site controls", icon: "", w: .Fixed { pt: wide }, max_h: high, radius: kit.RADIUS_LG
+        bare: true }
+    kit.backdrop(mut v, "site", l, .Close) { mut v =>
+        kit.panel(mut v, "panel", look, l) { mut v =>
+            kit.top_bar(mut v, look.w, l) { mut v => header(mut v, c, p, wide, l) }
+            if p is .Some(p) { protection(mut v, p, l) }
+            if c is .Some(c) {
+                connection(mut v, c, wide, l)
+                permissions(mut v, s, c, wide)
+            } else if p.is_none() {
+                v.row("loading", ui.Box { min_h: 288.0, align: .Center, justify: .Center }) { mut v =>
+                    v.text("text", site.LOADING, v.style(kit.words(l.muted, kit.NORMAL, 19.5)))
+                }
+            }
+            if s.site.notice != "" {
+                let pad = ui.Insets { left: 16.0, top: 0.0, right: 16.0, bottom: 9.6 }
+                v.col("notice", ui.Box { align: .Center, pad }) { mut v =>
+                    kit.block(mut v, "text", s.site.notice, kit.words(l.muted, kit.TINY, 16.5), wide - 34.0)
+                    v.describe_live_polite()
+                }
+            }
+            kit.key_hints(mut v, site.HINTS, l)
+        }
+    }
+}
+/// The panel is a little darker further down, and what lies on it is mixed with it here.
+fn ground(l: theme.Look, at: f64) -> u32 { theme.mix(kit.panel_top(l), kit.panel_low(l), at) }
+fn header(mut v: ui.View<face.Msg>, c: Option<site.Controls>, p: Option<site.Protection>, wide: f32, l: theme.Look) {
+    let base = theme.mix(kit.bar_ground(l), l.accent, 0.09)
+    let bg = theme.mix(base, l.accent, 0.08)
+    let box = v.style(ui.Style { bg: .Some(kit.color(bg)), border: .Some(kit.over(bg, l.accent, 0.26)), border_w: 1.0
+        radius: 11.2 })
+    let name = kit.words(l.text, kit.LARGE, 19.2)
+    let text = kit.cut(mut v, site.heading(c, p), name.font, wide - 34.0 - 48.8)
+    v.row("name", ui.Box { gap: 12.0, align: .Center, pad: ui.Insets.xy(16.0, 9.3) }) { mut v =>
+        v.row("mark", ui.Box { w: .Fixed { pt: 36.8 }, h: .Fixed { pt: 36.8 }, align: .Center, justify: .Center
+            style: box }) { mut v =>
+            shield(mut v, site.is_safe(c, p), l)
+        }
+        v.col("words", ui.Box { w: .Hug, gap: 1.3 }) { mut v =>
+            kit.heading(mut v, "kicker", site.kicker(c), l.muted, 0.0, 0.65)
+            v.text("title", text, v.style(name))
+            v.describe_heading()
+        }
+    }
+}
+fn shield(mut v: ui.View<face.Msg>, is_on: bool, l: theme.Look) {
+    kit.symbol(mut v, "shield", if is_on { "icon:shield-check" } else { "icon:shield-off" }, 16.0, l.accent)
+    v.decorative()
+}
+/// A name with a line under it.
+fn two_lines(mut v: ui.View<face.Msg>, title: str, about: str, room: f32, l: theme.Look) {
+    let quiet = kit.words(l.muted, kit.SMALL, 18.0)
+    let text = kit.cut(mut v, about, quiet.font, room)
+    v.col("words", ui.Box { gap: 1.6 }) { mut v =>
+        v.text("title", title, v.style(kit.words(l.text, kit.NORMAL, 19.5, ui.FACE_BOLD)))
+        v.text("about", text, v.style(quiet))
+    }
+}
+fn protection(mut v: ui.View<face.Msg>, p: site.Protection, l: theme.Look) {
+    let from = theme.mix(ground(l, 0.07), l.good, 0.045)
+    let to = theme.mix(ground(l, 0.16), l.good, 0.045)
+    let box = v.style(ui.Style { bg: .Some(kit.color(to))
+        gradient: .Some(ui.Gradient { from: kit.color(from), to: kit.color(to), vertical: true }) })
+    let edge = v.style(ui.Style { bg: .Some(kit.over(from, l.good, 0.2)) })
+    v.col("protection", ui.Box { style: box }) { mut v =>
+        v.rect("above", ui.Box { h: .Fixed { pt: 1.0 }, style: edge })
+        v.row("in", ui.Box { gap: 16.0, align: .Center, pad: ui.Insets.xy(16.0, 13.6) }) { mut v =>
+            v.row("what", ui.Box { gap: 12.0, align: .Center }) { mut v =>
+                shield(mut v, p.is_blocking(), l)
+                two_lines(mut v, p.title(), p.text(), 440.0, l)
+            }
+            kit.button(mut v, "switch", p.button(), .Light, l, .Site(.Protect(!p.is_on)), p.status == .Ready)
+        }
+        v.rect("under", ui.Box { h: .Fixed { pt: 1.0 }, style: edge })
+    }
+}
+fn connection(mut v: ui.View<face.Msg>, c: site.Controls, wide: f32, l: theme.Look) {
+    let bg = theme.mix(ground(l, 0.22), l.deep, 0.76)
+    let box = v.style(ui.Style { bg: .Some(kit.color(bg)), border: .Some(kit.border_on(bg, l)), border_w: 1.0
+        radius: kit.RADIUS_MD })
+    v.col("around", ui.Box { pad: ui.Insets { left: 16.0, top: 16.0, right: 16.0, bottom: 0.0 } }) { mut v =>
+        v.row("connection", ui.Box { gap: 12.0, align: .Center, style: box, pad: ui.Insets.all(13.8) }) { mut v =>
+            kit.symbol(mut v, "lock", "icon:lock-keyhole", 16.8, l.accent)
+            v.decorative()
+            two_lines(mut v, c.connection(), c.origin, wide - 34.0 - 27.6 - 28.8, l)
+        }
+    }
+}
+fn permissions(mut v: ui.View<face.Msg>, s: face.State, c: site.Controls, wide: f32) {
+    let l = s.look
+    let from = kit.color(theme.mix(ground(l, 0.27), l.deep, 0.46))
+    let to = kit.color(theme.mix(ground(l, 0.93), l.deep, 0.46))
+    let box = v.style(ui.Style { bg: .Some(to), gradient: .Some(ui.Gradient { from, to, vertical: true }) })
+    v.col("permissions", ui.Box { h: .Fill, style: box }) { mut v =>
+        kit.scroll(mut v, "list", l, ui.Insets { left: 16.0, top: 15.0, right: 16.0, bottom: 16.0 }, 11.2, .Fill) { mut v =>
+            let room = wide - 34.0 - kit.bar_room(v, l) - if c.is_private { 0.0 } else { 115.0 }
+            v.row("heading", ui.Box { gap: 16.0, align: .Start }) { mut v =>
+                v.col("words", ui.Box { gap: 2.4 }) { mut v =>
+                    v.text("title", site.PERMISSIONS, v.style(kit.words(l.text, kit.MEDIUM, 20.0)))
+                    v.describe_heading()
+                    kit.block(mut v, "about", c.about(), kit.words(l.muted, kit.SMALL, 18.0), room)
+                }
+                if !c.is_private {
+                    kit.button(mut v, "reset", site.RESET, .Light, l, .Site(.AskForAll), true, "icon:rotate-ccw")
+                }
+            }
+            if !c.settings.is_empty() {
+                kit.joined(mut v, "rows", l, 25.6, 0.0, { mut v => rows(mut v, s, c.settings) }, 0.0, 21.6)
+                // Room to scroll to the open list of one of the last rows.
+                let low = room_for_list(c, s.list)
+                if low > 0.0 { v.spacer("low", .Fixed { pt: 0.0 }, .Fixed { pt: low }) }
+            }
+        }
+    }
+}
+/// From one row to the next.
+const ROW: f32 = 63.4
+/// What comes later lies on top, so the row with the open list has to come last. That is why each row has its place by
+/// itself, and not after the one before.
+fn rows(mut v: ui.View<face.Msg>, s: face.State, all: Vec<site.Setting>) {
+    let open: Option<u64> = .None
+    v.stack("all", ui.Box { h: .Hug }) { mut v =>
+        for i in 0..all.len() {
+            if name_of(all[i].permission) == s.list { open = .Some(i) } else { place(mut v, s, all[i], i) }
+        }
+        if open is .Some(i) { place(mut v, s, all[i], i) }
+    }
+}
+fn place(mut v: ui.View<face.Msg>, s: face.State, one: site.Setting, at: u64) {
+    v.col(one.permission.words().label, ui.Box { h: .Hug }) { mut v =>
+        v.spacer("above", .Fixed { pt: 0.0 }, .Fixed { pt: at.to_f32() * ROW })
+        row(mut v, s, one)
+    }
+}
+fn room_for_list(c: site.Controls, open: str) -> f32 {
+    let below = c.settings.len()
+    for one in c.settings {
+        below -= 1
+        if name_of(one.permission) == open { return std.num.max(82.0 - below.to_f32() * ROW, 0.0) }
+    }
+    0.0
+}
+fn row(mut v: ui.View<face.Msg>, s: face.State, one: site.Setting) {
+    let l = s.look
+    let w = one.permission.words()
+    let field = v.scope_id().child(w.label).child("row").child("place").child("choice").child("field")
+    let has_keyboard = l.seen.focus == field
+    kit.row(mut v, w.label, w.label, .Ruled, has_keyboard, l, .Site(.Point(one.permission))) { mut v =>
+        kit.round_icon(mut v, "icon", w.icon, l.accent, has_keyboard, l, 28.8, 14.4)
+        v.col("words", ui.Box {}) { mut v =>
+            let bold = kit.words(l.text, kit.NORMAL, 19.5, ui.FACE_BOLD)
+            let long = v.measure_text(w.label, bold.font)
+            v.stack("title", ui.Box { w: .Hug, h: .Hug }) { mut v =>
+                v.text("in", w.label, v.style(bold))
+                if has_keyboard {
+                    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, 18.4, long, 1.0)
+                        fill: kit.over(kit.floor(l), l.accent, 0.72) })
+                }
+            }
+            v.text("about", w.description, v.style(kit.words(l.muted, kit.TINY, 16.5)))
+        }
+        let at: u64 = match one.decision { .Ask => 0, .Allow => 1, .Block => 2 }
+        // Its open list lies over the rows below, so the place for it stays as high as the field.
+        v.col("place", ui.Box { w: .Fixed { pt: 86.4 }, h: .Fixed { pt: 20.0 }, gap: 4.0 }) { mut v =>
+            face.choice(mut v, s, "choice", name_of(one.permission), [d.label() for d in site.DECISIONS], at,
+                { at => .Site(.Choose { permission: one.permission, at }) }, true, .Fill, true)
+        }
+    }
+    // Its list is the stop.
+    kit.no_stop(mut v)
+}
+
+// ---------- a site asks ----------
+
+/// Alt+P gives the keyboard to the question of a site, on the answer that changes nothing. It never takes it by itself,
+/// so nothing typed into a page can answer it.
+pub fn take_keyboard(mut s: face.State) {
+    if s.requests.is_empty() || s.is_answering { return }
+    s.is_answering = true
+    s.focus(site.Answer.NotNow.label())
+}
+fn show_request(mut s: face.State) {
+    let id: Option<u64> = if s.requests.is_empty() { .None } else { .Some(s.requests[0].id) }
+    if s.site.prompt.show(id, s.now) {
+        if s.site.prompt.wake(s.now) is .Some(at) { s.after(at - s.now, .Site(.Ready)) }
+        // Another question took the place of the last one: start again on the safe answer.
+        if s.is_answering { s.focus(site.Answer.NotNow.label()) }
+    }
+    if id.is_none() && s.is_answering {
+        s.is_answering = false
+        desk.give_back(mut s)
+    }
+}
+fn answer(mut s: face.State, a: site.Answer) {
+    // It was meant for something else, for example the rest of a double click on the question before.
+    if s.requests.is_empty() || !s.site.prompt.is_ready(s.now) { return }
+    s.ask(.Answer { request: s.requests[0].id, answer: a })
+}
+/// While the question has the keyboard, ask this before the keys that every dialog has: a key that is held down since
+/// before does not press an answer.
+pub fn request_key_first(mut s: face.State, k: commands.Key) -> bool { k.is_repeat && (k.name == "Enter" || k.name == " ") }
+/// The keys of the question, after those that every dialog has.
+pub fn request_key(mut s: face.State, k: commands.Key) -> bool {
+    if k.name == "Escape" { answer(mut s, .NotNow) } else if !k.is_repeat { return false }
+    true
+}
+
+/// The question of a site, in the corner, and the sign of what the site in use may use.
+pub fn draw_request(mut v: ui.View<face.Msg>, s: face.State) {
+    draw_sign(mut v, s)
+    if s.requests.is_empty() { return }
+    let r = s.requests[0]
+    let l = s.look
+    let wide = std.num.min(480.0, s.wide - 32.0)
+    let look = kit.Panel { title: "Site permission request", icon: "", w: .Fixed { pt: wide }, radius: kit.RADIUS_MD
+        bare: true }
+    let bg = theme.mix(kit.panel_top(l), l.accent, 0.075)
+    let box = v.style(ui.Style { bg: .Some(kit.color(bg)), radius: 11.2 })
+    // On the left, because a download shows itself on the right.
+    kit.at_edge(mut v, "asks", .BottomLeft, 24.0) { mut v =>
+        kit.panel(mut v, "card", look, l) { mut v =>
+            v.col("in", ui.Box { gap: 12.8, pad: ui.Insets.all(14.4) }) { mut v =>
+                v.row("what", ui.Box { gap: 12.8, align: .Start }) { mut v =>
+                    v.row("icon", ui.Box { w: .Fixed { pt: 35.2 }, h: .Fixed { pt: 35.2 }, align: .Center, justify: .Center
+                        style: box }) { mut v =>
+                        kit.symbol(mut v, "in", r.permission.words().icon, 16.0, l.mark)
+                        v.decorative()
+                    }
+                    request_words(mut v, r, s.requests.len() - 1, wide - 91.6, l)
+                }
+                let sleepy = v.style(ui.Style { opacity: if s.site.prompt.is_ready(s.now) { 1.0 } else { 0.55 } })
+                v.row("answers", ui.Box { gap: 6.4, justify: .Center, style: sleepy
+                    pad: ui.Insets { left: 48.0, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+                    for a in r.answers() { kit.button(mut v, a.label(), a.label(), .Reply, l, .Site(.Answer(a))) }
+                }
+                v.col("keys", ui.Box { gap: 10.4 }) { mut v =>
+                    kit.line(mut v, "line", l)
+                    kit.key_row(mut v, "in", site.request_hints(s.is_answering), 23.2, l)
+                }
+            }
+            v.on_click(.Site(.TakeKeyboard))
+            kit.no_stop(mut v)
+        }
+    }
+}
+fn request_words(mut v: ui.View<face.Msg>, r: site.Request, waiting: u64, room: f32, l: theme.Look) {
+    v.col("words", ui.Box { gap: 2.4 }) { mut v =>
+        // The whole address, however long: its end says whose it is.
+        kit.block(mut v, "who", site.name(r.origin), kit.words(l.text, kit.NORMAL, 19.5, ui.FACE_BOLD), room)
+        let lines = r.lines(waiting)
+        for i in 0..lines.len() { kit.block(mut v, "line$i", lines[i], kit.words(l.muted, kit.SMALL, 18.0), room) }
+    }
+}
+/// What the site in use may use to watch the person. Only while its page can be seen.
+fn draw_sign(mut v: ui.View<face.Msg>, s: face.State) {
+    let .Some(c) = s.watched else { return }
+    if s.overview != .Closed || s.panel == .Site { return }
+    let all = site.watching(c)
+    if all.is_empty() { return }
+    let l = s.look
+    let bg = theme.mix(l.ground, l.canvas, 0.88)
+    let round = v.style(ui.Style { bg: .Some(kit.color(l.good)), radius: 3.35 })
+    let ring = ui.PaintRect { at: ui.Rect.new(-3.2, -3.2, 13.1, 13.1), fill: ui.Color.clear(), radius: 6.55, border_w: 3.2
+        border_color: kit.over(bg, l.good, 0.12) }
+    let box = v.style(ui.Style { bg: .Some(kit.color(l.canvas, 0.88)), border: .Some(kit.over(bg, l.good, 0.28))
+        border_w: 1.0, radius: 13.0
+        shadow_blur: 28.0, shadow_dy: 8.0, shadow_alpha: 0.24 * l.depth, overlay: true, blocks_input: false })
+    kit.at_edge(mut v, "watching", .TopRight, 12.0) { mut v =>
+        v.row("sign", ui.Box { w: .Hug, gap: 5.6, align: .Center, style: box, pad: ui.Insets.xy(9.0, 6.6) }) { mut v =>
+            v.row("dot", ui.Box { w: .Fixed { pt: 6.7 }, h: .Fixed { pt: 6.7 }, style: round }) { mut v =>
+                let _ = v.paint_rect(ring)
+            }
+            for p in all { kit.symbol(mut v, p.words().label, p.words().icon, 12.5, l.good) }
+        }
+        v.describe_label(site.watching_text(c))
+    }
+}

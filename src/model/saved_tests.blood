@@ -1,0 +1,410 @@
+namespace saved
+
+/// A saved file in the parts that the cases change. A part that is "" is left out.
+priv struct File {
+    nodes: Vec<str>
+    roots: str = r#"["trail-1"]"#
+    active: str = r#""trail-2""#
+    next: str = "3"
+    areas: str = r#"{"area-1":{"id":"area-1","title":"Default","icon":null,"rootIds":["trail-1"],"activeNodeId":"trail-2","isCollapsed":false,"createdAt":1}}"#
+    area_ids: str = r#"["area-1"]"#
+    active_area: str = r#""area-1""#
+    next_area: str = "2"
+    tiles: str = ONE_TILE
+    /// More of it, such as `"closed":[]`.
+    more: str = ""
+}
+const ONE_TILE: str = r#"{"activePaneId":"tile-pane-1","columnIds":["tile-column-1"],"columns":{"tile-column-1":{"activePaneId":"tile-pane-1","id":"tile-column-1","paneIds":["tile-pane-1"]}},"nextPaneNumber":2,"panes":{"tile-pane-1":{"createdAt":1,"id":"tile-pane-1","trailId":"trail-2"}}}"#
+const ROOT: str = r#"{"id":"trail-1","kind":"page","title":"Root","titleSource":"metadata","note":"Root note","url":"https://root.test","favicon":null,"icon":null,"parentId":null,"children":["trail-2"],"isActive":false,"isCollapsed":false,"createdAt":1}"#
+const CHILD: str = r#"{"id":"trail-2","kind":"page","title":"Child","titleSource":"metadata","note":"","url":"https://child.test","favicon":"https://child.test/favicon.ico","icon":null,"parentId":"trail-1","children":[],"isActive":true,"isCollapsed":true,"createdAt":2}"#
+const FOLDER: str = r#"{"id":"trail-10","kind":"folder","title":"Reading","titleSource":"custom","url":null,"favicon":null,"icon":"folder","parentId":null,"children":["trail-11"],"isActive":false,"isCollapsed":false,"createdAt":10}"#
+
+/// A page as the first versions wrote it, without what came later.
+priv fn page(id: str, parent: str, children: str) -> str {
+    let up = if parent == "" { "null" } else { js.quote(parent) }
+    "{\"id\":\"$id\",\"url\":\"https://$id.test\",\"title\":\"$id\",\"favicon\":null,\"parentId\":$up,\"children\":[$children],\"isActive\":false,\"isCollapsed\":false,\"createdAt\":9}"
+}
+priv fn file() -> File { File { nodes: [ROOT.clone(), CHILD.clone()] } }
+priv fn area_text(id: str, title: str, roots: str, active: str) -> str {
+    "\"$id\":{\"id\":\"$id\",\"title\":\"$title\",\"icon\":\"scope\",\"rootIds\":[$roots],\"activeNodeId\":\"$active\",\"isCollapsed\":false,\"createdAt\":2}"
+}
+/// Two Workspaces, and a folder in the second.
+priv fn with_folder() -> File {
+    let first = area_text("area-1", "Default", r#""trail-1""#, "trail-1")
+    let second = area_text("area-2", "Research", r#""trail-10""#, "trail-11")
+    File {
+        nodes: [ROOT.clone(), CHILD.clone(), FOLDER.clone(), page("trail-11", "trail-10", "")]
+        roots: r#"["trail-10"]"#, active: r#""trail-11""#, next: "12", areas: "{$first,$second}"
+        area_ids: r#"["area-1","area-2"]"#, active_area: r#""area-2""#, next_area: "3"
+    }
+}
+priv fn without_areas(move f: File) -> File { File { areas: "", area_ids: "", active_area: "", next_area: "", ..f } }
+priv fn File.text(f: File) -> str {
+    let nodes = [js.quote(js.str(js.parse(n), "id")) for n in f.nodes]
+    for i in 0..nodes.len() { nodes[i] = "${nodes[i]}:${f.nodes[i]}" }
+    let parts = [["areas", f.areas.clone()], ["areaIds", f.area_ids.clone()], ["activeAreaId", f.active_area.clone()]
+        ["nextAreaNumber", f.next_area.clone()], ["activeNodeId", f.active.clone()], ["nextNodeNumber", f.next.clone()]
+        ["rootIds", f.roots.clone()], ["nodes", "{${std.text.join(nodes, ",")}}"], ["tileLayout", f.tiles.clone()]]
+    let out = [js.quote(p[0]) for p in parts if p[1] != ""]
+    let i: u64 = 0
+    for p in parts { if p[1] != "" { out[i] = "${out[i]}:${p[1]}"; i += 1 } }
+    if f.more != "" { out.push(f.more.clone()) }
+    "{${std.text.join(out, ",")}}"
+}
+priv fn google() -> search.Setting { search.default_setting() }
+priv fn open(f: File) -> trail.State { read(f.text(), google()) ?? trail.new_state() }
+priv fn is_refused(f: File) -> bool { f.text() != file().text() && read(f.text(), google()).is_none() }
+priv fn node_of(s: trail.State, id: str) -> trail.Node { s.nodes.get_cloned_str(id) ?? trail.Node { id: "", title: "missing" } }
+priv fn area_of(s: trail.State, id: str) -> trail.Area { s.areas.get_cloned_str(id) ?? trail.Area { id: "", title: "missing" } }
+
+test "a saved file has the names and the nulls that older versions expect" {
+    let s = open(file())
+    s.nodes.modify("trail-1") { mut n => n.is_start = true }
+    let want = r#"{"areas":{"area-1":{"id":"area-1","title":"Default","icon":null,"rootIds":["trail-1"],"activeNodeId":"trail-2","isCollapsed":false,"createdAt":1,"tileLayout":TILES}},"areaIds":["area-1"],"activeAreaId":"area-1","nextAreaNumber":2,"activeNodeId":"trail-2","nextNodeNumber":3,"linkBehaviorExclusions":[],"stashedTiles":[],"tileLayout":TILES,"nodes":{"trail-2":{"id":"trail-2","kind":"page","url":"https://child.test","title":"Child","titleSource":"metadata","note":"","favicon":"https://child.test/favicon.ico","icon":null,"parentId":"trail-1","children":[],"isActive":true,"isCollapsed":true,"createdAt":2,"previewImage":null,"openLinksInCurrentTrail":false},"trail-1":{"id":"trail-1","kind":"page","url":"https://root.test","title":"Root","titleSource":"metadata","note":"Root note","favicon":null,"icon":null,"parentId":null,"children":["trail-2"],"isActive":false,"isCollapsed":false,"createdAt":1,"previewImage":null,"openLinksInCurrentTrail":false,"isStartPage":true}},"rootIds":["trail-1"],"closed":[]}"#
+    assert write(s) == want.replace("TILES", ONE_TILE)
+}
+test "a folder is written without an address, a closed page without its picture" {
+    let folder = trail.Node { id: "trail-1", title: "F", is_folder: true, has_own_title: true }
+    let page = trail.Node { id: "trail-2", title: "P", url: "https://p.test", preview: "data:image/png;base64,x" }
+    let s = trail.new_state()
+    s.nodes.insert("trail-1", folder)
+    s.closed.push(trail.Closed { title: "P", nodes: [page] })
+    let v = js.parse(write(s))
+    let f = js.get(js.get(v, "nodes"), "trail-1")
+    assert js.raw(f, "url") == "null" && js.raw(f, "favicon") == "null" && !has(f, "previewImage")
+    assert !js.raw(v, "closed").contains("data:image")
+    assert !has(v, "bookmarks")
+}
+test "the Workspace in use is written as it is now, and not as it was when it was last left" {
+    let s = open(with_folder())
+    s.active = ""
+    s.roots = []
+    s.tiles = trail.Layout {}
+    let again = read(write(s), google()) ?? trail.new_state()
+    assert again.active_area == "area-2" && again.roots.is_empty() && again.active == "" && again.tiles.order.is_empty()
+    assert area_of(again, "area-1").roots == ["trail-1"]
+}
+
+test "an example with everything in it is read, and is the same after writing and reading it again" {
+    provide { std.sys.Host } {
+        let text = std.sys.Fs.read_text("fixtures/workspace.json") ?? ""
+        let .Some(s) = read(text, google()) else { assert false; return }
+        assert s.area_ids.len() == 7 && s.active_area == "area-3" && s.nodes.len() == 26 && s.closed.len() == 3
+        assert s.stashed.len() == 1 && s.stashed[0].at == 1_700_000_000_045
+        assert s.tiles.order == ["tile-column-5", "tile-column-1", "tile-column-2"] && s.tiles.active == "tile-pane-6"
+        if s.tiles.panes.get_view_str("tile-pane-1") is .Some(p) { assert p.height == 1.13 } else { assert false }
+        if s.shelf is .Some(x) { assert x.groups[0].title == "Toolbar 🐸" } else { assert false }
+        let .Some(again) = read(write(s), google()) else { assert false; return }
+        assert again == s
+        assert write(again) == write(s)
+    }
+}
+test "text of any kind comes back as it was" {
+    let s = open(file())
+    let odd = "\"Pond\" \\ 🐸🪷 日本語\r\n\t\u{1}\u{7f}\u{2028} </script> $$"
+    s.nodes.modify("trail-1") { mut n => n.title = odd.clone(); n.note = odd.clone() }
+    let n = node_of(read(write(s), google()) ?? trail.new_state(), "trail-1")
+    assert n.title == odd && n.note == odd
+}
+test "half an emoji, which older versions could write, costs only itself" {
+    let f = file()
+    f.nodes[0] = f.nodes[0].replace("\"Root\"", r#""Root\ud83d""#)
+    assert node_of(open(f), "trail-1").title.starts_with("Root")
+}
+
+test "saved state is read, also from before closed pages were kept" {
+    let s = open(file())
+    assert s.active == "trail-2" && s.closed.is_empty() && area_of(s, "area-1").active == "trail-2"
+    assert node_of(s, "trail-2").is_active && !node_of(s, "trail-1").is_active
+    assert s.tiles.active == "tile-pane-1" && s.tiles.order == ["tile-column-1"] && s.tiles.next == 2
+}
+test "stashed pages stay, unless their page is gone" {
+    let good = r#"{"id":"stash-1","sourceAreaId":"area-1","stashedAt":1234,"trailId":"trail-2"}"#
+    let f = file()
+    f.more = "\"stashedTiles\":[$good,{\"id\":\"stash-2\",\"sourceAreaId\":\"area-1\",\"stashedAt\":1235,\"trailId\":\"missing\"},$good]"
+    assert open(f).stashed == [trail.Stashed { id: "stash-1", page: "trail-2", from: "area-1", at: 1234 }]
+    f.more = r#""stashedTiles":[{"id":42}]"#
+    assert is_refused(f)
+}
+test "of two stashed pages with the same address the first stays" {
+    let f = file()
+    f.nodes[0] = f.nodes[0].replace("https://root.test", "https://child.test/")
+    f.more = r#""stashedTiles":[{"id":"stash-1","sourceAreaId":"area-1","stashedAt":1,"trailId":"trail-1"},{"id":"stash-2","sourceAreaId":"area-1","stashedAt":2,"trailId":"trail-2"}]"#
+    let s = open(f)
+    assert s.stashed.len() == 1 && s.stashed[0].id == "stash-1"
+}
+test "without tiles in the file the page in use gets one" {
+    let f = file()
+    f.tiles = ""
+    let s = open(f)
+    assert s.tiles == one_tile(s.nodes, "trail-2")
+    if s.tiles.panes.get_view_str("tile-pane-1") is .Some(p) { assert p.page == "trail-2" } else { assert false }
+}
+test "tiles whose page is gone are taken out" {
+    let f = file()
+    f.tiles = ONE_TILE.replace(r#"["tile-pane-1"]"#, r#"["tile-pane-1","tile-pane-2"]"#)
+        .replace(r#""panes":{"#, r#""panes":{"tile-pane-2":{"createdAt":2,"id":"tile-pane-2","trailId":"missing"},"#)
+        .replace(r#""nextPaneNumber":2"#, r#""nextPaneNumber":3"#)
+    let s = open(f)
+    if s.tiles.columns.get_view_str("tile-column-1") is .Some(c) { assert c.panes == ["tile-pane-1"] } else { assert false }
+    assert s.tiles.panes.len() == 1 && s.tiles.active == "tile-pane-1" && s.tiles.next == 3
+}
+test "the page in use is put in a tile when it has none" {
+    let f = file()
+    f.tiles = ONE_TILE.replace("trail-2", "trail-1")
+    if open(f).tiles.panes.get_view_str("tile-pane-1") is .Some(p) { assert p.page == "trail-2" } else { assert false }
+}
+test "a tile number is never given out twice" {
+    let f = file()
+    f.tiles = ONE_TILE.replace("tile-column-1", "tile-column-7")
+    assert open(f).tiles.next == 8
+    f.tiles = ONE_TILE.replace("tile-column-1", "tile-column-$MAX_NUMBER")
+    let s = open(f)
+    assert s.tiles == one_tile(s.nodes, "trail-2")
+}
+
+test "pictures of pages are read" {
+    let f = file()
+    f.nodes[1] = f.nodes[1].replace("{\"id\"", r#"{"previewImage":"data:image/png;base64,child","id""#)
+    assert node_of(open(f), "trail-2").preview == "data:image/png;base64,child"
+}
+test "a picture that is too large is not written" {
+    let s = open(file())
+    let large = "data:image/png;base64,"
+    for _i in 0..130_000 { large.push("x") }
+    s.nodes.modify("trail-1") { mut n => n.preview = "data:image/png;base64,small" }
+    s.nodes.modify("trail-2") { mut n => n.preview = large.clone() }
+    let again = read(write(s), google()) ?? trail.new_state()
+    assert node_of(again, "trail-1").preview == "data:image/png;base64,small" && node_of(again, "trail-2").preview == ""
+}
+test "a long history with too many pictures keeps the newest" {
+    let picture = "data:image/jpeg;base64,"
+    for _i in 0..100_000 { picture.push("x") }
+    let nodes = [trail.Node { id: "trail-$i", title: "", created_at: i.to_i64(), preview: picture.clone() } for i in 0..30u64]
+    let keeps = kept_pictures(nodes)
+    assert keeps[29] && keeps[11] && !keeps[10] && !keeps[0]
+}
+
+test "a file from before Workspaces becomes the first one" {
+    let f = without_areas(file())
+    f.nodes = [page("trail-1", "", r#""trail-2""#), page("trail-2", "trail-1", "")]
+    let s = open(f)
+    let a = area_of(s, "area-1")
+    assert s.area_ids == ["area-1"] && s.active_area == "area-1" && s.next_area == 2 && s.roots == ["trail-1"]
+    assert a.title == "Default" && a.roots == ["trail-1"] && a.active == "trail-2"
+    let n = node_of(s, "trail-1")
+    assert !n.is_folder && n.note == "" && n.icon == "" && !n.has_own_title
+}
+test "Workspaces and folders are read" {
+    let s = open(with_folder())
+    assert s.area_ids == ["area-1", "area-2"] && s.active_area == "area-2" && s.roots == ["trail-10"]
+    let a = area_of(s, "area-2")
+    assert a.title == "Research" && a.icon == "scope" && a.roots == ["trail-10"] && a.active == "trail-11"
+    let n = node_of(s, "trail-10")
+    assert n.is_folder && n.has_own_title && n.children == ["trail-11"]
+}
+test "Workspaces and pages named twice or missing, and a folder as the page in use" {
+    let f = with_folder()
+    f.area_ids = r#"["area-2","missing-area","area-2","area-1"]"#
+    f.active = r#""trail-10""#
+    f.areas = f.areas.replace(r#"["trail-10"]"#, r#"["trail-10","missing-root","trail-10"]"#).replace(r#""activeNodeId":"trail-11""#, r#""activeNodeId":"trail-10""#)
+    let s = open(f)
+    assert s.area_ids == ["area-2", "area-1"] && s.active == "trail-11" && s.roots == ["trail-10"]
+    assert area_of(s, "area-2").roots == ["trail-10"] && area_of(s, "area-2").active == "trail-11"
+    assert !node_of(s, "trail-10").is_active && node_of(s, "trail-11").is_active
+}
+test "a page that hangs below another one is not at the top as well" {
+    let f = with_folder()
+    f.active_area = r#""area-1""#
+    f.active = r#""trail-1""#
+    f.areas = f.areas.replace(r#"["trail-1"]"#, r#"["trail-1","trail-2"]"#)
+    assert open(f).roots == ["trail-1"]
+    f.areas = f.areas.replace(r#"["trail-1","trail-2"]"#, r#"["trail-2","trail-1"]"#)
+    let s = open(f)
+    assert s.roots == ["trail-1"] && node_of(s, "trail-1").children == ["trail-2"]
+}
+test "a page belongs to the first Workspace that has it" {
+    let f = with_folder()
+    let two = area_text("area-2", "Second", r#""trail-1","trail-10""#, "trail-1")
+    let one = area_text("area-1", "First", r#""trail-1""#, "trail-1")
+    f.areas = "{$one,$two}"
+    f.area_ids = r#"["area-2","area-1"]"#
+    f.active_area = r#""area-1""#
+    f.active = r#""trail-1""#
+    let s = open(f)
+    assert area_of(s, "area-2").roots == ["trail-1", "trail-10"]
+    assert area_of(s, "area-1").roots.is_empty() && area_of(s, "area-1").active == "" && s.roots.is_empty()
+}
+test "an earlier Workspace keeps a page that hangs below one of a later Workspace" {
+    let f = with_folder()
+    let one = area_text("area-1", "First", r#""trail-2""#, "trail-2")
+    let two = area_text("area-2", "Second", r#""trail-1""#, "trail-1")
+    f.areas = "{$one,$two}"
+    f.active_area = r#""area-1""#
+    f.active = r#""trail-2""#
+    let s = open(f)
+    assert area_of(s, "area-1").roots == ["trail-2"] && area_of(s, "area-2").roots.is_empty() && area_of(s, "area-2").active == ""
+}
+test "a missing Workspace in use, and a page of another one" {
+    let f = with_folder()
+    f.active_area = r#""missing""#
+    f.areas = f.areas.replace(r#""activeNodeId":"trail-1""#, r#""activeNodeId":"trail-11""#)
+    let s = open(f)
+    assert s.active_area == "area-1" && area_of(s, "area-1").active == "trail-1" && s.active == "trail-1" && s.roots == ["trail-1"]
+}
+test "nothing is in use in a Workspace that is folded up" {
+    let f = file()
+    f.active = r#""trail-1""#
+    f.areas = f.areas.replace(r#""isCollapsed":false"#, r#""isCollapsed":true"#)
+    let s = open(f)
+    assert s.active == "" && area_of(s, "area-1").active == "" && !node_of(s, "trail-1").is_active
+}
+test "a page in a folder that is folded up is not in use" {
+    let f = with_folder()
+    f.nodes[2] = f.nodes[2].replace(r#""isCollapsed":false"#, r#""isCollapsed":true"#)
+    f.nodes.push(page("trail-12", "", ""))
+    f.areas = f.areas.replace(r#"["trail-10"]"#, r#"["trail-10","trail-12"]"#)
+    let s = open(f)
+    assert s.active == "trail-12" && area_of(s, "area-2").active == "trail-12" && node_of(s, "trail-12").is_active
+}
+test "a folder has no address" {
+    let f = with_folder()
+    f.nodes[2] = f.nodes[2].replace(r#""url":null,"favicon":null"#, r#""url":"https://x.test","favicon":"https://x.test/f.ico""#)
+    let n = node_of(open(f), "trail-10")
+    assert n.url == "" && n.favicon == ""
+}
+test "titles and icons" {
+    let f = file()
+    f.nodes[0] = f.nodes[0].replace(r#""icon":null"#, r#""icon":"   ""#)
+    f.nodes[1] = f.nodes[1].replace(r#""icon":null"#, r#""icon":" abcdefghijklmnopq""#).replace("metadata", "custom")
+    let s = open(f)
+    assert node_of(s, "trail-1").icon == "" && node_of(s, "trail-2").icon == "abcdefghijklmnop" && node_of(s, "trail-2").has_own_title
+}
+test "a part that no version writes is no Workspace" {
+    let title = file()
+    title.nodes[0] = title.nodes[0].replace("metadata", "generated")
+    assert is_refused(title)
+    let icon = file()
+    icon.nodes[0] = icon.nodes[0].replace(r#""icon":null"#, r#""icon":123"#)
+    assert is_refused(icon)
+    let favicon = file()
+    favicon.nodes[0] = favicon.nodes[0].replace(r#""favicon":null,"#, "")
+    assert is_refused(favicon)
+    let areas = file()
+    areas.areas = "null"
+    assert is_refused(areas)
+    for text in ["", "null", "{bad json", r#"{"rootIds":"bad"}"#] { assert read(text, google()).is_none() }
+}
+test "a missing page in use becomes the first one, and none without pages" {
+    let f = without_areas(file())
+    f.active = r#""missing""#
+    let s = open(f)
+    assert s.active == "trail-1" && node_of(s, "trail-1").is_active
+    f.roots = r#"["missing-root"]"#
+    let none = open(f)
+    assert none.roots.is_empty() && none.active == "" && none.nodes.len() == 0
+}
+test "a page that nothing leads to is dropped" {
+    let f = without_areas(file())
+    f.nodes.push(page("trail-99", "", ""))
+    f.active = r#""trail-99""#
+    let s = open(f)
+    assert s.active == "trail-1" && s.nodes.len() == 2
+}
+test "a page below itself is no Workspace" {
+    let f = file()
+    f.nodes[0] = f.nodes[0].replace(r#"["trail-2"]"#, r#"["trail-1"]"#)
+    assert is_refused(f)
+    f = file()
+    f.nodes[1] = f.nodes[1].replace(r#""children":[]"#, r#""children":["trail-1"]"#)
+    assert is_refused(f)
+}
+test "numbers are never given out twice" {
+    let f = with_folder()
+    f.next_area = "1"
+    f.next = "2"
+    assert open(f).next_area == 3 && open(f).next_node == 12
+    for next in ["9007199254740992", "9007199254740991", "1e300", "-1"] { f.next = next.clone(); assert open(f).next_node == 12 }
+    f.next = "50"
+    assert open(f).next_node == 50
+}
+test "a page with a number that is too high" {
+    let f = file()
+    f.next = "1"
+    f.nodes[0] = f.nodes[0].replace(r#"["trail-2"]"#, r#"["trail-2","trail-9007199254740992"]"#)
+    f.nodes.push(page("trail-9007199254740992", "trail-1", ""))
+    let s = open(f)
+    assert s.nodes.len() == 3 && s.next_node == 3
+    let last = file()
+    last.nodes[0] = last.nodes[0].replace(r#"["trail-2"]"#, "[\"trail-2\",\"trail-$MAX_NUMBER\"]")
+    last.nodes.push(page("trail-$MAX_NUMBER", "trail-1", ""))
+    assert is_refused(last)
+}
+test "an empty Workspace stays empty" {
+    let s = read(write(trail.new_state()), google()) ?? open(file())
+    assert s.roots.is_empty() && s.active == "" && s.nodes.len() == 0 && s.tiles == trail.Layout {} && s.area_ids == ["area-1"]
+}
+test "landmarks are still there after a restart, with their tags" {
+    let s = open(file())
+    let mark = trail.Landmark { pinned_at: 5, tags: ["ponds", "work"] }
+    s.nodes.modify("trail-1") { mut n => n.landmark = .Some(mark.clone()) }
+    let again = read(write(s), google()) ?? trail.new_state()
+    assert node_of(again, "trail-1").landmark == .Some(mark) && node_of(again, "trail-2").landmark.is_none()
+}
+test "one page that led to the next twenty thousand times" {
+    let s = trail.new_state()
+    for i in 1..=20_000u64 {
+        let n = trail.Node { id: "trail-$i", title: "", url: "https://x.test/$i", parent: if i == 1 { "" } else { "trail-${i - 1}" } }
+        if i < 20_000 { n.children.push("trail-${i + 1}") }
+        s.nodes.insert("trail-$i", n)
+    }
+    s.roots = ["trail-1"]
+    s.active = "trail-20000"
+    let again = read(write(s), google()) ?? trail.new_state()
+    assert again.nodes.len() == 20_000 && again.active == "trail-20000" && again.next_node == 20_001
+}
+
+priv const CLOSING: str = r#"{"title":"T","activeId":null,"columns":[["trail-5"]],"tiles":[{"trailId":"trail-5","widthWeight":1.5}],"stashedTiles":[],"nodes":[NODES],"branch":{"areaId":"area-1","index":2,"parentId":null}}"#
+priv fn closed_text(children: str) -> str { CLOSING.replace("NODES", "${page("trail-5", "", children)},${page("trail-6", "trail-5", "")}") }
+test "a bad closing costs only itself" {
+    let f = file()
+    let good = closed_text(r#""trail-6""#)
+    let bad: Vec<str> = [good.replace("\"index\":2", "\"index\":-1"), good.replace("1.5", "null"), good.replace("\"activeId\":null,", "")
+        closed_text(r#""trail-6","trail-6""#), closed_text(r#""trail-5""#), closed_text(r#""gone""#), "null", "7"]
+    for b in bad { assert b != good }
+    f.more = "\"closed\":[$good,${std.text.join(bad, ",")}]"
+    let s = open(f)
+    assert s.nodes.len() == 2 && s.closed.len() == 1
+    let c: view trail.Closed = s.closed[0]
+    assert c.tiles == [trail.ClosedTile { page: "trail-5", width: 1.5 }] && c.branch == .Some(trail.Branch { area: "area-1", index: 2, parent: "" })
+    f.more = "\"closed\":{}"
+    assert open(f).closed.is_empty() && open(f).nodes.len() == 2
+}
+test "only the newest 25 closings are read" {
+    let f = file()
+    let all = [CLOSING.replace("NODES", "").replace("\"T\"", "\"T$i\"") for i in 0..30u64]
+    f.more = "\"closed\":[${std.text.join(all, ",")}]"
+    let s = open(f)
+    assert s.closed.len() == 25 && s.closed[0].title == "T5" && s.closed[24].title == "T29"
+}
+test "one bad bookmark loses nothing else" {
+    let f = file()
+    f.more = r#""bookmarks":{"nextNumber":2,"imports":[{"id":"import-1","source":" Chrome\n1 ","importedAt":5},{"id":"import-1","source":"x","importedAt":5},null],"groups":[{"id":"group-2","title":"","links":[{"id":"bookmark-9","title":"","url":"https://www.pond.test/a b","folder":"a  b","importId":"import-1"},{"id":"bookmark-10","url":"javascript:alert(1)"},{"id":"bookmark-9","url":"https://twice.test"},4]},{"id":"group-3","links":[]},{"id":"group-4"}]}"#
+    let .Some(x) = open(f).shelf else { assert false; return }
+    assert x.imports == [trail.Import { id: "import-1", source: "Chrome 1", at: 5 }] && x.next == 10
+    assert x.groups == [trail.Group { id: "group-2", title: "Bookmarks", links: [trail.Bookmark { id: "bookmark-9", title: "pond.test", url: "https://www.pond.test/a%20b", folder: "a b", import: "import-1" }] }]
+    f.more = r#""bookmarks":7"#
+    assert open(f).shelf.is_none() && open(f).nodes.len() == 2
+}
+test "names of bookmarks without what cannot be seen" {
+    assert trail.clean_title("a\u{202e}b\u{0}  c ", "") == "a b c" && trail.clean_title(" \u{200e} ", "x") == "x"
+    let long = ""
+    for _i in 0..150 { long.push("🐸") }
+    assert trail.clean_title(long, "").len() == 400
+    assert trail.web_address("file:///C:/a.html") == "" && trail.web_address("https://x.test") == "https://x.test/"
+}
+test "sites that links stay in" {
+    let f = file()
+    f.more = r#""linkBehaviorExclusions":[" https://Pond.test/x","pond.test","","reeds.test"]"#
+    assert open(f).excluded == ["pond.test", "reeds.test"]
+}

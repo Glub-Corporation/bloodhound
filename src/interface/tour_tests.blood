@@ -1,0 +1,156 @@
+namespace tour
+
+fn base() -> Snapshot {
+    Snapshot { active_page: "a", active_pane: "1", context: .Normal, target: .Action, panes: ["1"], scene: 1, scrolls: 0 }
+}
+fn run(steps: [Snapshot]) -> Progress {
+    let p = Progress {}
+    p.observe(base())
+    for s in steps { p.observe(s.clone()) }
+    p
+}
+fn key(name: str) -> commands.Key { commands.Key { name: name.clone() } }
+fn done(p: Progress, s: Step) -> Done { p.steps[s.index()] }
+
+test "counts what happened, in order" {
+    let two = Snapshot { active_page: "b", active_pane: "2", panes: ["1", "2"], ..base() }
+    let back = Snapshot { active_page: "a", active_pane: "1", ..two.clone() }
+    let typing = Snapshot { context: .Insert, is_typing: true, ..back.clone() }
+    let scrolled = Snapshot { scrolls: 1, ..back.clone() }
+    let out = Snapshot { is_overview: true, ..scrolled.clone() }
+    let p = run([two.clone(), back.clone(), typing, back.clone(), scrolled.clone(), out, scrolled.clone()])
+    assert p.steps == [Done.Done, .Done, .Done, .Done]
+    assert p.current().is_none()
+    assert p.learned() == 4
+    assert p.task(.None, 2).is_none()
+}
+
+test "counts a later task done early, and does not mistake opening for moving" {
+    let p = run([Snapshot { is_overview: true, ..base() }, base(), Snapshot { active_pane: "2", panes: ["1", "2"], ..base() }])
+    assert done(p, .Open) == .Done
+    assert done(p, .Move) == .Todo
+    assert done(p, .Type) == .Todo
+    assert done(p, .Overview) == .Done
+}
+
+test "wants letters to work as commands again after typing" {
+    assert done(run([Snapshot { scrolls: 1, ..base() }]), .Type) == .Todo
+}
+
+test "explains the two likely slips on the first task" {
+    let hints = Snapshot { context: .Hints, ..base() }
+    assert run([hints.clone()]).tip == .WrongLabels
+    assert run([hints.clone(), hints.clone()]).tip == .WrongLabels
+    assert run([hints.clone(), Snapshot { target: .TileSpawn, ..hints.clone() }]).tip == .None
+    let here = run([Snapshot { active_page: "b", ..base() }])
+    assert here.tip == .OpenedHere
+    let t = here.task(.None, 1) ?? return
+    assert t.is_tip
+    assert t.text == "That one opened in place of the pond. Try again and finish with a direction."
+}
+
+test "compares nothing across a fresh set of practice pages" {
+    assert done(run([Snapshot { active_pane: "2", panes: ["1", "2"], scene: 2, ..base() }]), .Open) == .Todo
+    let p = Progress {}
+    p.skip()
+    assert p.current() == .Some(.Move)
+    assert p.learned() == 0
+}
+
+test "a skipped task counts when it is done after all" {
+    let p = Progress {}
+    p.observe(base())
+    p.skip()
+    p.observe(Snapshot { active_pane: "2", panes: ["1", "2"], ..base() })
+    assert done(p, .Open) == .Done
+}
+
+test "the practice pages lie beside each other" {
+    let s = practice(2)
+    assert s.active == "trail-2"
+    assert s.roots == ["trail-2", "trail-1"]
+    assert s.next_node == 3
+    assert s.tiles.order == ["tile-column-1", "tile-column-2"]
+    assert s.tiles.active == "tile-pane-2"
+    assert s.tiles.next == 3
+    assert neighbor(s.tiles) == .Some(.Left)
+    assert page_panes(s) == ["tile-pane-1", "tile-pane-2"]
+    let .Some(first) = s.page("trail-1") else { return }
+    assert first.url == PRACTICE && first.title == "practice.glub.invalid" && !first.is_active
+    let one = practice(1)
+    assert neighbor(one.tiles).is_none()
+    assert page_panes(one) == ["tile-pane-1"]
+    assert one.nodes.len() == 1
+}
+
+test "takes real pages home and leaves practice pages behind" {
+    let s = practice(2)
+    assert pages_to_keep(s).is_empty()
+    s.nodes.insert("trail-3", trail.Node { id: "trail-3", title: "", url: "https://example.org/" })
+    s.nodes.insert("trail-4", trail.Node { id: "trail-4", title: "", url: "https://search.example/", is_start: true })
+    s.tiles.panes.insert("p3", trail.Pane { id: "p3", page: "trail-3" })
+    s.tiles.panes.insert("p4", trail.Pane { id: "p4", page: "trail-4" })
+    s.tiles.columns.insert("c", trail.Column { id: "c", panes: ["p3", "p4"] })
+    s.tiles.order.push("c")
+    assert pages_to_keep(s) == ["https://example.org/"]
+    assert page_panes(s).len() == 3
+}
+
+test "where the other page is" {
+    let l = trail.Layout { order: ["a", "b"], active: "1" }
+    l.columns.insert("a", trail.Column { id: "a", panes: ["1", "3"] })
+    l.columns.insert("b", trail.Column { id: "b", panes: ["2"] })
+    assert neighbor(l) == .Some(.Right)
+    l.active = "2"
+    assert neighbor(l) == .Some(.Left)
+    l.order = ["a"]
+    assert neighbor(l).is_none()
+    l.active = "1"
+    assert neighbor(l) == .Some(.Down)
+    l.active = "3"
+    assert neighbor(l) == .Some(.Up)
+}
+
+test "what the strip says" {
+    let p = run([Snapshot { context: .TileDirection, ..base() }])
+    let open = p.task(.None, 1) ?? return
+    assert open.at == 2 && open.praise == "" && !open.is_stranded
+    p.observe(Snapshot { active_pane: "2", panes: ["1", "2"], ..base() })
+    let move_task = p.task(.Some(.Up), 2) ?? return
+    assert move_task.praise == "It opened beside the page you came from."
+    assert move_task.text == "Alt with a direction moves between pages. The other one is above."
+    assert move_task.keys[0].keys == ["Alt", "K"]
+    let stranded = p.task(.None, 1) ?? return
+    assert stranded.is_stranded
+    assert stranded.text == "This task needs the practice pages, and they are closed."
+    // Praise is for the last task that was done, not for one that was skipped.
+    p.skip()
+    let typing = p.task(.None, 1) ?? return
+    assert typing.step == .Type && typing.praise == "It opened beside the page you came from."
+}
+
+test "the toy and the keys of a card" {
+    let t = Toy {}
+    assert t.says() == "Try it: press H, J, K or L."
+    t.pick(.Down)
+    assert t.says() == "J puts a page below. Try the others."
+    t.pick(.Down)
+    assert t.filled.len() == 1
+    for side in SIDES { t.pick(side) }
+    assert t.says() == "All four. These keys mean the same thing everywhere in Glub."
+    assert card_act(key("h"), true) == .Pick(.Left)
+    assert card_act(key("ArrowUp"), true) == .Pick(.Up)
+    assert card_act(key("?"), true) == .ShowKeys
+    assert card_act(key("Escape"), false) == .Leave
+    assert card_act(key("h"), false) == .Pass
+    assert card_act(commands.Key { name: "Escape", ctrl: true }, true) == .Pass
+}
+
+test "a snapshot of the browser" {
+    let s = practice(1)
+    let now = snapshot(s, .Insert, .Action, false, 1, 0)
+    assert now.is_typing && now.active_page == "trail-1" && now.panes == ["tile-pane-1"]
+    if s.nodes.get_cloned_str("trail-1") is .Some(n) { s.nodes.insert("trail-1", trail.Node { is_start: true, ..n }) }
+    let start = snapshot(s, .Insert, .Action, false, 1, 0)
+    assert !start.is_typing && start.panes.is_empty()
+}

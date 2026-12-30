@@ -1,0 +1,697 @@
+/// Shared state: the views, the messages from the interface, and what the engine calls back about.
+///
+/// The engine can call back in the middle of a call to it. So state is only touched inside `peek` and `edit`,
+/// and nothing is ever called from in there.
+namespace glub
+
+pub const SHELL: u32 = 0
+pub const FIRST_POPUP: u32 = 1_000_000
+
+/// What never changes while the window is open. Everything here is a number, so each callback gets a copy.
+@derive(Copy)
+pub struct App {
+    me: u64
+    hwnd: u64
+    dcomp: u64
+    target: u64
+    root: u64
+    /// The method table of the objects we hand to the engine.
+    table: u64
+    /// Boxes with what does change.
+    core: u64
+    views: u64
+    store: u64
+    /// The interface. 0 once it is gone: messages still come while the engine ends.
+    layer: u64
+    /// The self-test reads along here. 0 in the real app.
+    log: u64
+}
+/// What the self-test reads.
+pub enum Note {
+    Heard(ask.Heard)
+    Event { view: u32, e: page_events.Event }
+    /// A file would have been opened, or shown in its folder.
+    Launched { path: str, in_folder: bool }
+    /// Anything else, for whoever looks at a test that failed.
+    Text(str)
+}
+
+pub struct Core {
+    env: u64
+    data: str
+    /// What was asked of views that are still being created.
+    pending: Map<u32, Vec<face.Order>>
+    /// Where the interface wants the pages.
+    layout: Layout
+    /// Page ids in paint order, lowest first.
+    order: Vec<u32>
+    focused: u32
+    captured: Option<u32>
+    hovered: Option<u32>
+    /// The mouse is on a text field of the interface.
+    is_on_field: bool
+    /// The last shortcut, and when it came.
+    last_shortcut: Option<commands.Key>
+    last_shortcut_at: u64
+    /// Keys whose press Glub took, so their release is not for the page either.
+    swallowed: Vec<u32>
+    /// Ctrl+left button is down here and has not moved far enough to become a window drag.
+    ctrl_press: Option<Press>
+    next_popup: u32
+    /// The engine runs while it has something to show, and takes a second to start. This is an empty page that nobody
+    /// sees, so that the first address on a start page opens at once. 0: none, 1: asked for, otherwise its controller.
+    warm: u64
+    browser_died: bool
+    engine_gone: bool
+    /// When the window was asked to close, in milliseconds since Windows started.
+    closing: Option<u64>
+    /// The window is being moved with the keyboard, and this is where it was.
+    placing: Option<placing.Placing>
+    /// Where to look for other browsers when the user wants to bring bookmarks over.
+    browsers: Option<str>
+    /// Start again after closing, to run an update.
+    restart: bool
+    updates: update.State
+    blocking: blocking.State
+    /// What the window is painted with, once a theme has said so.
+    color: Option<str>
+    /// Addresses from other programs that the interface has not opened yet.
+    links: Vec<str>
+    /// Objects of closed views. A caller further up can still be working with them, so they go at the next turn
+    /// of the message loop.
+    let_go: Vec<u64>
+    closing_pages: privacy.State
+    sleeper: sleep.State
+    downloads: downloads.State
+    permissions: permissions.State
+    pointers: pointer.State
+    drag: drag.State
+    /// Text size and width of the reader, chosen in private mode, by private profile. Never written down.
+    private_looks: Map<str, str>
+}
+pub struct Layout {
+    places: Vec<Place>
+    /// The live tiles are miniatures: something to choose from, not to drop a file on.
+    is_overview: bool
+}
+/// Where a page is, how large it is laid out, and how much smaller it is drawn.
+@derive(Copy, Eq)
+pub struct Place { id: u32, rect: win.Rect, width: i32, height: i32, scale: f32 }
+@derive(Copy)
+pub struct Press { at: win.Point, w: u64 }
+
+pub fn new_core(data: str, color: Option<str>, browsers: Option<str>, updates: Option<update.Settings>, shield: blocking.State) -> Core {
+    Core { env: 0, data: data.clone(), pending: Map.new(), layout: Layout { places: [], is_overview: false }, order: [], focused: SHELL, captured: .None, hovered: .None, is_on_field: false, last_shortcut: .None, last_shortcut_at: 0, swallowed: [], ctrl_press: .None, next_popup: FIRST_POPUP, warm: 0, browser_died: false, engine_gone: false, closing: .None, placing: .None, browsers: browsers.clone(), restart: false, updates: update.new_state(updates), blocking: shield.clone(), color: color.clone(), links: [], let_go: [], closing_pages: privacy.new_state(), sleeper: sleep.new_state(), downloads: downloads.new_state(), permissions: permissions.new_state(), pointers: pointer.new_state(), drag: drag.new_state(), private_looks: Map.new() }
+}
+
+/// What to do when the engine calls back.
+pub enum Then {
+    Environment
+    Controller { id: u32, private: Option<str>, ready: Ready }
+    Event { on: On, id: u32 }
+    EngineGone
+    /// A script or a DevTools call ended, and this is what it said.
+    Done(After)
+    /// Something ended that only says whether it worked.
+    Ended(After)
+    /// A download has more bytes, or another state.
+    Download { id: str }
+    /// Something about what a page or one of its frames may use. `frame` is 0 for the page itself.
+    Frame { on: permissions.On, view: u32, frame: u32 }
+    /// The remembered choices are there.
+    Listed
+}
+@derive(Copy, Eq)
+pub enum On {
+    GotFocus
+    CursorChanged
+    ProcessFailed
+    OldAsked
+    OldSaid
+    PracticeAsset
+    // A page.
+    Navigating
+    FrameNavigating
+    Requested
+    Loading
+    History
+    DomReady
+    Navigated
+    Title
+    StatusText
+    Favicon
+    Audio
+    FullScreen
+    Zoom
+    CloseAsked
+    NewWindow
+    Matches
+    DownloadWindow
+    DownloadStarting
+    // A reader.
+    ReaderNavigating
+    ReaderWindow
+    ReaderZoom
+    ReaderAsset
+    // From the DevTools side: the page script, and the frames it runs in.
+    Said
+    WorldCame
+    WorldGone
+    WorldsGone
+    FrameCame
+    FrameGone
+}
+/// What to do with a view once it is there.
+pub enum Ready {
+    /// The interface of older versions was a web page. This only reads what it kept.
+    Old
+    Page { url: str }
+    /// `args` and `deferral` are ours to let go.
+    Popup { from: u32, opener: str, url: str, document: bool, args: u64, deferral: u64 }
+    Reader
+    /// A view that is only there to reach the profile of normal pages.
+    Spare
+    /// A view that is only there to clear data.
+    Clear { what: ask.Kinds }
+    /// Not even a view: see `Core.warm`.
+    Warm
+}
+/// What to do when something has ended.
+pub enum After {
+    Nothing
+    Test { slot: u64 }
+    /// The page script is in place.
+    Injected { id: u32, ready: Ready }
+    /// A script answered through the engine, or through DevTools.
+    Script(Use)
+    Evaluated(Use)
+    FindStarted { id: u32 }
+    Captured { of: ask.Picture, stream: u64 }
+    Cleared { what: ask.Kinds, id: u32 }
+    /// The small picture of a site.
+    Icon { url: str, is_private: bool }
+    /// A question to a page that may go to sleep.
+    Sleep { round: u64, step: sleep.Step }
+    PermissionSet { origin: str, permission: site.Permission }
+}
+/// Who wants to know what a script answered.
+pub enum Use {
+    Nobody
+    /// The interface, which counts its scripts.
+    Script { n: u64 }
+    Frame { gather: u64 }
+    /// The steps of opening an article.
+    ReaderReady { page: u32, turn: u64 }
+    ReaderFound { page: u32, turn: u64 }
+    ReaderWent { page: u32 }
+    /// A box of the self-test.
+    Test { slot: u64 }
+}
+pub enum Said { Value(std.json.Value), Failed(str) }
+
+pub fn at(me: u64) -> App needs { std.Unsafe } { std.ffi.Ptr.from_raw<App>(me).read() }
+pub fn peek<R: ?Discard>(a: App, f: Core -> R from { f }) -> R { std.hot.with_box<Core, R>(a.core, f) }
+pub fn edit<R: ?Discard>(a: App, f: (mut Core) -> R from { f }) -> R { std.hot.with_box_mut<Core, R>(a.core, f) }
+pub fn files_of(a: App) -> store.Store { std.hot.with_box<store.Store, store.Store>(a.store) { s => s.clone() } }
+pub fn has_died(a: App) -> bool { peek(a) { c => c.browser_died } }
+pub fn env(a: App) -> u64 { peek(a) { c => c.env } }
+
+pub fn dispatch(a: App, move then: Then, x: u64, y: u64) -> i32 needs { std.Unsafe, win.Win } {
+    match then {
+        .Environment => {
+            if x.to_i32() < 0 { return x.to_i32() }
+            com.add_ref(y)
+            edit(a) { mut c => c.env = y }
+            if a.layer != 0 { drive.on_engine(a) }
+            0
+        }
+        .Controller { id, private, ready } => {
+            // Nobody waits for it any more when Glub is ending.
+            let is_late = a.layer == 0 && y != 0
+            if is_late || ready is .Warm {
+                let ctrl = com.query(y, slot.CTRL_ID)
+                if !is_late {
+                    // When the engine refuses, it stays "asked for": asking again and again would not help.
+                    if ctrl != 0 {
+                        let _ = com.set(ctrl, slot.CTRL_SET_IS_VISIBLE, false)
+                        edit(a) { mut c => c.warm = ctrl }
+                    }
+                    return 0
+                }
+                let _ = com.call(ctrl, slot.CTRL_CLOSE)
+                com.release(ctrl)
+            }
+            if x.to_i32() < 0 || y == 0 || is_late {
+                if ready is .Popup { args, deferral, .. } {
+                    let _ = com.call(deferral, slot.DEFER_COMPLETE)
+                    com.release(deferral)
+                    com.release(args)
+                }
+                return x.to_i32()
+            }
+            try { view.created(a, id, y, private, ready)? } catch { com.Refused { hr } => return hr }
+            0
+        }
+        .Event { on, id } => view.on_event(a, on, id, x, y)
+        .EngineGone => {
+            edit(a) { mut c => c.engine_gone = true }
+            0
+        }
+        .Done(.Icon { url, is_private }) => {
+            // This one gives a stream.
+            if x.to_i32() >= 0 && y != 0 { if page.read_all(y) is .Some(png) { drive.on_icon(a, url, png, is_private) } }
+            0
+        }
+        .Done(after) => {
+            finish(a, after, x.to_i32(), win.text_at(y))
+            0
+        }
+        .Ended(after) => {
+            finish(a, after, x.to_i32(), "")
+            0
+        }
+        .Download { id } => {
+            downloads.refresh(a, id)
+            0
+        }
+        .Frame { on, view, frame } => permissions.on_event(a, on, view, frame, y)
+        .Listed => {
+            permissions.on_listed(a, if x.to_i32() < 0 { 0 } else { y })
+            0
+        }
+    }
+}
+/// The engine let go of a callback without ever calling it. Whoever waits for it must still get an answer.
+pub fn forgotten(a: App, then: Then) needs { std.Unsafe, win.Win } {
+    if then is .Ended(after) {
+        let is_awaited = match after {
+            .Captured { .. } | .Cleared { .. } | .PermissionSet { .. } => true
+            _ => false
+        }
+        if is_awaited { finish(a, after, com.FAILED, "") }
+    }
+    if then is .Listed { permissions.on_listed(a, 0) }
+}
+
+fn finish(a: App, after: After, hr: i32, said: str) needs { std.Unsafe, win.Win } {
+    match after {
+        .Nothing => {}
+        .Test { slot } => { let _ = std.hot.try_with_box_mut<Option<str>, ()>(slot) { mut s => s = .Some(if hr < 0 { "null" } else { said.clone() }) } }
+        .Injected { id, ready } => { if view.find(a, id) is .Some(v) { view_ready(a, v, ready) } }
+        .Script(for_whom) => {
+            if hr < 0 { use_answer(a, for_whom, .Failed("error $hr")) } else { use_answer(a, for_whom, .Value(js.parse(said))) }
+        }
+        .Evaluated(for_whom) => {
+            if hr < 0 {
+                use_answer(a, for_whom, .Failed("error $hr $said"))
+                return
+            }
+            let r = js.parse(said)
+            let problem = js.get(r, "exceptionDetails")
+            if problem.is_null() { use_answer(a, for_whom, .Value(js.get(js.get(r, "result"), "value"))) } else {
+                let why = js.str(js.get(problem, "exception"), "description")
+                use_answer(a, for_whom, .Failed(if why.is_empty() { "script failed" } else { why }))
+            }
+        }
+        .FindStarted { id } => page.tell_matches(a, id)
+        .Captured { of, stream } => page.on_captured(a, of, stream, hr)
+        .Icon { .. } => {}
+        .Sleep { round, step } => sleep.on_answer(a, round, step, hr, said)
+        .PermissionSet { origin, permission } => permissions.on_set(a, origin, permission, hr >= 0)
+        .Cleared { what, id } => {
+            // Only the engine's own word that it is done counts as success.
+            tell(a, .Cleared { what, ok: hr >= 0 })
+            if view.find(a, id) is .Some(v) { close_view(a, v) }
+        }
+    }
+}
+pub fn use_answer(a: App, for_whom: Use, move said: Said) needs { std.Unsafe, win.Win } {
+    let value: Option<std.json.Value> = if said is .Value(v) { .Some(v.clone()) } else { .None }
+    match for_whom {
+        .Nobody => {}
+        .Script { n } => if a.layer != 0 { drive.on_script(a, n, value) }
+        .Frame { gather } => page.on_frame(a, gather, value ?? .Null)
+        .ReaderReady { page, turn } => reader.on_ready(a, page, turn)
+        .ReaderFound { page, turn } => reader.on_found(a, page, turn, said)
+        .ReaderWent { page } => reader.on_went(a, page, value ?? .Null)
+        .Test { slot } => { let _ = std.hot.try_with_box_mut<Option<Said>, ()>(slot) { mut s => s = .Some(said.clone()) } }
+    }
+}
+
+/// Tells the interface something.
+pub fn tell(a: App, h: ask.Heard) {
+    if a.log != 0 { note(a, .Heard(h.clone())) }
+    if a.layer != 0 { layer.tell(a, .Heard(h.clone())) }
+}
+pub fn note(a: App, n: Note) { if a.log != 0 { std.hot.with_box_mut<Vec<Note>, ()>(a.log) { mut l => l.push(n.clone()) } } }
+
+pub fn next_popup(a: App) -> u32 {
+    edit(a) { mut c =>
+        c.next_popup += 1
+        c.next_popup - 1
+    }
+}
+pub fn create_view(a: App, id: u32, private: Option<str>, move ready: Ready) needs { std.Unsafe, win.Win } {
+    edit(a) { mut c => if !c.pending.contains(id) { c.pending.insert(id, []) } }
+    if !view.create(a, id, private, move ready) && a.layer != 0 { drive.on_event(a, id, .LoadFailed, false, false) }
+}
+
+/// Keep the engine running while there is no page.
+pub fn keep_warm(a: App) needs { std.Unsafe, win.Win } {
+    if !view.ids(a).is_empty() { return }
+    let is_cold = edit(a) { mut c =>
+        let has_none = c.warm == 0 && c.pending.is_empty()
+        if has_none { c.warm = 1 }
+        has_none
+    }
+    if is_cold { let _ = view.create(a, SHELL, .None, .Warm) }
+}
+/// Whether the engine has anything it still has to end.
+pub fn has_engine(a: App) -> bool {
+    !view.ids(a).is_empty() || peek(a) { c => c.warm != 0 || !c.pending.is_empty() || !c.closing_pages.leaving.is_empty() }
+}
+
+/// The view is set up. Show it where it belongs and do what was asked of it in the meantime.
+pub fn view_ready(a: App, v: view.View, ready: Ready) needs { std.Unsafe, win.Win } {
+    if ready is .Old {
+        let _ = edit(a) { mut c => c.pending.remove(v.id) }
+        let _ = com.put_text(v.wv, slot.WV_NAVIGATE, view.OLD_ORIGIN)
+        return
+    }
+    // With no reference visual, 1 puts the new visual below all others.
+    let _ = com.call3(a.root, slot.VISUAL_ADD_VISUAL, v.visual, 1, 0)
+    let r = win.EMPTY
+    // Load at a sensible size even before the interface has placed it.
+    let _ = win.Win.client_rect(a.hwnd, mut r)
+    view.place(a, v, r)
+    let _ = com.set(v.ctrl, slot.CTRL_SET_IS_VISIBLE, false)
+    commit(a)
+    match ready {
+        .Old | .Warm => {}
+        .Page { url } => page.first_page(a, v, url)
+        .Popup { from, opener, url, document, args, deferral } => page.hand_popup(a, v, from, opener, url, document, args, deferral)
+        .Reader => reader.first_page(a, v)
+        .Spare => permissions.on_spare(a, v.id)
+        .Clear { what } => privacy.clear_in(a, v, what)
+    }
+    let waiting = edit(a) { mut c => c.pending.remove(v.id) } ?? []
+    for o in waiting { order(a, v.id, o) }
+    apply_layout(a)
+    permissions.find_profile(a)
+}
+pub fn commit(a: App) needs { std.Unsafe, win.Win } { let _ = com.call(a.dcomp, slot.DCOMP_COMMIT) }
+
+/// What the interface wants of a page.
+pub fn order(a: App, id: u32, what: face.Order) needs { std.Unsafe, win.Win } {
+    let is_kept = edit(a) { mut c =>
+        if !c.pending.contains(id) { return false }
+        let list = c.pending.remove(id) ?? []
+        list.push(what.clone())
+        c.pending.insert(id, move list)
+        true
+    }
+    if is_kept { return }
+    let .Some(v) = view.find(a, id) else {
+        if what is .ToggleReader { tell(a, .Reader(.NoArticle)) }
+        return
+    }
+    if reader.on_order(a, v, what) { return }
+    match what {
+        .Close => close_view(a, v)
+        .Focus => focus(a, reader.in_front(a, v).id)
+        .Wake => sleep.wake(a, v)
+        .Follow(policy) => page.set_policy(a, v, policy)
+        .Go(url) => page.navigate(a, v, url)
+        .Back => { let _ = com.call(v.wv, slot.WV_GO_BACK) }
+        .Forward => { let _ = com.call(v.wv, slot.WV_GO_FORWARD) }
+        .Reload => { let _ = com.call(v.wv, slot.WV_RELOAD) }
+        .Stop => { let _ = com.call(v.wv, slot.WV_STOP) }
+        .Zoom(factor) => { let _ = com.call_f64(reader.in_front(a, v).ctrl, slot.CTRL_SET_ZOOM_FACTOR, page.zoom_of(factor)) }
+        .Mute(on) => page.mute(v, on)
+        .Find { text, is_back } => page.find(a, reader.in_front(a, v), text, !is_back)
+        .StopFind => page.stop_find(a, reader.in_front(a, v).id)
+        .ToggleReader => reader.toggle(a, v)
+        // Without a reader there is nothing to close, and `drive` has the scripts.
+        .CloseReader | .Scroll(_) | .Turn { .. } | .Run(_) => {}
+    }
+}
+
+pub fn is_closing(a: App) -> bool { peek(a) { c => c.closing.is_some() } }
+/// An address from another program. False when Glub is closing: the sender then waits and starts a new one.
+pub fn take_link(a: App, address: str) -> bool needs { win.Win } {
+    if is_closing(a) { return false }
+    edit(a) { mut c => if c.links.len() < open.MAX_WAITING { c.links.push(address.clone()) } }
+    let _ = win.Win.post(a.hwnd, open.LINKS, 0, 0)
+    true
+}
+
+pub fn close_view(a: App, v: view.View) needs { std.Unsafe, win.Win } {
+    permissions.page_gone(a, v.id)
+    if downloads.park(a, v) {
+        view.show(a, v, false)
+        let on_it = peek(a) { c => c.focused == v.id }
+        if on_it { focus(a, SHELL) }
+        return
+    }
+    let had_keyboard = edit(a) { mut c =>
+        c.order.retain({ i => i != v.id })
+        if c.captured == .Some(v.id) { c.captured = .None }
+        c.focused == v.id
+    }
+    privacy.hide(a, v)
+    let finder = view.take(a, v.id)
+    if had_keyboard { focus(a, SHELL) }
+    let _ = com.call1(a.root, slot.VISUAL_REMOVE_VISUAL, v.visual)
+    commit(a)
+    privacy.leave(a, v, finder)
+}
+
+pub fn apply_layout(a: App) needs { std.Unsafe, win.Win } {
+    let placed: Vec<Place> = []
+    let places = peek(a) { c => c.layout.places.clone() }
+    for p in places { for id in reader.layers(a, p.id) { placed.push(Place { id, ..p }) } }
+    // A page still being set up is placed when it is ready.
+    let waiting = peek(a) { c => c.pending.keys_view().to_vec() }
+    for id in view.ids(a) {
+        if id == SHELL || waiting.contains(id) { continue }
+        let .Some(v) = view.find(a, id) else { continue }
+        let on = false
+        for p in placed {
+            if p.id == id && !on {
+                view.place_scaled(a, v, p.rect, p.width, p.height, p.scale)
+                on = true
+            }
+        }
+        view.show(a, v, on)
+    }
+    let order: Vec<u32> = []
+    for p in placed { if p.id != SHELL && !waiting.contains(p.id) && view.find(a, p.id).is_some() { order.push(p.id) } }
+    let same = peek(a) { c => c.order == order }
+    if !same {
+        let interface = layer.visual(a)
+        if interface == 0 { return }
+        for id in order {
+            let .Some(v) = view.find(a, id) else { continue }
+            // Directly below the interface, so the last one ends up highest.
+            let _ = com.call1(a.root, slot.VISUAL_REMOVE_VISUAL, v.visual)
+            let _ = com.call3(a.root, slot.VISUAL_ADD_VISUAL, v.visual, 0, interface)
+        }
+        edit(a) { mut c => c.order = order.clone() }
+    }
+    commit(a)
+    permissions.sync(a)
+}
+// ---------- the keyboard and the mouse ----------
+pub fn focus(a: App, id: u32) needs { std.Unsafe, win.Win } {
+    edit(a) { mut c => c.focused = id }
+    // Never pull the user back from another program.
+    if win.Win.active_window() != a.hwnd { return }
+    // The interface has no window of its own.
+    if id == SHELL {
+        if win.Win.focus() != a.hwnd { let _ = win.Win.set_focus(a.hwnd) }
+        return
+    }
+    if view.find(a, id) is .Some(v) {
+        let _ = com.call1(v.ctrl, slot.CTRL_MOVE_FOCUS, 0)
+        let now = win.Win.focus()
+        if now != a.hwnd && owner_of(a, now).is_none() { view.edit(a, id) { mut s => s.window = now } }
+    }
+}
+fn owner_of(a: App, window: u64) -> Option<u32> {
+    if window == 0 { return .None }
+    for id in view.ids(a) {
+        let its = view.peek(a, id, 0) { s => s.window }
+        if its == window { return .Some(id) }
+    }
+    .None
+}
+/// The engine says this late: after a quick change to the interface and back, the page already has the
+/// keyboard again. Believing it would send Ctrl+Shift+N and Ctrl+, to the page.
+pub fn on_got_focus(a: App, id: u32) needs { win.Win } {
+    let has_it = win.Win.focus()
+    if has_it == a.hwnd { return }
+    let owner = owner_of(a, has_it) ?? id
+    if owner == id { edit(a) { mut c => c.focused = id } }
+}
+const KEYDOWN: u32 = 0x100
+const KEYUP: u32 = 0x101
+const SYSKEYDOWN: u32 = 0x104
+const SYSKEYUP: u32 = 0x105
+pub fn is_key(message: u32) -> bool { message == KEYDOWN || message == KEYUP || message == SYSKEYDOWN || message == SYSKEYUP }
+
+/// Whether the press of this key was Glub's. Its release is then Glub's too.
+pub fn is_swallowed(a: App, vk: u32) -> bool {
+    edit(a) { mut c =>
+        let ours = c.swallowed.contains(vk)
+        c.swallowed.retain({ k => k != vk })
+        ours
+    }
+}
+pub fn swallow(a: App, vk: u32) { edit(a) { mut c => if !c.swallowed.contains(vk) { c.swallowed.push(vk) } } }
+/// The same shortcut a second time at once: Windows and the engine can both report a key.
+pub fn came_twice(a: App, k: commands.Key) -> bool needs { win.Win } {
+    let now = win.Win.now()
+    edit(a) { mut c =>
+        let is_same = c.last_shortcut == .Some(k.clone()) && now - c.last_shortcut_at < 80
+        c.last_shortcut = .Some(k.clone())
+        if !is_same { c.last_shortcut_at = now }
+        is_same
+    }
+}
+pub fn on_key(a: App, msg: win.Msg) needs { std.Unsafe, win.Win } { if a.layer != 0 { drive.on_key(a, msg, key_state()) } }
+fn key_state() -> Vec<u8> needs { win.Win } {
+    let state: Vec<u8> = Vec.filled(256, 0)
+    let _ = win.Win.key_state(mut state)
+    state
+}
+/// A key that is not Glub's goes to whatever has the keyboard.
+pub fn deliver(a: App, from: win.Msg, state: Vec<u8>) needs { std.Unsafe, win.Win } {
+    // The key itself can have moved the focus.
+    let focus = win.Win.focus()
+    let msg = from
+    if focus == a.hwnd || win.Win.is_child(a.hwnd, focus) != 0 { msg = win.Msg { hwnd: focus, ..msg } }
+    let before = key_state()
+    let _ = win.Win.set_key_state(state)
+    let _ = win.Win.translate(msg)
+    let _ = win.Win.dispatch(msg)
+    // The character belongs right after its key press, before any key that is already queued.
+    for first in [0x102u32, 0x106] {
+        let m = window.blank_message()
+        while win.Win.peek_message(mut m, msg.hwnd, first, first + 1, 1) != 0 { let _ = win.Win.dispatch(m) }
+    }
+    let _ = win.Win.set_key_state(before)
+}
+
+/// What lies at a point in the window, whoever holds the mouse.
+pub fn view_at(a: App, p: win.Point) -> u32 {
+    let order = peek(a) { c => c.order.clone() }
+    if a.layer != 0 && !order.is_empty() && layer.covers(a, p) { return SHELL }
+    let i = order.len()
+    while i > 0 {
+        i -= 1
+        if view.contains(a, order[i], p) { return order[i] }
+    }
+    SHELL
+}
+pub fn captured(a: App) -> Option<u32> { peek(a) { c => c.captured } }
+pub fn target_at(a: App, p: win.Point) -> u32 {
+    if captured(a) is .Some(id) { id } else { view_at(a, p) }
+}
+pub fn update_cursor(a: App) needs { win.Win } {
+    let hovered = peek(a) { c => c.hovered }
+    if hovered == .Some(SHELL) {
+        // 32513 over text to type in, and otherwise the arrow.
+        let on_field = peek(a) { c => c.is_on_field }
+        let _ = win.Win.set_cursor(win.Win.load_cursor(0, if on_field { 32513 } else { 32512 }))
+        return
+    }
+    if hovered is .Some(id) { if view.cursor(a, id) is .Some(c) { let _ = win.Win.set_cursor(c) } }
+}
+
+const MOUSEMOVE: u32 = 0x200
+const LBUTTONDOWN: u32 = 0x201
+const LBUTTONUP: u32 = 0x202
+const LBUTTONDBLCLK: u32 = 0x203
+const RBUTTONDOWN: u32 = 0x204
+const RBUTTONUP: u32 = 0x205
+const MBUTTONDOWN: u32 = 0x207
+const MBUTTONUP: u32 = 0x208
+const WHEEL: u32 = 0x20A
+const XBUTTONDOWN: u32 = 0x20B
+const XBUTTONUP: u32 = 0x20C
+const HWHEEL: u32 = 0x20E
+/// The messages that go to `on_mouse`.
+pub fn is_mouse(message: u32) -> bool { message >= MOUSEMOVE && message <= HWHEEL }
+/// These two say where they are on the screen, not in the window.
+pub fn is_wheel(message: u32) -> bool { message == WHEEL || message == HWHEEL }
+
+pub fn mouse_leave(a: App, id: u32) needs { std.Unsafe, win.Win } {
+    if id == SHELL && a.layer != 0 { drive.on_mouse_gone(a) } else if view.find(a, id) is .Some(v) { view.mouse_leave(v) }
+}
+fn send_mouse(a: App, message: u32, w: u64, p: win.Point) needs { std.Unsafe, win.Win } {
+    let id = target_at(a, p)
+    let is_layer = id == SHELL && a.layer != 0
+    if !is_layer && view.find(a, id).is_none() { return }
+    let was = edit(a) { mut c => std.mem.replace(mut c.hovered, .Some(id)) }
+    if was is .Some(old) && old != id { mouse_leave(a, old) }
+    match message {
+        LBUTTONDOWN | RBUTTONDOWN | MBUTTONDOWN | LBUTTONDBLCLK => {
+            let _ = win.Win.set_capture(a.hwnd)
+            edit(a) { mut c => c.captured = .Some(id) }
+            if id != SHELL { page.emit(a, id, .Pressed) }
+        }
+        LBUTTONUP | RBUTTONUP | MBUTTONUP => {
+            // 0x13: no other button is still held.
+            if w & 0x13 == 0 {
+                edit(a) { mut c => c.captured = .None }
+                let _ = win.Win.release_capture()
+            }
+        }
+        MOUSEMOVE => { let _ = win.Win.track_mouse(win.Track { size: 24, flags: 2, hwnd: a.hwnd, hover: 0 }) }
+        _ => {}
+    }
+    let data: u64 = match message {
+        WHEEL | HWHEEL => win.low(w >> 16).to_u32().to_u64()
+        XBUTTONDOWN | XBUTTONUP => (w >> 16) & 0xffff
+        _ => 0
+    }
+    if is_layer {
+        let on_field = !layer.field_at(a, p).is_none()
+        edit(a) { mut c => c.is_on_field = on_field }
+        drive.on_mouse(a, message, w, p)
+        update_cursor(a)
+        return
+    }
+    let .Some(v) = view.find(a, id) else { return }
+    let at = view.point(a, id, p)
+    view.edit(a, id) { mut s => s.page.pointer = at }
+    let _ = com.call4(v.comp, slot.COMP_SEND_MOUSE_INPUT, message.to_u64(), w & 0xffff, data, win.packed(at))
+    update_cursor(a)
+}
+
+/// Ctrl+drag moves the window from anywhere, including over a page. The press is kept back until it is clear
+/// whether it is a click or a drag, so a drag never opens the link under it.
+pub fn on_mouse(a: App, message: u32, w: u64, p: win.Point) needs { std.Unsafe, win.Win } {
+    let press = peek(a) { c => c.ctrl_press }
+    if press is .Some(from) {
+        if message == MOUSEMOVE {
+            let across = p.x - from.at.x
+            let down = p.y - from.at.y
+            if across > -4 && across < 4 && down > -4 && down < 4 { return }
+            edit(a) { mut c => c.ctrl_press = .None }
+            let _ = win.Win.release_capture()
+            let at = p
+            let _ = win.Win.to_screen(a.hwnd, mut at)
+            // The title bar was pressed there.
+            let _ = win.Win.send(a.hwnd, 0xA1, 2, ((at.y.to_u32() & 0xffff).to_u64() << 16) | (at.x.to_u32() & 0xffff).to_u64())
+            return
+        }
+        edit(a) { mut c => c.ctrl_press = .None }
+        send_mouse(a, LBUTTONDOWN, from.w, from.at)
+    } else if message == LBUTTONDOWN && w & 0x8 != 0 {
+        let _ = win.Win.set_capture(a.hwnd)
+        edit(a) { mut c => c.ctrl_press = .Some(Press { at: p, w }) }
+        return
+    }
+    send_mouse(a, message, w, p)
+}

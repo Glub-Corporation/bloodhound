@@ -1,0 +1,118 @@
+namespace finder_panel
+
+fn start() -> overview_scene.Look {
+    let s = overview_scene.state()
+    let page = overview_scene.page_of(s, "Child A")
+    s.trail.toggle_landmark(page, 1)
+    s.visits.summaries.insert(page, visits.Summary { first: 1, last: s.now - 20_000, count: 3 })
+    let _ = s.trail.import_bookmarks(trail.Plan { source: "Chrome", at: s.now, areas: [], groups: [
+        trail.Group { id: "", title: "News", links: [trail.Bookmark { id: "", title: "Child care",
+            url: "https://care.test/" }] }
+    ] })
+    s.panel = .Finder
+    open(mut s)
+    overview_scene.windows(move s)
+}
+/// Of the results. The tile in use is selected too, behind the dialog.
+fn picked(l: overview_scene.Look) -> str { let all = l.selected(); all[all.len() - 1].clone() }
+fn hit(mut s: face.State, name: str, ctrl: bool = false) -> bool { key(mut s, commands.Key { name: name.clone(), ctrl }) }
+
+test "it opens empty, with the keyboard in the field" {
+    let l = start()
+    assert l.s.wanted == .Some("Search browsing history")
+    assert l.has("Browsing history search") && l.says("Search history") && l.has("Browsing history search results")
+    assert l.says("Search all browsing history") && l.says("Move") && l.says("Open") && l.says("Close")
+}
+test "a result says where it is, what it is and how often it was seen" {
+    let l = start()
+    assert l.press("Search browsing history")
+    l.type_in("child a")
+    assert l.s.finder.query == "child a"
+    assert picked(l) == "Child A, Root › Root / Child A, child-a.test"
+    assert l.says("3 visits") && l.says("now") && l.has("Landmark")
+    l.s.finder.query = ""
+    on(mut l.s, .Typed("zebra"))
+    l.step()
+    assert l.says("No history matches.") && l.has("Try a page title, hostname, or Workspace.")
+    on(mut l.s, .Typed("  "))
+    l.step()
+    assert l.says("Search all browsing history")
+}
+test "the arrows and Ctrl with N and P move, and stop at both ends" {
+    let l = start()
+    on(mut l.s, .Typed("child"))
+    assert l.s.finder.results.len() == 3
+    assert hit(mut l.s, "ArrowUp") && l.s.finder.at == 0
+    assert hit(mut l.s, "ArrowDown") && l.s.finder.at == 1
+    assert hit(mut l.s, "n", true) && l.s.finder.at == 2
+    assert hit(mut l.s, "ArrowDown") && l.s.finder.at == 2
+    assert hit(mut l.s, "P", true) && l.s.finder.at == 1
+    // Something else is typed: it starts from the top.
+    on(mut l.s, .Typed("child a"))
+    assert l.s.finder.at == 0
+    assert !hit(mut l.s, "n") && !hit(mut l.s, "Escape") && !hit(mut l.s, "PageDown")
+}
+test "Enter without a result is not for the search" {
+    let l = start()
+    assert !hit(mut l.s, "Enter")
+    assert !hit(mut l.s, "ArrowDown") || l.s.finder.at == 0
+}
+test "Tab stays in the field, and the results are pressed with the mouse" {
+    let l = start()
+    on(mut l.s, .Typed("child"))
+    l.tab()
+    let field = l.w.focused()
+    l.tab()
+    assert l.w.focused() == field && !field.is_none()
+    assert l.place("Child A, Root › Root / Child A, child-a.test").w > 100.0
+}
+test "pages of what was selected are a little ahead" {
+    let s = overview_scene.state()
+    let research = s.trail.area_ids[1].clone()
+    s.trail.set_active_area(research.clone())
+    let _ = s.trail.open_page("https://child-c.test/")
+    let _ = s.trail.set_info(s.trail.active.clone(), "Child C", "")
+    s.trail.set_active_area("area-1")
+    s.overview = .Workspaces
+    s.board.chosen = research
+    on(mut s, .Typed("child"))
+    assert s.finder.results[0].title == "Child C"
+    s.board.chosen = "area-1"
+    on(mut s, .Typed("child"))
+    assert s.finder.results[0].title == "Child A"
+    // In Window Overview it is the branch of the page in use.
+    s.overview = .Tiles
+    on(mut s, .Typed("child"))
+    assert s.finder.results[0].title == "Child B"
+}
+test "how long ago is one word" {
+    let minute: i64 = 60_000
+    assert since(1000, 0) == "now" && since(0, minute - 1) == "now"
+    assert since(0, minute) == "1m" && since(0, 59 * minute) == "59m"
+    assert since(0, 60 * minute) == "1h" && since(0, 1439 * minute) == "23h"
+    assert since(0, 1440 * minute) == "1d" && since(0, 90 * 1440 * minute) == "90d"
+}
+test "with many results the selected one is in sight, and the keys stay in the dialog" {
+    let s = overview_scene.state()
+    for i in 0..300u64 {
+        let _ = s.trail.open_page("https://pond$i.test/")
+        let _ = s.trail.set_info(s.trail.active.clone(), "Pond $i", "")
+    }
+    s.panel = .Finder
+    open(mut s)
+    on(mut s, .Typed("pond"))
+    let l = overview_scene.windows(move s)
+    assert l.s.finder.results.len() == 300
+    // Only what is near the view is drawn.
+    assert l.names().filter({ n => n.starts_with("Pond ") }).len() < 20
+    for at in [150u64, 299, 0] {
+        l.s.finder.at = at
+        l.step()
+        let r = l.place(picked(l))
+        let all = l.place("Browsing history search results")
+        assert r.h > 0.0 && r.y >= all.y - 0.5 && r.y + r.h <= all.y + all.h + 0.5
+    }
+    let dialog = l.place("Browsing history search")
+    let list = l.place("Browsing history search results")
+    assert list.y + list.h + 51.0 <= dialog.y + dialog.h + 0.5 && dialog.y + dialog.h <= 820.0
+}

@@ -1,0 +1,383 @@
+/// Loading and saving, private mode, the tour, links from other apps, and what happens by itself.
+namespace desk
+
+/// Nothing happens this long, so the host has to look at the clock only then.
+const FOREVER: i64 = 1000000000000
+
+// ---------- the start ----------
+
+/// Call this once, when the settings are known.
+pub fn start(mut s: face.State) {
+    s.trail.search = s.settings.search.clone()
+    s.look = theme.Look { seen: s.look.seen, ..theme.look(s.settings.theme.chosen_theme().colors) }
+    tint_window(mut s)
+    s.ask(.SleepPages(s.settings.sleeps))
+    s.ask(.Workspaces)
+    s.ask(.History)
+    s.ask(.Downloads)
+}
+fn on_workspaces(mut s: face.State, text: str, is_lost: bool) {
+    if s.is_ready { return }
+    let is_new = text == "" && !is_lost
+    if !is_new {
+        if saved.read(text, s.settings.search) is .Some(t) {
+            s.trail = t
+            s.trail.search = s.settings.search.clone()
+        } else {
+            // Whatever this is, it must not be lost when the first change is saved over it.
+            s.ask(.KeepWorkspaces)
+        }
+    }
+    s.is_ready = true
+    if is_new { flush(mut s) }
+    s.focus_page = s.page()
+    s.ask(.Links)
+}
+
+// ---------- saving ----------
+
+/// The Workspaces to save: the real ones, also while private mode or the tour shows others.
+pub fn to_save(s: face.State) -> str {
+    if s.home is .Some(t) { return saved.write(t) }
+    if s.tour is .Some(t) { return saved.write(t.home) }
+    saved.write(s.trail)
+}
+/// The history to save, or nothing in private mode, which has one of its own that is never kept.
+pub fn history_to_save(s: face.State) -> Option<str> { if s.is_private() { .None } else { .Some(saved.write_history(s.visits)) } }
+fn save_now(mut s: face.State) {
+    if !s.is_ready { return }
+    s.save_at = .None
+    if !s.todo.any({ d => d is .SaveWorkspaces }) { s.todo.push(.SaveWorkspaces) }
+}
+/// Saves right away what may still wait. Private mode and the tour change nothing that is kept.
+pub fn flush(mut s: face.State) { if !s.is_away() { save_now(mut s) } }
+
+/// Forgets all visits and closed pages, also in the Workspaces that are put away.
+pub fn clear_history(mut s: face.State) { s.ask(.ForgetHistory) }
+fn on_cleared(mut s: face.State, is_done: bool) {
+    if !is_done { return }
+    s.visits = visits.State {}
+    s.trail.clear_history()
+    change_home(mut s) { mut t => t.clear_history() }
+    save_now(mut s)
+}
+
+// ---------- what happens by itself ----------
+
+/// Call this in every turn, and before every frame while something moves.
+pub fn tick(mut s: face.State) {
+    let now = s.now
+    let due: Vec<face.Later> = []
+    let rest: Vec<face.Later> = []
+    for x in move std.mem.take(mut s.later) { if x.at <= now { due.push(x) } else { rest.push(x) } }
+    s.later = rest
+    let is_change = !due.is_empty()
+    for x in move due { face.act(mut s, move x.msg) }
+
+    if s.hud.is_some() && s.hud_until <= now { s.hud = .None }
+    if s.notice != "" && s.notice_until <= now { s.notice = "" }
+    if s.captured != "" && s.captured_until <= now { s.captured = "" }
+    if s.save_at is .Some(t) && t <= now { save_now(mut s) }
+    watch_letters(mut s)
+    take_pictures(mut s)
+    if is_change { settle(mut s) } else if s.is_ready { place_tiles(mut s) }
+}
+/// When `tick` has something to do next, or nothing when it waits for a message. It can be now: something moves.
+pub fn wake(s: face.State) -> Option<i64> {
+    if s.desk.stage.is_moving { return .Some(s.now) }
+    let at = std.i64.MAX
+    for x in s.later { at = std.num.min(at, x.at) }
+    if s.save_at is .Some(t) { at = std.num.min(at, t) }
+    if s.hud.is_some() { at = std.num.min(at, s.hud_until) }
+    if s.notice != "" { at = std.num.min(at, s.notice_until) }
+    if s.captured != "" { at = std.num.min(at, s.captured_until) }
+    if s.context == .Hints && s.hints.bar.is_some() { at = std.num.min(at, s.desk.letters_look) }
+    for id in s.pages.keys_view() {
+        let .Some(p) = s.pages.get_view_str(id) else { continue }
+        for t in [p.status.wake(s.now), p.matches.wake(s.now), p.picture.wake()] { if t is .Some(t) { at = std.num.min(at, t) } }
+    }
+    if at == std.i64.MAX || at > s.now + FOREVER / 2 { .None } else { .Some(std.num.max(at, s.now)) }
+}
+/// A small picture of each page that has loaded, for the cards of Workspaces and the history.
+fn take_pictures(mut s: face.State) {
+    let now = s.now
+    let ids = [id.clone() for id in s.pages.keys_view()]
+    for id in ids {
+        let n: Option<u64> = .None
+        let _ = s.pages.modify(id) { mut p => n = p.picture.take(now) }
+        let .Some(n) = n else { continue }
+        let t = tile_size(s, id)
+        s.ask(.Picture(ask.Picture { page: id.clone(), n, width: t.width, height: t.height }))
+    }
+}
+fn on_picture(mut s: face.State, page: str, n: u64, picture: str) {
+    let .Some(p) = s.pages.get_view_str(page) else { return }
+    if !p.picture.is_current(n) { return }
+    if picture != "" && s.trail.set_preview(page, picture) { s.save() }
+}
+
+// ---------- the look ----------
+
+/// Takes another theme into use, and tells the window its color.
+pub fn use_theme(mut s: face.State, move t: theme.Setting) {
+    s.settings.theme = t
+    s.look = theme.Look { seen: s.look.seen, ..theme.look(s.settings.theme.chosen_theme().colors) }
+    s.todo.push(.SaveSettings)
+    tint_window(mut s)
+}
+/// Tells the window the color of `s.look.ground`, for a theme that is only tried. Nothing is saved.
+pub fn tint_window(mut s: face.State) { s.ask(.Tint(theme.write(s.look.ground))) }
+
+// ---------- the welcome and the tour ----------
+
+fn is_pristine(t: trail.State) -> bool {
+    let title = if t.areas.get_view_str("area-1") is .Some(a) { a.title.clone() } else { "" }
+    t.area_ids.len() == 1 && t.active_area == "area-1" && title == "Default" && t.roots.is_empty() && t.active == "" &&
+        t.nodes.is_empty() && t.tiles.order.is_empty() && t.stashed.is_empty()
+}
+fn waits_for_welcome(s: face.State) -> bool { s.is_ready && !s.settings.is_known && s.tour.is_none() && is_pristine(s.trail) }
+fn welcome(mut s: face.State) {
+    if s.settings.is_known || s.tour.is_some() { return }
+    if waits_for_welcome(s) {
+        if s.panel == .None { open(mut s, .Welcome) }
+        return
+    }
+    // Whoever has pages already knows Glub.
+    s.settings.is_known = true
+    s.todo.push(.SaveSettings)
+}
+/// The welcome does not come again. The first Workspace is called "Home" from now on.
+pub fn finish_welcome(mut s: face.State) {
+    if !s.settings.is_known {
+        s.settings.is_known = true
+        s.todo.push(.SaveSettings)
+        s.trail.rename_area("area-1", "Home")
+        s.save()
+    }
+    if s.panel != .Welcome && s.panel != .TourEnd { return }
+    s.panel = .None
+    give_back(mut s)
+}
+
+fn change_tour(mut s: face.State, change: |mut face.Tour| -> ()) {
+    let .Some(t) = std.mem.replace(mut s.tour, .None) else { return }
+    change(mut t)
+    s.tour = .Some(t)
+}
+/// The real Workspaces, while private mode or the tour shows others.
+fn change_home(mut s: face.State, change: |mut trail.State| -> ()) {
+    if s.tour.is_some() { change_tour(mut s) { mut t => change(mut t.home) } }
+    let .Some(t) = std.mem.replace(mut s.home, .None) else { return }
+    change(mut t)
+    s.home = .Some(t)
+}
+
+/// Closes the welcome or the list of keys, puts the real Workspaces away and begins with one practice page.
+pub fn start_tour(mut s: face.State) {
+    if s.is_private() { return }
+    if s.tour.is_none() {
+        flush(mut s)
+        s.tour = .Some(face.Tour { home: s.trail.clone() })
+    }
+    change_tour(mut s) { mut t =>
+        t.progress = tour.Progress {}
+        t.scrolls = 0
+    }
+    s.notice = ""
+    show_scene(mut s, 1)
+}
+fn show_scene(mut s: face.State, pages: u64) {
+    let search = s.trail.search.clone()
+    s.trail = tour.practice(pages)
+    s.trail.search = search
+    s.desk.scenes += 1
+    let scene = s.desk.scenes
+    change_tour(mut s) { mut t => t.scene = scene }
+    start_afresh(mut s)
+}
+/// Other Workspaces are there. What was about pages of the ones before means nothing now.
+fn start_afresh(mut s: face.State) {
+    s.kept = []
+    s.searched = ""
+    s.full = ""
+    s.waiting = ""
+    s.is_choosing_side = false
+    s.left_by_back = std.Map.new()
+    s.windows = windows_panel.State {}
+    s.board.placing = ""
+    s.overview = .Closed
+    s.context = .Normal
+    s.panel = .None
+    // The same numbers stand for other pages now.
+    s.pages = std.Map.new()
+    s.sounds = std.Map.new()
+    s.desk.sent = std.Map.new()
+    s.desk.policies = std.Map.new()
+    s.desk.players = std.Map.new()
+    s.desk.lettered = ""
+    s.desk.fields = []
+    s.desk.watch = page_events.Watch {}
+    s.hints = face.Hints {}
+    s.focus_page = s.page()
+    let_go(mut s)
+}
+/// Brings the real Workspaces back, with the pages that were opened during the tour.
+pub fn leave_tour(mut s: face.State) {
+    let .Some(t) = std.mem.replace(mut s.tour, .None) else { return }
+    let keep = tour.pages_to_keep(s.trail)
+    let search = s.trail.search.clone()
+    s.trail = t.home
+    s.trail.search = search
+    for url in keep { let _ = open_beside(mut s.trail, url) }
+    start_afresh(mut s)
+    finish_welcome(mut s)
+    save_now(mut s)
+}
+/// Like `leave_tour`, and says how to take it again.
+pub fn end_tour_early(mut s: face.State) {
+    if s.tour.is_none() { return }
+    leave_tour(mut s)
+    s.say(tour.END_NOTICE, tour.END_TIME)
+}
+/// Goes on to the next task of the tour, lays the practice pages out afresh when that one needs more of them, and gives
+/// the page the keyboard.
+pub fn skip_step(mut s: face.State) {
+    let next: Option<tour.Step> = .None
+    change_tour(mut s) { mut t =>
+        t.progress.skip()
+        next = t.progress.current()
+    }
+    let .Some(step) = next else { return }
+    if tour.pages_for(step) > tour.page_panes(s.trail).len() { show_scene(mut s, 2) } else { to_page(mut s) }
+}
+/// Lays the practice pages out afresh: one for the first task, two beside each other for the others.
+pub fn reset_scene(mut s: face.State) {
+    let .Some(t) = s.tour else { return }
+    show_scene(mut s, if t.progress.current() == .Some(.Open) { 1 } else { 2 })
+}
+fn count_scroll(mut s: face.State) { change_tour(mut s) { mut t => t.scrolls += 1 } }
+/// Sees what was learned, and ends with the last card.
+fn follow_tour(mut s: face.State) {
+    let .Some(t) = s.tour else { return }
+    let now = tour.snapshot(s.trail, s.context, s.hints.target, s.overview != .Closed, t.scene, t.scrolls)
+    let is_over = false
+    change_tour(mut s) { mut t =>
+        t.progress.observe(now.clone())
+        is_over = t.progress.current().is_none()
+    }
+    if is_over && s.panel != .TourEnd { open(mut s, .TourEnd) }
+}
+
+// ---------- private mode ----------
+
+fn toggle_private(mut s: face.State) {
+    let running = download_text.active_count(download_text.list(s.files, s.is_private()))
+    if s.is_private() && running > 0 && !s.desk.may_stop {
+        downloads_panel.ask_stop(mut s, running, false)
+        give_to(mut s, "")
+        return
+    }
+    s.desk.may_stop = false
+    if s.is_private() {
+        s.ask(.DropPrivate)
+        s.files.retain { f => !f.is_private }
+        if std.mem.replace(mut s.home, .None) is .Some(t) { s.trail = t }
+        s.trail.search = s.settings.search.clone()
+        s.private = ""
+        start_afresh(mut s)
+        // Nothing was written to it in the meantime.
+        s.ask(.History)
+    } else {
+        flush(mut s)
+        if s.tour.is_some() { leave_tour(mut s) }
+        s.home = .Some(s.trail.clone())
+        s.desk.privates += 1
+        s.private = "glub-browser-private-${s.now}-${s.desk.privates}"
+        s.save_at = .None
+        s.trail = trail.new_state()
+        s.trail.search = s.settings.search.clone()
+        let _ = s.trail.open_page(search.home(s.settings.search))
+        s.visits = visits.State {}
+        start_afresh(mut s)
+    }
+    downloads_panel.settle(mut s)
+}
+/// The answer to the question about running downloads.
+pub fn stop_downloads(mut s: face.State, is_yes: bool) {
+    let .Some(q) = std.mem.replace(mut s.stopping, .None) else { return }
+    if q.is_closing { s.ask(.Close(is_yes)) }
+    else if is_yes {
+        s.desk.may_stop = true
+        toggle_private(mut s)
+        return
+    }
+    give_back(mut s)
+}
+
+/// Goes to the page a download came from: the one that the host counts as `f.view`, or else the first with the address
+/// `f.page`. When there is none any more, a new page opens it.
+pub fn go_to_download(mut s: face.State, f: download_text.File) {
+    let page = ""
+    if f.view != 0 {
+        for id in s.desk.views.keys_view() {
+            if s.desk.views.get_cloned_str(id) == .Some(f.view) && s.trail.page(id).is_some() { page = id.clone() }
+        }
+    }
+    if page == "" && f.page != "" {
+        for n in s.trail.nodes.values_view() { if page == "" && !n.is_folder && n.url == f.page { page = n.id.clone() } }
+    }
+    if page == "" {
+        if f.page == "" { return }
+        page = s.trail.open_page(f.page)
+    } else {
+        let area = s.trail.area_of(page)
+        if area != "" && area != s.trail.active_area { s.trail.set_active_area(area) }
+    }
+    go_to(mut s, page)
+}
+
+// ---------- links from other apps ----------
+
+fn take_links(mut s: face.State, move links: Vec<str>) {
+    s.desk.links.append_move(links)
+    open_waiting(mut s)
+}
+/// The welcome is up. A link would open behind it.
+fn is_held(s: face.State) -> bool { s.tour.is_none() && (s.panel == .Welcome || waits_for_welcome(s)) }
+fn open_waiting(mut s: face.State) {
+    if s.desk.links.is_empty() { return }
+    let links = [l.clone() for l in s.desk.links if is_address(l)]
+    if is_held(s) && !links.is_empty() {
+        s.desk.links_waited = true
+        s.say(moves.HELD_LINK, FOREVER)
+        return
+    }
+    let had_to_wait = std.mem.replace(mut s.desk.links_waited, false)
+    s.desk.links = []
+    if links.is_empty() { s.say(moves.REFUSED_LINK) } else {
+        let text = open_links(mut s, links, had_to_wait)
+        s.say(text)
+    }
+}
+fn is_address(text: str) -> bool { (try std.url.parse(text)) is .Ok(_) }
+/// Beside the page in use, never in its place.
+fn open_beside(mut t: trail.State, url: str) -> str {
+    if t.tiles.order.is_empty() { t.open_page(url) } else { t.open_tile(url, .Right) }
+}
+fn open_links(mut s: face.State, urls: Vec<str>, had_to_wait: bool) -> str {
+    if s.is_away() {
+        // The real Workspaces are put away, and nothing else saves them meanwhile.
+        change_home(mut s) { mut t => for u in urls { let _ = open_beside(mut t, u) } }
+        save_now(mut s)
+        return if s.is_private() { moves.PRIVATE_LINK.clone() } else { moves.TOUR_LINK.clone() }
+    }
+    let is_beside = !s.trail.tiles.order.is_empty()
+    if is_beside { slide_in(mut s, .Right) }
+    let last = ""
+    for u in urls { last = open_beside(mut s.trail, u) }
+    s.save()
+    // What waited behind the welcome must not close what the welcome opened, such as the list of keys.
+    if !had_to_wait { show_tiles(mut s) }
+    s.focus_page = last
+    moves.opened_links(urls, is_beside)
+}

@@ -1,0 +1,163 @@
+/// What one page is doing, and the words for it: loading, the link under the mouse, muted, found, read, asleep.
+/// Times are passed in. `wake` says when something changes by itself, so that the interface is drawn again then.
+namespace page_status
+
+// ---------- what a view says about itself ----------
+
+/// The caller changes `url` and `zoom` as well when it sends the page somewhere or zooms it.
+pub struct View {
+    url: str
+    can_back: bool = false
+    can_forward: bool = false
+    is_loading: bool = false
+    /// Also true for a muted page that plays.
+    is_playing: bool = false
+    zoom: f64 = 1.0
+}
+pub fn View.on(mut v: View, e: page_events.Event) {
+    match e {
+        .LoadStarted => v.is_loading = true
+        .LoadFinished | .LoadFailed | .LoadStopped => v.is_loading = false
+        .Navigated(url) | .Moved(url) => v.url = url.clone()
+        .Sound(on) => v.is_playing = on
+        .Zoomed(z) => v.zoom = z
+        _ => {}
+    }
+}
+/// Whether the view has to be sent to the address that its page was given just now. The address of a page is often the
+/// one that its view reported a moment ago. That is no reason to load it again.
+pub fn View.must_go(v: View, url: str) -> bool { url != "" && !address.is_same(v.url, url) }
+
+// ---------- drawn on the tile ----------
+
+/// Most pages are ready before this, and then nothing is shown at all.
+const LOADING_DELAY_MS: i64 = 400
+/// The mouse crosses many links on its way. Only one it rests on is worth showing.
+const LINK_DELAY_MS: i64 = 150
+/// A link this close to the bottom would be behind its own address.
+const LINK_ROOM: f64 = 80.0
+pub const LOADING: str = "Page is loading"
+/// This and the address of a link are not shown in the overview: small tiles to choose from, not pages to read.
+pub const MUTED: str = "Muted"
+
+/// The tile, without the scaling of the monitor.
+@derive(Copy)
+pub struct Tile { width: f64, height: f64, scale: f64 }
+@derive(Eq)
+pub struct Link { address: link_text.Address, on_right: bool }
+@derive(Eq)
+struct Coming { at: i64, link: Option<Link> }
+/// It lives as long as the view of a page.
+pub struct Status {
+    priv loading_since: Option<i64> = .None
+    priv link: Option<Link> = .None
+    priv coming: Option<Coming> = .None
+    priv is_muted: bool = false
+}
+/// For a page that is loading already, as one that was opened from a link is.
+pub fn new_status(is_loading: bool, now: i64) -> Status { Status { loading_since: if is_loading { .Some(now) } else { .None } } }
+
+pub fn Status.on(mut s: Status, e: page_events.Event, tile: Tile, now: i64) {
+    s.settle(now)
+    match e {
+        // A redirect starts again without ending first, and must not put the line off.
+        .LoadStarted => if s.loading_since.is_none() { s.loading_since = .Some(now) }
+        .LoadStopped | .LoadFailed => s.loading_since = .None
+        .Link { text, x, y } => {
+            let link: Option<Link> = .None
+            if link_text.read(text) is .Some(address) {
+                link = .Some(Link { address: address.clone(), on_right: is_in_the_way(tile, x.to_f64(), y.to_f64()) })
+            }
+            // From one link to the next there is no wait.
+            s.coming = .Some(Coming { at: if link.is_some() && s.link.is_some() { now } else { now + LINK_DELAY_MS }, link })
+            s.settle(now)
+        }
+        .Navigated(_) => {
+            s.link = .None
+            s.coming = .None
+        }
+        _ => {}
+    }
+}
+/// Bottom left, unless the mouse is there. The host counts in the screen's own pixels.
+fn is_in_the_way(tile: Tile, x: f64, y: f64) -> bool {
+    y / tile.scale > tile.height - LINK_ROOM && x / tile.scale < tile.width / 2.0
+}
+fn Status.settle(mut s: Status, now: i64) {
+    let .Some(c) = s.coming else { return }
+    if c.at > now { return }
+    s.link = c.link.clone()
+    s.coming = .None
+}
+pub fn Status.is_loading(s: Status, now: i64) -> bool {
+    if s.loading_since is .Some(t) { now - t >= LOADING_DELAY_MS } else { false }
+}
+/// The link to show the address of.
+pub fn Status.shown_link(s: Status, now: i64) -> Option<Link> {
+    if s.coming is .Some(c) && c.at <= now { c.link.clone() } else { s.link.clone() }
+}
+/// When this looks different without another event.
+pub fn Status.wake(s: Status, now: i64) -> Option<i64> {
+    let out: Option<i64> = .None
+    if s.coming is .Some(c) && c.at > now { out = .Some(c.at) }
+    if s.loading_since is .Some(t) && t + LOADING_DELAY_MS > now {
+        out = .Some(std.num.min(out ?? std.i64.MAX, t + LOADING_DELAY_MS))
+    }
+    out
+}
+/// Whether the host has to be told. A page that comes back is told again, because its view is another one.
+pub fn Status.set_muted(mut s: Status, on: bool) -> bool {
+    let is_new = s.is_muted != on
+    s.is_muted = on
+    is_new
+}
+
+// ---------- find in page ----------
+
+/// The engine says 0 before it has counted. Waiting a moment keeps "No matches" from flashing by.
+const NONE_DELAY_MS: i64 = 250
+@derive(Eq)
+struct Count { text: str, matches: i64, active: i64, at: i64 }
+/// "3 of 12", at the end of the find field. Empty until the search has run, or if the engine cannot count. Start with a
+/// new one when another page becomes the one that is searched.
+pub struct Matches { shown: Option<Count> = .None, coming: Option<Count> = .None }
+pub fn Matches.on(mut m: Matches, e: page_events.Event, now: i64) {
+    match e {
+        .Found { text, matches, active } => {
+            let c = Count { text: text.clone(), matches, active, at: now + NONE_DELAY_MS }
+            if m.coming is .Some(before) && before.at <= now { m.shown = .Some(before.clone()) }
+            m.coming = .None
+            if matches > 0 { m.shown = .Some(c) } else { m.coming = .Some(c) }
+        }
+        .Navigated(_) => {
+            m.shown = .None
+            m.coming = .None
+        }
+        _ => {}
+    }
+}
+/// `query` is what stands in the field now. A count of anything else is not shown.
+pub fn Matches.text(m: Matches, query: str, now: i64) -> str {
+    let c = m.shown.clone()
+    if m.coming is .Some(next) && next.at <= now { c = .Some(next.clone()) }
+    let .Some(c) = c else { return "" }
+    if c.text != query { return "" }
+    if c.matches == 0 { return "No matches" }
+    if c.active > 0 { return "${c.active} of ${c.matches}" }
+    if c.matches == 1 { "1 match" } else { "${c.matches} matches" }
+}
+pub fn Matches.wake(m: Matches, now: i64) -> Option<i64> { if m.coming is .Some(c) && c.at > now { .Some(c.at) } else { .None } }
+
+// ---------- reader view ----------
+
+pub const READER_NOTICE_MS: i64 = 4000
+/// What came of the key that opens and closes it.
+@derive(Copy, Eq)
+pub enum Reader { Opened, Closed, NoArticle, TooLong }
+pub fn Reader.notice(r: Reader) -> str {
+    match r {
+        .TooLong => "This page is too long for the reader."
+        .NoArticle => "No article found on this page."
+        _ => ""
+    }
+}

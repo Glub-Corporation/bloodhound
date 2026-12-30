@@ -1,0 +1,230 @@
+/// Addresses from other programs: what Glub accepts, and handing one to a Glub that is already running.
+/// Whoever starts Glub chooses the text, so all of it is treated as hostile, and it is checked again when it
+/// arrives in the running copy: any program can send a window message.
+namespace open
+
+/// Longer than any address a program can pass through Windows' own "open this" call, and far below what a
+/// command line can hold.
+const MAX_BYTES: u64 = 8192
+/// How many addresses wait for the interface at most.
+pub const MAX_WAITING: u64 = 20
+pub const LINKS: u32 = 0x8021
+
+/// Something was asked for that Glub does not open. The interface says so, without repeating it.
+pub const REFUSED: str = ""
+
+pub struct Start {
+    /// The only part that can mean anything to setup, and all that a restart gets.
+    options: Vec<str>
+    /// An accepted address or `REFUSED`.
+    address: Option<str>
+}
+
+/// Options come first. From `--open` or the first word that is not an option, everything is one address: a
+/// quote inside a hostile address can split it into several words, but none of them is read as an option.
+/// A word that is not proper text is None.
+pub fn read(args: Vec<Option<str>>) -> Start needs { win.Win } {
+    let options: Vec<str> = []
+    let i: u64 = 0
+    while i < args.len() && is_option(args[i]) {
+        if args[i] is .Some(option) { options.push(option.clone()) }
+        i += 1
+    }
+    if i == args.len() { return Start { options, address: .None } }
+    if args[i] == .Some("--open") { i += 1 }
+    // Not one word but none or several.
+    if args.len() - i != 1 { return Start { options, address: .Some(REFUSED) } }
+    let text = args[i] ?? REFUSED
+    // A path typed in a terminal starts from the folder it was typed in.
+    let full = if text.contains("://") || text.is_empty() || text.len() > MAX_BYTES { text.clone() } else { files.absolute(text) ?? "" }
+    Start { options, address: .Some(address(full) ?? REFUSED) }
+}
+fn is_option(arg: Option<str>) -> bool {
+    if arg is .Some(a) { a.starts_with("--") && a != "--open" } else { false }
+}
+
+/// The address to open for this text, or None. Accepts http and https, and HTML and PDF files on this PC.
+pub fn address(text: str) -> Option<str> needs { win.Win } {
+    if text.is_empty() || text.len() > MAX_BYTES || has_control(text) { return .None }
+    if has_prefix(text, "http://") || has_prefix(text, "https://") {
+        let start = (text.find("://") ?? 0) + 3
+        let end = start
+        while end < text.len() && !address.is_one_of(text.byte(end), "/\\?#") { end += 1 }
+        for i in start..end { if text.byte(i) == '@' { start = i + 1 } }
+        if start == end || text.byte(start) == ':' { return .None }
+        for i in start..end { if address.is_one_of(text.byte(i), " \"<>") { return .None } }
+        return .Some(text.replace(" ", "%20"))
+    }
+    let rest = ""
+    let named: Option<str> = .None
+    if has_prefix(text, "file:") {
+        named = local_document(text)
+        let end = end_of_path(text, 0)
+        rest = text[end..text.len()].clone()
+    } else { named = document(text) }
+    let .Some(named) = named else { return .None }
+    // One spelling, without `..`: a view only shows the files it was told to show.
+    let .Some(path) = files.absolute(named) else { return .None }
+    if !files.is_file(path) { return .None }
+    let query = rest.replace(" ", "%20")
+    .Some("${file_url(path)}$query")
+}
+fn end_of_path(text: str, from: u64) -> u64 {
+    let end = from
+    while end < text.len() && !address.is_one_of(text.byte(end), "?#") { end += 1 }
+    end
+}
+fn has_control(text: str) -> bool {
+    for i in 0..text.len() {
+        let b = text.byte(i)
+        if b < 0x20 || b == 0x7F { return true }
+        // U+0080 to U+009F.
+        if b == 0xC2 && i + 1 < text.len() && text.byte(i + 1) < 0xA0 { return true }
+    }
+    false
+}
+pub fn has_prefix(text: str, prefix: str) -> bool {
+    if text.len() < prefix.len() { return false }
+    for i in 0..prefix.len() { if std.text.ascii_lower(text.byte(i)) != prefix.byte(i) { return false } }
+    true
+}
+
+/// The file behind a `file:` address, if it is a kind Glub shows. Network folders are refused, because just
+/// asking for one sends the user's Windows sign-in to that server.
+pub fn local_document(url: str) -> Option<str> needs { win.Win } {
+    if !has_prefix(url, "file:///") { return .None }
+    let end = end_of_path(url, 8)
+    let bytes: Vec<u8> = []
+    let i: u64 = 8
+    while i < end {
+        let b = url.byte(i)
+        if b == '%' {
+            if i + 2 >= end { return .None }
+            let .Some(high) = std.enc.hex_nibble(url.byte(i + 1)) else { return .None }
+            let .Some(low) = std.enc.hex_nibble(url.byte(i + 2)) else { return .None }
+            bytes.push(high * 16 + low)
+            i += 3
+        } else {
+            bytes.push(if b == '/' { '\\' } else { b })
+            i += 1
+        }
+    }
+    let path = std.text.from_utf8(bytes) ?? ""
+    document(path)
+}
+
+fn document(path: str) -> Option<str> needs { win.Win } {
+    // `C:\` and nothing else: no network folder, device or `\\?\` path, and no second stream after another colon.
+    if path.len() < 4 || !std.text.is_ascii_alpha(path.byte(0)) || path.byte(1) != ':' || path.byte(2) != '\\' { return .None }
+    for i in 2..path.len() { if address.is_one_of(path.byte(i), ":/") { return .None } }
+    if path.contains("\\\\") || has_control(path) { return .None }
+    match kind_of(path) {
+        "html" | "htm" | "pdf" => {}
+        _ => return .None
+    }
+    // 0 and 1 are "unknown" and "no such drive", 4 is a network drive.
+    match win.Win.drive_type(win.wide(path[0..3])) {
+        0 | 1 | 4 => return .None
+        _ => {}
+    }
+    // The engine writes the drive as a capital, and what it asks for is compared with this.
+    let drive = path[0..1].clone()
+    .Some("${std.text.ascii_upper_str(drive)}${path[1..path.len()]}")
+}
+/// What follows the last dot of the file's name, in small letters. Empty for a name that is nothing else.
+pub fn kind_of(path: str) -> str {
+    let i = path.len()
+    while i > 0 && path.byte(i - 1) != '\\' {
+        i -= 1
+        if path.byte(i) == '.' {
+            if i == 0 || path.byte(i - 1) == '\\' { return "" }
+            let kind = path[i + 1..path.len()].clone()
+            return std.text.ascii_lower_str(kind)
+        }
+    }
+    ""
+}
+
+fn file_url(path: str) -> str {
+    let url = "file:///"
+    for i in 0..path.len() {
+        let b = path.byte(i)
+        if b == '\\' { url.push("/") }
+        else if std.text.is_ascii_alnum(b) || address.is_one_of(b, ":-_.~") { url.push_byte(b & 127) }
+        else {
+            url.push("%")
+            url.push_byte(std.enc.hex_digit_upper((b >> 4).to_u64()) & 127)
+            url.push_byte(std.enc.hex_digit_upper((b & 15).to_u64()) & 127)
+        }
+    }
+    url
+}
+
+// ---------- to the running copy ----------
+
+const MARK: str = "GlubData"
+/// "GLUB", so that a message meant for something else is not mistaken for an address.
+const KIND: u64 = 0x474C_5542
+
+/// Two copies with the same data folder have the same name.
+pub fn instance_name(data: str) -> str {
+    let name = std.text.lower(data).replace("\\", "_").replace("/", "_").replace(":", "_")
+    "GlubBrowser-$name"
+}
+/// Which data folder a window belongs to. An update can leave an older Glub running, so newer versions must
+/// keep calculating this the same way (FNV-1a).
+@overflow(wrap)
+fn mark_of(data: str) -> u64 {
+    let name = instance_name(data)
+    let hash: u64 = 0xcbf2_9ce4_8422_2325
+    for i in 0..name.len() { hash = (hash ^ name.byte(i).to_u64()) * 0x100_0000_01b3 }
+    hash | 1
+}
+pub fn mark(window: u64, data: str) needs { win.Win } { let _ = win.Win.set_prop(window, win.wide(MARK), mark_of(data)) }
+
+/// The window of the Glub that uses this data folder, or 0.
+pub fn window_of(data: str) -> u64 needs { win.Win } { search(mark_of(data)) }
+/// A Glub from before windows were marked.
+pub fn unmarked_window() -> u64 needs { win.Win } { search(0) }
+fn search(mark: u64) -> u64 needs { win.Win } {
+    let h: u64 = 0
+    loop {
+        h = win.Win.find_window(0, h, win.wide(window.CLASS), 0)
+        if h == 0 || win.Win.prop(h, win.wide(MARK)) == mark { return h }
+    }
+}
+
+/// False when that Glub is closing and will not open it any more.
+pub fn hand_over(window: u64, address: str) -> bool needs { std.Unsafe, win.Win } {
+    let text = com.lend(address)
+    // COPYDATASTRUCT: what it is, how long, where.
+    let data = win.Win.alloc(24)
+    win.store(data, 0, KIND)
+    win.store(data, 1, (win.wide(address).len() - 1) * 2)
+    win.store(data, 2, text)
+    let taken: u64 = 0
+    let answered = win.Win.send_wait(window, COPYDATA, 0, data, 2, 10_000, mut taken)
+    win.Win.free(data)
+    win.Win.free(text)
+    // No answer in time: it may still open the address, and opening it twice would be worse.
+    answered == 0 && win.Win.is_window(window) != 0 || taken == 1
+}
+pub const COPYDATA: u32 = 0x4A
+
+pub fn bring_forward(window: u64) needs { win.Win } {
+    if win.Win.is_iconic(window) != 0 { let _ = win.Win.show_window(window, 9) }
+    let _ = win.Win.set_foreground(window)
+}
+
+/// What arrived with WM_COPYDATA, at `l`: None when it is not an address message at all.
+pub fn receive(l: u64) -> Option<str> needs { std.Unsafe, win.Win } {
+    if win.load(l, 0) != KIND { return .None }
+    let size = win.load(l, 1).to_u32().to_u64()
+    let from = win.load(l, 2)
+    if size == 0 || size % 2 != 0 || size > MAX_BYTES * 2 || from == 0 { return .Some(REFUSED) }
+    let units: Vec<u16> = []
+    let p = std.ffi.Ptr.from_raw<u16>(from)
+    for i in 0..size / 2 { units.push(p.read_at(i)) }
+    let text = std.utf16.utf16_to_utf8_strict(units.view_of()) ?? ""
+    .Some(address(text) ?? REFUSED)
+}

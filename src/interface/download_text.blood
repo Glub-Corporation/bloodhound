@@ -1,0 +1,221 @@
+/// The list of downloads: what there is to know about each, the words for it, and what its keys do.
+namespace download_text
+
+/// `Checking`: all of it is here, but Windows has not let it through yet.
+@derive(Copy, Eq, Show)
+pub enum Status { Running, Checking, Paused, Interrupted, Refused, Completed, Cancelled }
+@derive(Eq)
+pub struct File {
+    id: str
+    name: str
+    /// Empty when the address of the file was opened directly.
+    page: str = ""
+    source: str = ""
+    /// Why it stopped, in words for people.
+    reason: str = ""
+    status: Status
+    got: i64 = 0
+    total: i64 = 0
+    /// Bytes per second.
+    speed: i64 = 0
+    /// The tile it came from, as the host counts them.
+    view: u64 = 0
+    started: i64 = 0
+    is_private: bool = false
+    /// Opening it runs something, so the user is asked first.
+    is_program: bool = false
+    /// From an earlier run of Glub.
+    is_restored: bool = false
+    /// Windows waits for the user to keep or delete it.
+    can_decide: bool = false
+    can_resume: bool = false
+    can_retry: bool = false
+}
+
+
+// The list.
+
+/// Puts in what the host says about one download now. The one that was heard of last comes first.
+pub fn update(mut all: Vec<File>, move f: File) {
+    remove(mut all, f.id)
+    let _ = try all.insert(0, f)
+}
+pub fn remove(mut all: Vec<File>, id: str) { all.retain({ x => x.id != id }) }
+/// Puts in the list from last time. What arrived while waiting for it is newer than it is.
+pub fn add_older(mut all: Vec<File>, move files: Vec<File>) {
+    for f in move files { if !all.any({ x => x.id == f.id }) { all.push(f) } }
+}
+/// The downloads of this mode: the ones that are still running, then the newest.
+pub fn list(all: Vec<File>, is_private: bool) -> Vec<File> {
+    let out: Vec<File> = []
+    for f in all { if f.is_private == is_private { out.push(f.clone()) } }
+    std.sort.sort_by_key(mut out) { f => Place { rank: if is_active(f) { 0 } else { 1 }, before: 0 - f.started } }
+    out
+}
+@derive(Copy, std.Eq, std.Ord)
+struct Place { rank: u8, before: i64 }
+/// The ones with this text in the name or the website.
+pub fn find(files: Vec<File>, query: str) -> Vec<File> {
+    let needle = address.trim(query).lower()
+    [f.clone() for f in files if needle == "" || "${f.name} ${site(f)}".lower().contains(needle)]
+}
+/// The place of the marked one, or else of the first. By id: rows move while files finish, and a key must not reach
+/// another file than the marked one. None only for an empty list.
+pub fn marked(rows: Vec<File>, id: str) -> Option<u64> {
+    for i in 0..rows.len() { if rows[i].id == id { return .Some(i) } }
+    if rows.is_empty() { .None } else { .Some(0) }
+}
+/// What to mark when this one leaves the list: the next one, or the one before it.
+pub fn after_removal(rows: Vec<File>, id: str) -> str {
+    let at = marked(rows, id) ?? return ""
+    if at + 1 < rows.len() { rows[at + 1].id.clone() } else if at > 0 { rows[at - 1].id.clone() } else { "" }
+}
+
+// About one download.
+
+/// Closing Glub, or leaving private mode, would stop it.
+pub fn is_active(f: File) -> bool { f.status.is_active() }
+pub fn Status.is_active(s: Status) -> bool { s == .Running || s == .Checking || s == .Paused }
+pub fn active_count(files: Vec<File>) -> u64 {
+    let n: u64 = 0
+    for f in files { if is_active(f) { n += 1 } }
+    n
+}
+pub fn has_problem(f: File) -> bool { f.can_decide || f.status == .Interrupted || f.status == .Refused }
+/// None when the website did not say how large it is.
+pub fn percent(f: File) -> Option<i64> {
+    if f.total <= 0 { .None } else { .Some(std.num.min(100, (f.got * 200 + f.total) / (f.total * 2))) }
+}
+pub fn status_text(f: File) -> str {
+    let part = if percent(f) is .Some(p) { "$p%" } else { "" }
+    match f.status {
+        .Completed => "Done · ${size(if f.total != 0 { f.total } else { f.got })}"
+        .Checking => if f.reason == "" { "Windows is still checking it" } else { f.reason.clone() }
+        .Cancelled => with_reason("Cancelled", f.reason)
+        .Interrupted => with_reason("Stopped", f.reason)
+        .Refused => with_reason("Refused", f.reason)
+        .Paused => if part == "" { "Paused" } else { "Paused at $part" }
+        .Running => {
+            let progress = if part == "" { size(f.got) } else { part }
+            if f.speed > 0 { "$progress · ${size(f.speed)}/s" } else { "$progress · Downloading" }
+        }
+    }
+}
+fn with_reason(status: str, reason: str) -> str { if reason == "" { status.clone() } else { "$status: $reason" } }
+fn size(bytes: i64) -> str {
+    if bytes < 1024 { return "$bytes B" }
+    let n = bytes.to_f64() / 1024.0
+    if bytes < 1048576 { return "${std.text.fmt_f64_fixed(n, 1)} KB" }
+    n /= 1024.0
+    if bytes < 1073741824 { "${std.text.fmt_f64_fixed(n, 1)} MB" } else { "${std.text.fmt_f64_fixed(n / 1024.0, 1)} GB" }
+}
+/// The website a file came from.
+pub fn site(f: File) -> str { host(if f.page == "" { f.source } else { f.page }, "Unknown site") }
+/// The website that sent the file. It can be another one than the page it was found on.
+pub fn sender(f: File) -> str { host(f.source, "an unknown site") }
+fn host(url: str, or: str) -> str {
+    let name = if (try std.url.parse(url)) is .Ok(u) { u.host.clone() } else { "" }
+    if name == "" { or.clone() } else { name }
+}
+
+// What can be done with it.
+
+/// `OpenProgram` is opening it after the user was asked.
+@derive(Copy, Eq)
+pub enum Action { Cancel, Decide, Open, OpenProgram, Pause, Remove, Resume, Retry, Show }
+
+/// What it is called next to a key.
+fn Action.words(a: Action) -> str {
+    match a {
+        .Cancel => "Cancel"
+        .Decide => "Keep or delete"
+        .Open | .OpenProgram => "Open"
+        .Pause => "Pause"
+        .Remove => "Take off list"
+        .Resume => "Resume"
+        .Retry => "Try again"
+        .Show => "Show in folder"
+    }
+}
+/// What keeps a stopped download going, or None when nothing can.
+pub fn continue_action(f: File) -> Option<Action> {
+    if f.can_decide { return .Some(.Decide) }
+    if f.status == .Paused || (f.status == .Interrupted && f.can_resume) { return .Some(.Resume) }
+    if f.can_retry { .Some(.Retry) } else { .None }
+}
+/// The name of the button for it.
+pub fn continue_label(a: Action) -> str {
+    match a { .Decide => "Keep or delete this file", .Resume => "Resume download", _ => "Try download again" }
+}
+/// What a key does to this download: Enter, or a small letter. The footer shows the same keys.
+pub fn key_action(f: File, key: str) -> Option<Action> {
+    match key {
+        "Enter" => if f.status == .Completed { .Some(.Open) } else { continue_action(f) }
+        "s" => if f.status == .Completed { .Some(.Show) } else { .None }
+        "p" => if f.status == .Running { .Some(.Pause) } else if f.status == .Paused { .Some(.Resume) } else { .None }
+        "r" => if f.can_retry { .Some(.Retry) } else { .None }
+        "x" => .Some(if is_active(f) { .Cancel } else { .Remove })
+        _ => .None
+    }
+}
+fn hints_of(f: File) -> Vec<[str; 2]> {
+    let out: Vec<[str; 2]> = []
+    for key in ["Enter", "s", "p", "r", "x"] {
+        let .Some(a) = key_action(f, key) else { continue }
+        // Enter already says it when another key does the same.
+        if !out.any({ h => h[1] == a.words() }) { out.push([if key == "Enter" { "Enter" } else { key.upper() }, a.words()]) }
+    }
+    if f.page != "" { out.push(["G", "Go to its page"]) }
+    out
+}
+/// The keys and what they do, for the footer. `mark` is the marked download, if there is one.
+pub fn footer(files: Vec<File>, mark: Option<File>, is_searching: bool) -> Vec<[str; 2]> {
+    let own = if mark is .Some(f) { hints_of(f) } else { [] }
+    let out: Vec<[str; 2]> = []
+    if is_searching {
+        out.push(["↑ ↓", "Move"])
+        for h in move own { if h[0] == "Enter" { out.push(h) } }
+        out.push(["Esc", "Stop searching"])
+        return out
+    }
+    for h in move own { out.push(h) }
+    if files.len() > active_count(files) { out.push(["C", "Clear list"]) }
+    if !files.is_empty() { out.push(["F", "Find"]) }
+    if files.len() > 1 { out.push(["J K", "Move"]) }
+    out.push(["D | Esc", "Close"])
+    out
+}
+/// Under the list while `active` downloads are not finished.
+pub fn stop_notice(active: u64, is_private: bool) -> str {
+    if active == 0 { return "" }
+    let what = if active == 1 { "the download that is not finished" } else { "the $active downloads that are not finished" }
+    "${if is_private { "Leaving private mode" } else { "Closing Glub" }} stops $what."
+}
+/// Shown when the host could not do it.
+pub fn failure(a: Action) -> str {
+    if a == .Open || a == .OpenProgram || a == .Show { "That file is no longer there." } else { "That did not work." }
+}
+
+// The small card in the corner, about the newest download.
+
+const DONE_MS: i64 = 6500
+const PROBLEM_MS: i64 = 20000
+
+/// The one to show. The list from last time is in Downloads: only what happens now is worth showing there.
+pub fn newest(files: Vec<File>) -> Option<u64> {
+    for i in 0..files.len() { if !files[i].is_restored { return .Some(i) } }
+    .None
+}
+/// Remember this when the card is put away, and hide it only while this is the same: when the download stops or starts
+/// again, that is news.
+pub fn news(f: File) -> News { News { id: f.id.clone(), status: f.status } }
+@derive(Eq)
+pub struct News { id: str, status: Status }
+/// How long the card stays, in milliseconds. None while the download is not finished.
+pub fn stays(f: File) -> Option<i64> {
+    if is_active(f) { .None } else if has_problem(f) { .Some(PROBLEM_MS) } else { .Some(DONE_MS) }
+}
+pub fn card_text(files: Vec<File>, f: File) -> str {
+    let active = active_count(files)
+    if active > 1 { "${status_text(f)} · $active active" } else { status_text(f) }
+}

@@ -1,0 +1,39 @@
+/// The pages of the tour and of the reader, and scripts for pages, built into the exe as Windows resources by `tools/glub.blood`.
+/// Resource 1000 lists them, one path a line. The first of them is 1001.
+namespace assets
+
+const RAW: u64 = 10
+const LIST: u64 = 1000
+/// The scripts that Glub runs beside a page.
+pub const GUEST: u64 = 900
+pub const READER_PAGE: u64 = 901
+pub const READER_EXTRACT: u64 = 902
+// Those that the interface runs in pages.
+pub const SCROLL: u64 = 903
+pub const NEXT: u64 = 904
+pub const DEEP: u64 = 905
+pub const MEDIA: u64 = 906
+pub const HINTS: u64 = 907
+
+@derive(Copy)
+pub struct File { at: u64, size: u32 }
+
+fn resource(id: u64) -> Option<File> needs { win.Win } {
+    let found = win.Win.find_resource(0, id, RAW)
+    if found == 0 { return .None }
+    .Some(File { at: win.Win.lock_resource(win.Win.load_resource(0, found)), size: win.Win.resource_size(0, found) })
+}
+pub fn text(f: File) -> str needs { std.Unsafe } {
+    let bytes = win.bytes_at(f.at, f.size.to_u64())
+    std.text.from_utf8(bytes) ?? ""
+}
+pub fn script(id: u64) -> str needs { std.Unsafe, win.Win } { if resource(id) is .Some(f) { text(f) } else { "" } }
+pub fn find(path: str) -> Option<File> needs { std.Unsafe, win.Win } {
+    let .Some(list) = resource(LIST) else { return .None }
+    let id = LIST
+    for line in text(list).lines() {
+        id += 1
+        if line == path { return resource(id) }
+    }
+    .None
+}

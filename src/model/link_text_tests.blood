@@ -1,0 +1,35 @@
+namespace link_text
+
+fn says(text: str, scheme: str, site: str, rest: str) -> bool {
+    let a = read(text) ?? return false
+    a.scheme == scheme && a.site == site && a.rest == rest
+}
+test "the site is kept apart from the rest" {
+    assert(says("https://example.com/a?b=c d#e", "", "example.com", "/a?b=c d#e"))
+    assert(says("https://example.com", "", "example.com", ""))
+    assert(says("https://bank.com\\@evil.example", "", "bank.com", "\\@evil.example"))
+    assert(says("https://example.com?next=https://bank.com/", "", "example.com", "?next=https://bank.com/"))
+    assert(says("HTTPS://example.com\\x", "", "example.com", "\\x"))
+}
+test "it says when a link is not secure, also when the engine left http:// out" {
+    assert(says("http://example.com/a", "http://", "example.com", "/a"))
+    assert(says("example.com/a", "http://", "example.com", "/a"))
+    assert(says("localhost:5000/a", "http://", "localhost:5000", "/a"))
+    assert(says("localhost:5000", "http://", "localhost:5000", ""))
+    assert(says("FTP://example.com", "ftp://", "example.com", ""))
+}
+test "what stands in front of the real site does not fool it" {
+    assert(says("https://bank.com@evil.example/bank.com", "", "evil.example", "/bank.com"))
+    let a = read("https://accounts.google.com.${std.text.repeat("a.", 80)}evil.example/x") ?? Address { scheme: "", site: "", rest: "" }
+    assert(units(a.site) == 60)
+    assert(a.site.starts_with("…") && a.site.ends_with(".evil.example"))
+}
+test "anything else is plain, single-line text of a bounded length" {
+    for text in ["mailto:a@b.c", "javascript:void(0)", "Click here to win", "file:///c:/x", "https://", "port:80x"] { assert(says(text, "", "", text)) }
+    assert(says("\u{202e}moc.knab\u{200b}\n", "http://", "moc.knab", ""))
+    assert(says("\u{a0} pond.example \u{3000}", "http://", "pond.example", ""))
+    let long = read("data:text/plain,${std.text.repeat("a", 5000)}") ?? Address { scheme: "", site: "", rest: "" }
+    assert(units(long.rest) == 300 && long.rest.ends_with("a…"))
+    assert(read(" \u{200b}").is_none())
+    assert(read("").is_none())
+}

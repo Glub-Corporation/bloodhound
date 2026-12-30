@@ -1,0 +1,66 @@
+/// Workspaces for the tests of the lists and panels.
+namespace samples
+
+/// Puts a page in the Workspace in use, below another one or as the first of a branch. Its number is the next one.
+pub fn page(mut s: trail.State, url: str, title: str, parent: str) -> str {
+    let id = "trail-${s.next_node}"
+    s.nodes.insert(id.clone(), trail.Node { id: id.clone(), title: title.clone(), url: url.clone(), parent: parent.clone(), created_at: s.next_node })
+    s.next_node += 1
+    if parent != "" {
+        let _ = s.nodes.modify(parent) { mut n => n.children.push(id.clone()) }
+    } else {
+        s.roots.push(id.clone())
+        let roots = s.roots.clone()
+        let _ = s.areas.modify(s.active_area.clone()) { mut a => a.roots = roots.clone() }
+    }
+    id
+}
+/// Tiles, column by column, each with its page. Their ids are `tile-pane-1` and so on, and the first one is active.
+pub fn layout(columns: Vec<Vec<str>>) -> trail.Layout {
+    let l = trail.Layout {}
+    for c in columns {
+        let id = "tile-column-${l.order.len() + 1}"
+        let panes: Vec<str> = []
+        for p in c {
+            let pane = "tile-pane-${l.next}"
+            l.next += 1
+            l.panes.insert(pane.clone(), trail.Pane { id: pane.clone(), page: p.clone() })
+            panes.push(pane)
+        }
+        l.order.push(id.clone())
+        l.columns.insert(id.clone(), trail.Column { id: id.clone(), active: panes.get_cloned(0) ?? "", panes })
+    }
+    if l.next > 1 { l.active = "tile-pane-1" }
+    l
+}
+/// Makes the tile with this page the active one.
+pub fn go_to(mut s: trail.State, id: str) {
+    s.active = id.clone()
+    for p in s.tiles.panes.values_view() { if p.page == id { s.tiles.active = p.id.clone() } }
+    let active = s.tiles.active.clone()
+    s.tiles.columns.for_each_mut { _, mut c => if c.panes.contains(active) { c.active = active.clone() } }
+}
+/// Puts the Workspace in use away and starts an empty one, named `title`.
+pub fn next_area(mut s: trail.State, title: str) -> str {
+    let tiles = s.tiles.clone()
+    let active = s.active.clone()
+    let _ = s.areas.modify(s.active_area.clone()) { mut a =>
+        a.tiles = tiles.clone()
+        a.active = active.clone()
+    }
+    let id = "area-${s.next_area}"
+    s.next_area += 1
+    s.areas.insert(id.clone(), trail.Area { id: id.clone(), title: title.clone() })
+    s.area_ids.push(id.clone())
+    s.active_area = id.clone()
+    s.active = ""
+    s.roots = []
+    s.tiles = trail.Layout {}
+    id
+}
+pub fn bookmark(id: str, title: str, url: str, folder: str) -> trail.Bookmark {
+    trail.Bookmark { id: id.clone(), title: title.clone(), url: url.clone(), folder: folder.clone(), import: "import-1" }
+}
+pub fn shelf(title: str, links: Vec<trail.Bookmark>) -> Option<trail.Shelf> {
+    .Some(trail.Shelf { next: 9, imports: [trail.Import { id: "import-1", source: "Chrome", at: 1 }], groups: [trail.Group { id: "group-1", title: title.clone(), links: links.clone() }] })
+}

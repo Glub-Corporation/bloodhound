@@ -1,0 +1,379 @@
+/// Themes: eight colors each, and everything else the interface is painted with, mixed from them.
+namespace theme
+
+/// `0xrrggbb`.
+@derive(Copy, Eq)
+pub struct Colors {
+    canvas: u32
+    panel: u32
+    text: u32
+    accent: u32
+    link: u32
+    good: u32
+    mark: u32
+    danger: u32
+}
+/// In the order they are written in a theme code, so new ones may only go at the end.
+pub const KEYS: [str; 8] = ["canvas", "panel", "text", "accent", "link", "good", "mark", "danger"]
+pub const LABELS: [str; 8] = ["Background", "Panels", "Text", "Selection", "Second color", "Open pages", "Landmarks", "Warnings"]
+
+@derive(Eq)
+pub struct Theme { id: str, name: str, colors: Colors }
+@derive(Eq)
+pub struct Setting { chosen: str, own: Vec<Theme> }
+
+pub const MAX_OWN: u64 = 60
+pub const MAX_NAME: u64 = 40
+
+/// Colors of the projects each theme is named after. Their licenses are in assets/licenses/themes.txt.
+const BUILT_IN: [[str; 3]; 18] = [
+    ["glub", "Glub", "2e3440 3b4252 eceff4 88c0d0 81a1c1 a3be8c ebcb8b bf616a"]
+    ["catppuccin-mocha", "Catppuccin Mocha", "1e1e2e 313244 cdd6f4 cba6f7 89b4fa a6e3a1 f9e2af f38ba8"]
+    ["dracula", "Dracula", "282a36 44475a f8f8f2 bd93f9 8be9fd 50fa7b f1fa8c ff5555"]
+    ["everforest", "Everforest", "2d353b 3d484d d3c6aa a7c080 7fbbb3 83c092 dbbc7f e67e80"]
+    ["github-dark", "GitHub Dark", "0d1117 151b23 f0f6fc 4493f8 ab7df8 3fb950 d29922 f85149"]
+    ["gruvbox-dark", "Gruvbox Dark", "282828 3c3836 ebdbb2 fe8019 83a598 b8bb26 fabd2f fb4934"]
+    ["kanagawa", "Kanagawa", "1f1f28 2a2a37 dcd7ba 7e9cd8 957fb8 98bb6c e6c384 e46876"]
+    ["one-dark", "One Dark", "282c34 3e4452 d7dae0 61afef c678dd 98c379 e5c07b e06c75"]
+    ["rose-pine", "Rosé Pine", "191724 26233a e0def4 ebbcba c4a7e7 9ccfd8 f6c177 eb6f92"]
+    ["solarized-dark", "Solarized Dark", "002b36 073642 eee8d5 268bd2 6c71c4 859900 b58900 dc322f"]
+    ["tokyo-night", "Tokyo Night", "1a1b26 292e42 c0caf5 7aa2f7 bb9af7 9ece6a e0af68 f7768e"]
+    ["contrast-dark", "High Contrast Dark", "000000 1a1a1a ffffff ffd60a 7cc7ff 5df58a ff9f43 ff8a8a"]
+    ["glub-light", "Glub Light", "eceff4 ffffff 2e3440 2f6f8f 4f6a94 4f7a3a 946200 b0414c"]
+    ["catppuccin-latte", "Catppuccin Latte", "eff1f5 e6e9ef 4c4f69 8839ef 1e66f5 40a02b df8e1d d20f39"]
+    ["github-light", "GitHub Light", "ffffff f6f8fa 1f2328 0969da 8250df 1a7f37 9a6700 d1242f"]
+    ["gruvbox-light", "Gruvbox Light", "fbf1c7 ebdbb2 3c3836 af3a03 076678 79740e b57614 9d0006"]
+    ["rose-pine-dawn", "Rosé Pine Dawn", "faf4ed fffaf3 464261 286983 907aa9 56949f ea9d34 b4637a"]
+    ["solarized-light", "Solarized Light", "fdf6e3 eee8d5 073642 268bd2 6c71c4 859900 b58900 dc322f"]
+]
+pub fn built_in() -> Vec<Theme> {
+    let out: Vec<Theme> = []
+    for t in BUILT_IN { if colors_of(t[2].split(" ")) is .Some(colors) { out.push(Theme { id: t[0].clone(), name: t[1].clone(), colors }) } }
+    out
+}
+
+fn colors_of(values: Vec<str>) -> Option<Colors> {
+    if values.len() != 8 { return .None }
+    let c: Vec<u32> = []
+    for v in values { if parse(v) is .Some(n) { c.push(n) } }
+    if c.len() != 8 { return .None }
+    .Some(Colors { canvas: c[0], panel: c[1], text: c[2], accent: c[3], link: c[4], good: c[5], mark: c[6], danger: c[7] })
+}
+pub fn Colors.list(c: Colors) -> [u32; 8] { [c.canvas, c.panel, c.text, c.accent, c.link, c.good, c.mark, c.danger] }
+/// With color number `i` changed.
+pub fn Colors.with(c: Colors, i: u64, value: u32) -> Colors {
+    match i {
+        0 => Colors { canvas: value, ..c }
+        1 => Colors { panel: value, ..c }
+        2 => Colors { text: value, ..c }
+        3 => Colors { accent: value, ..c }
+        4 => Colors { link: value, ..c }
+        5 => Colors { good: value, ..c }
+        6 => Colors { mark: value, ..c }
+        _ => Colors { danger: value, ..c }
+    }
+}
+
+/// Accepts `#abc`, `abc` and full colors.
+pub fn parse(input: str) -> Option<u32> {
+    let s = input.trim()
+    if s.starts_with("#") { s = s[1..s.len()].clone() }
+    if s.len() != 3 && s.len() != 6 { return .None }
+    let n: u32 = 0
+    for i in 0..s.len() {
+        let .Some(digit) = std.enc.hex_nibble(s.byte(i)) else { return .None }
+        n = n * 16 + digit.to_u32()
+        if s.len() == 3 { n = n * 16 + digit.to_u32() }
+    }
+    .Some(n)
+}
+/// `#rrggbb`.
+pub fn write(color: u32) -> str {
+    let digits = "0123456789abcdef"
+    let out = "#"
+    for i in 0..6u32 {
+        let d = ((color >> (20 - i * 4)) & 15).to_u64()
+        out.push(digits[d..d + 1])
+    }
+    out
+}
+
+// ---------- making any eight colors usable ----------
+
+fn channel(color: u32, i: u32) -> f64 { ((color >> (16 - i * 8)) & 0xff).to_f64() }
+/// `share` of `other` in `color`, in sRGB as a browser mixes them.
+pub fn mix(color: u32, other: u32, share: f64) -> u32 {
+    let out: u32 = 0
+    for i in 0..3u32 { out = (out << 8) | std.f64.floor(channel(color, i) * (1.0 - share) + channel(other, i) * share + 0.5).to_u32() }
+    out
+}
+/// How much light a color gives, from 0 to 1.
+pub fn luminance(color: u32) -> f64 {
+    let part: [f64; 3] = [0.0, 0.0, 0.0]
+    for i in 0..3u32 {
+        let v = channel(color, i) / 255.0
+        part[i.to_u64()] = if v <= 0.04045 { v / 12.92 } else { std.f64.pow((v + 0.055) / 1.055, 2.4) }
+    }
+    0.2126 * part[0] + 0.7152 * part[1] + 0.0722 * part[2]
+}
+/// From 1, the same, to 21, black on white.
+pub fn contrast(a: u32, b: u32) -> f64 {
+    let x = luminance(a)
+    let y = luminance(b)
+    if x > y { (x + 0.05) / (y + 0.05) } else { (y + 0.05) / (x + 0.05) }
+}
+
+const BLACK: u32 = 0
+const WHITE: u32 = 0xffffff
+const READABLE: f64 = 4.5
+const VISIBLE: f64 = 3.0
+
+pub fn is_light(c: Colors) -> bool { luminance(c.canvas) > luminance(c.text) }
+
+/// The first step from `color` towards `goal` that stands out enough from both backgrounds.
+fn move_until(color: u32, goal: u32, one: u32, two: u32, least: f64) -> Option<u32> {
+    for step in 0..21u32 {
+        let moved = mix(color, goal, step.to_f64() / 20.0)
+        if contrast(moved, one) >= least && contrast(moved, two) >= least { return .Some(moved) }
+    }
+    .None
+}
+
+/// The colors as Glub shows them. Text that cannot be read would also hide the way back to another theme, so
+/// colors too close to their background are moved until they stand out.
+pub fn settle(c: Colors) -> Colors {
+    let up = luminance(c.text) >= luminance(c.canvas)
+    let panel = c.panel
+    let text = move_until(c.text, if up { WHITE } else { BLACK }, c.canvas, panel, READABLE)
+    if text.is_none() { text = move_until(c.text, if up { BLACK } else { WHITE }, c.canvas, panel, READABLE) }
+    if text.is_none() {
+        // No text can be read on both, for example black next to white. The background decides.
+        let goal = if contrast(WHITE, c.canvas) > contrast(BLACK, c.canvas) { WHITE } else { BLACK }
+        text = .Some(goal)
+        // Away from the text, so that this can only help.
+        panel = mix(c.canvas, if goal == WHITE { BLACK } else { WHITE }, 0.12)
+    }
+    let ink = text ?? c.text
+    let out = Colors { panel, text: ink, ..c }
+    let all = c.list()
+    for i in 3..8u64 { out = out.with(i, move_until(all[i], ink, c.canvas, panel, VISIBLE) ?? ink) }
+    out
+}
+/// The colors, by number, that Glub does not show quite as they were chosen.
+pub fn moved(c: Colors) -> Vec<u64> {
+    let was = c.list()
+    let now = settle(c).list()
+    [i for i in 0..8u64 if was[i] != now[i]]
+}
+
+/// Everything the interface is painted with.
+@derive(Copy, Eq)
+pub struct Look {
+    is_light: bool
+    canvas: u32
+    /// Darker than the canvas.
+    deep: u32
+    /// Between and behind the pages. The window itself has this color too.
+    ground: u32
+    /// Laid over pages while a dialog is open, and the lower edge of keys.
+    dusk: u32
+    shade: u32
+    panel: u32
+    panel2: u32
+    panel3: u32
+    text: u32
+    second: u32
+    muted: u32
+    accent: u32
+    bright: u32
+    on_accent: u32
+    /// The check mark in a box of the selection color. White wherever it can be seen, as Windows does it.
+    tick: u32
+    link: u32
+    good: u32
+    mark: u32
+    danger: u32
+    private: u32
+    /// How strong shadows and scrims are.
+    depth: f32
+    /// What the kit has to know about the last frame. `kit.follow` fills it in.
+    seen: kit.Seen = kit.Seen {}
+}
+pub fn look(chosen: Colors) -> Look {
+    let c = settle(chosen)
+    let light = is_light(c)
+    let deepen = if light { 0.06 } else { 0.2 }
+    let mute: u32 = 28
+    // Less canvas in quiet text when a theme has little contrast to spare.
+    while mute > 0 && (contrast(mix(c.text, c.canvas, mute.to_f64() / 100.0), c.canvas) < READABLE || contrast(mix(c.text, c.canvas, mute.to_f64() / 100.0), c.panel) < READABLE) { mute -= 1 }
+    let quiet = mute.to_f64() / 100.0
+    let on_accent = if contrast(c.canvas, c.accent) >= READABLE { c.canvas }
+    else if contrast(c.text, c.accent) >= READABLE { c.text }
+    else if contrast(WHITE, c.accent) > contrast(BLACK, c.accent) { WHITE }
+    else { BLACK }
+    Look {
+        is_light: light
+        canvas: c.canvas
+        deep: mix(c.canvas, BLACK, deepen)
+        ground: mix(c.canvas, BLACK, deepen / 2.0)
+        // A darkened light canvas is only gray, which would not set a dialog off from the page.
+        dusk: if light { mix(c.text, BLACK, 0.5) } else { mix(c.canvas, BLACK, 0.45) }
+        shade: 0x080b11
+        panel: c.panel
+        panel2: mix(c.panel, c.text, 0.05)
+        panel3: mix(c.panel, c.text, 0.1)
+        text: c.text
+        second: mix(c.text, c.canvas, quiet / 3.0)
+        muted: mix(c.text, c.canvas, quiet)
+        accent: c.accent
+        bright: mix(c.accent, c.text, 0.25)
+        on_accent
+        tick: if contrast(WHITE, c.accent) >= 3.0 { WHITE } else { 0x3b3b3b }
+        link: c.link
+        good: c.good
+        mark: c.mark
+        danger: c.danger
+        private: 0xb48ead
+        depth: if light { 0.45 } else { 1.0 }
+    }
+}
+pub fn default_look() -> Look { look(built_in()[0].colors) }
+
+// ---------- sharing ----------
+
+/// Names come from other people, so nothing in one may be invisible or turn the text around.
+pub fn clean_name(input: str) -> str {
+    let out = ""
+    let n: u64 = 0
+    let space = false
+    for u in input.chars() {
+        let blank = u == 0x20 || u >= 9 && u <= 13 || u == 0xa0
+        if blank {
+            space = !out.is_empty()
+            continue
+        }
+        let hidden = u < 0x20 || u >= 0x7f && u < 0xa0 || u == 0xad || u >= 0x200b && u <= 0x200f || u >= 0x2028 && u <= 0x202e || u >= 0x2060 && u <= 0x206f || u >= 0xe000 && u <= 0xf8ff || u == 0xfeff || u == 0x61c || u == 0x180e || u >= 0xfff9 && u <= 0xfffb || u >= 0xe0000
+        if hidden { continue }
+        if space {
+            if n + 1 >= MAX_NAME { break }
+            out.push(" ")
+            n += 1
+            space = false
+        }
+        if n >= MAX_NAME { break }
+        std.text.push_char(mut out, u)
+        n += 1
+    }
+    out
+}
+/// One word without spaces: chat apps leave it alone, and a double click selects all of it.
+pub fn write_code(name: str, colors: Colors) -> str {
+    let values = std.text.join([ write(c)[1..7].clone() for c in colors.list() ], "-")
+    "glub-theme/${percent_encode(name)}/$values"
+}
+/// As `encodeURIComponent` does it.
+fn percent_encode(s: str) -> str {
+    let digits = "0123456789ABCDEF"
+    let out = ""
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        let plain = b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b >= '0' && b <= '9' || b == '-' || b == '_' || b == '.' || b == '!' || b == '~' || b == '*' || b == '(' || b == ')' || b == 39
+        if plain { out.push(s[i..i + 1]) } else {
+            let hi = (b >> 4).to_u64()
+            let lo = (b & 15).to_u64()
+            out.push("%")
+            out.push(digits[hi..hi + 1])
+            out.push(digits[lo..lo + 1])
+        }
+    }
+    out
+}
+/// Finds a theme code anywhere in the text, since people copy the words around it too.
+pub fn read_code(text: str) -> Option<Theme> {
+    let from: u64 = 0
+    let lower = text.lower()
+    while true {
+        let rest = lower[from..lower.len()].clone()
+        let at = rest.find("glub-theme/") ?? rest.len()
+        if at == rest.len() { return .None }
+        let start = from + at + 11
+        from = start
+        let tail = text[start..text.len()].clone()
+        let slash = tail.find("/") ?? tail.len()
+        if slash == 0 || slash > 400 { continue }
+        let raw = tail[0..slash].clone()
+        if raw.contains(" ") || raw.contains("\n") || raw.contains("\t") { continue }
+        if tail.len() < slash + 56 { continue }
+        // The next digit would mean that this was something else.
+        if tail.len() > slash + 56 && std.enc.hex_nibble(tail.byte(slash + 56)).is_some() { continue }
+        // Not a slice of the text: what follows can be in the middle of a letter.
+        let values = std.text.from_utf8_lossy(std.bytes.of_str(tail)[slash + 1..slash + 56]).split("-")
+        if values.any({ v => v.len() != 6 }) { continue }
+        let .Some(colors) = colors_of(values) else { continue }
+        let .Some(plain) = percent_decode(raw) else { return .None }
+        let name = clean_name(plain)
+        return .Some(Theme { id: "", name: if name.is_empty() { "Shared theme" } else { name }, colors })
+    }
+    .None
+}
+fn percent_decode(s: str) -> Option<str> {
+    let out: Vec<u8> = []
+    let i: u64 = 0
+    while i < s.len() {
+        let b = s.byte(i)
+        if b == '%' {
+            if i + 2 >= s.len() { return .None }
+            let .Some(hi) = std.enc.hex_nibble(s.byte(i + 1)) else { return .None }
+            let .Some(lo) = std.enc.hex_nibble(s.byte(i + 2)) else { return .None }
+            out.push(hi * 16 + lo)
+            i += 3
+        } else {
+            out.push(b)
+            i += 1
+        }
+    }
+    (try std.text.from_utf8(out)).ok()
+}
+
+// ---------- saving ----------
+
+pub fn read_setting(saved: str) -> Setting {
+    let v = js.parse(saved)
+    let own: Vec<Theme> = []
+    let list = js.get(v, "own")
+    for i in 0..list.len() { if own.len() < MAX_OWN && read_own(list.at(i) ?? .Null) is .Some(t) { own.push(t) } }
+    let s = Setting { chosen: "glub", own }
+    let id = js.str(v, "chosenId")
+    if s.find(id) is .Some(t) { s.chosen = t.id.clone() }
+    s
+}
+fn read_own(v: std.json.Value) -> Option<Theme> {
+    let id = js.str(v, "id")
+    let name = clean_name(js.str(v, "name"))
+    if !id.starts_with("own-") || name.is_empty() { return .None }
+    let colors = js.get(v, "colors")
+    let values: Vec<str> = []
+    for key in KEYS {
+        let c = js.str(colors, key)
+        if c.len() != 7 { return .None }
+        values.push(c)
+    }
+    let .Some(read) = colors_of(values) else { return .None }
+    .Some(Theme { id, name, colors: read })
+}
+pub fn write_setting(s: Setting) -> str {
+    let own = std.text.join([ write_own(t) for t in s.own ], ",")
+    js.object().str("chosenId", s.chosen).raw("own", "[$own]").end()
+}
+fn write_own(t: Theme) -> str {
+    let colors = js.object()
+    let values = t.colors.list()
+    for i in 0..8u64 { colors = colors.str(KEYS[i], write(values[i])) }
+    js.object().raw("colors", colors.end()).str("id", t.id).str("name", t.name).end()
+}
+pub fn Setting.find(s: Setting, id: str) -> Option<Theme> {
+    for t in built_in() { if t.id == id { return .Some(t.clone()) } }
+    for t in s.own { if t.id == id { return .Some(t.clone()) } }
+    .None
+}
+pub fn Setting.chosen_theme(s: Setting) -> Theme { s.find(s.chosen) ?? built_in()[0].clone() }

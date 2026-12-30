@@ -1,0 +1,342 @@
+/// `docs`: press every documented shortcut with a page focused and report what happened.
+namespace glub.selftest
+
+/// What lies over the page, and how it starts. "" while nothing does.
+fn Test.surface(t: Test) -> str { if t.panel() == .None { "" } else { "${t.panel()}: ${short(t.panel_words(), 40)}" } }
+/// One of these words is on screen or the name of something there, in small or large letters.
+fn Test.shows_one_of(t: Test, all: Vec<str>) -> bool {
+    let words = "${t.words()} ${t.names()}".lower()
+    all.any({ w => words.contains(w) })
+}
+
+pub fn Test.docs(mut t: Test) needs { std.Unsafe, win.Win, Os } {
+    let p = t.start_page("/keys?one")
+    t.click_page(p, 500.0, 300.0)
+    t.scrolling_keys(p)
+    t.navigation_keys()
+    t.surface_keys()
+    let left = t.open("/keys?left")
+    t.click_page(left, 500.0, 300.0)
+    let right = t.open_right("/keys?right")
+    t.idle(600)
+    t.tile_keys(left, right)
+    t.overview_keys()
+    t.workspace_keys()
+    t.right_click()
+    t.private_keys()
+    t.clear_history()
+}
+
+/// What a screen reader calls the things on screen. Some titles are painted one letter at a time and are only here.
+fn Test.names(t: Test) -> str {
+    layer.peek(t.a) { l =>
+        let bytes = l.scene.slab.v.decl.bytes.view_of()
+        std.text.join([ std.text.from_utf8_lossy(bytes[m.value_at.to_u64()..(m.value_at + m.value_len).to_u64()])
+            for m in l.scene.slab.v.decl.marks if m.extra == ui.engine.MARK_LABEL ], " ")
+    }
+}
+fn Test.scroll_y(t: Test, p: view.View) -> f64 needs { std.Unsafe, win.Win, Os } { t.number(p, "Math.round(scrollY)") }
+fn Test.scrolls(mut t: Test, p: view.View, name: str, mods: Vec<u64>, vk: u32, up: bool) needs { std.Unsafe, win.Win, Os } {
+    let last = t.scroll_y(p)
+    t.hold(mods, vk)
+    t.idle(800)
+    let now = t.scroll_y(p)
+    t.check("browsing $name scrolls", if up { now < last } else { now > last }, "$last $now")
+}
+fn Test.top(t: Test) needs { std.Unsafe, win.Win, Os } {
+    t.key(0x47)
+    t.key(0x47)
+}
+fn zoom_factor(v: view.View) -> f64 needs { std.Unsafe, win.Win } { com.float(v.ctrl, slot.CTRL_ZOOM_FACTOR) }
+
+/// Scrolling, zoom and reload.
+fn Test.scrolling_keys(mut t: Test, p: view.View) needs { std.Unsafe, win.Win, Os } {
+    t.scrolls(p, "d", [], 0x44, false)
+    t.scrolls(p, "Space", [], 0x20, false)
+    t.scrolls(p, "u", [], 0x55, true)
+    t.scrolls(p, "Shift+Space", [VK_SHIFT], 0x20, true)
+    t.scrolls(p, "G", [VK_SHIFT], 0x47, false)
+    t.top()
+    let _ = t.wait(3000) { => t.scroll_y(p) == 0.0 }
+    t.check("browsing gg goes to the top", t.scroll_y(p) == 0.0, "${t.scroll_y(p)}")
+    let _ = t.eval(p, "scrollTo(0,700)")
+    t.idle(1500)
+    t.check("after gg the page can be scrolled freely again", t.scroll_y(p) == 700.0, "${t.scroll_y(p)}")
+    t.top()
+    t.idle(1500)
+    let _ = t.eval(p, "document.body.style.width='4000px'")
+    t.hold([VK_SHIFT], 0x34)
+    t.idle(800)
+    let x = t.number(p, "scrollX")
+    t.key(0x30)
+    let at_left = t.wait(3000) { => t.eval(p, "scrollX") == "0" }
+    t.check("browsing $$ and 0 go to the right and left edges", x > 100.0 && at_left, "$x")
+    t.hold([VK_SHIFT], 0xBB)
+    let larger = zoom_factor(p)
+    t.key(0xBD)
+    t.key(0xBD)
+    let smaller = zoom_factor(p)
+    t.key(0xBB)
+    let reset = zoom_factor(p)
+    t.check("browsing + - = zoom", larger > 1.0 && smaller < 1.0 && reset == 1.0, "$larger $smaller $reset")
+    t.key(0x52)
+    t.idle(900)
+    let n = t.pages_hit("/keys?one").len()
+    t.check("browsing r reloads", n == 2, "$n")
+}
+
+fn Test.comes(t: Test, part: str) -> bool needs { std.Unsafe, win.Win, Os } { t.wait(4000) { => t.page(part).is_some() } }
+fn Test.navigation_keys(mut t: Test) needs { std.Unsafe, win.Win, Os } {
+    let _ = t.open("/dir/sub/next?p=1")
+    t.key(0xDD)
+    t.key(0xDD)
+    t.check("browsing ]] follows the next link", t.comes("/dir/sub/next?p=2"), "")
+    t.idle(600)
+    t.key(0xDB)
+    t.key(0xDB)
+    t.check("browsing [[ follows the previous link", t.comes("/dir/sub/next?p=1"), "")
+    t.idle(600)
+    t.key(0x48)
+    t.idle(900)
+    let back = t.is_away("/dir/sub/next?p=1")
+    t.key(0x4C)
+    t.idle(900)
+    t.check("browsing h and l go back and forward", back && !t.is_away("/dir/sub/next?p=1"), "$back")
+    t.key(0x47)
+    t.key(0x55)
+    t.idle(1200)
+    t.check("browsing gu goes up the path", !t.is_away("/dir/sub") && t.is_away("next"), "")
+
+    let _ = t.open("/keys?two")
+    t.key(0xBF)
+    let _ = t.until_typing()
+    t.type_text("test")
+    t.key(0x0D)
+    t.idle(400)
+    t.check("browsing / opens find", t.is_typing() && t.on() == "Find in page" && t.value() == "test", "${t.on()} ${t.value()}")
+    t.key(0x1B)
+    t.idle(300)
+}
+
+/// Each opened from a focused page.
+fn Test.surface_keys(mut t: Test) needs { std.Unsafe, win.Win, Os } {
+    t.opens("Ctrl+/ (help)", [VK_CONTROL], 0xBF, .Help)
+    t.opens("Ctrl+? (help)", [VK_CONTROL, VK_SHIFT], 0xBF, .Help)
+    t.opens("Ctrl+K (page control)", [VK_CONTROL], 0x4B, .Control)
+    t.opens("T (page control)", [VK_SHIFT], 0x54, .Control)
+    t.opens("D (downloads)", [VK_SHIFT], 0x44, .Downloads)
+    t.opens("Ctrl+H (history)", [VK_CONTROL], 0x48, .History)
+    t.opens("H (history)", [VK_SHIFT], 0x48, .History)
+    t.opens("Ctrl+, (privacy settings)", [VK_CONTROL], 0xBC, .Settings)
+}
+fn Test.opens(mut t: Test, name: str, mods: Vec<u64>, vk: u32, what: face.Panel) needs { std.Unsafe, win.Win, Os } {
+    let page = t.open("/keys?two")
+    t.click_page(page, 500.0, 300.0)
+    let _ = t.eval(page, "__keys.length=0")
+    let before = t.surface()
+    t.hold(mods, vk)
+    t.idle(500)
+    let after = t.surface()
+    let leaked = t.eval(page, "__keys.join()")
+    t.shot("docs-$vk-${mods.len()}")
+    t.check("$name opens from a focused page", after != before && t.panel() == what, "$before ; $after ; $leaked")
+    for _ in 0..2u64 {
+        if t.surface() != before {
+            t.key(0x1B)
+            t.idle(300)
+        }
+    }
+}
+
+fn Test.tile_keys(mut t: Test, left: view.View, right: view.View) needs { std.Unsafe, win.Win, Os } {
+    t.click_page(right, 100.0, 300.0)
+    let was = t.rect(right)
+    t.hold([VK_ALT, VK_SHIFT], 0x4C)
+    t.idle(700)
+    t.check("Alt+Shift+L resizes", width(t.rect(right)) != width(was), show_rect(t.rect(right)))
+    t.hold([VK_ALT], 0xBB)
+    t.idle(700)
+    t.check("Alt+= resets sizes", t.rect(right) == was, "${show_rect(was)} ${show_rect(t.rect(right))}")
+    t.hold([VK_CONTROL, VK_ALT], 0x48)
+    t.idle(700)
+    t.check("Ctrl+Alt+H swaps tiles", t.rect(right).left < t.rect(left).left, "${show_rect(t.rect(left))} ${show_rect(t.rect(right))}")
+    t.hold([VK_CONTROL, VK_ALT], 0x4C)
+    t.idle(700)
+    t.hold([VK_ALT], 0x0D)
+    t.idle(700)
+    let full = t.rect(right)
+    t.check("Alt+Enter fills the window", width(full) > width(was) + 200, show_rect(full))
+    t.hold([VK_ALT], 0x0D)
+    t.idle(700)
+    let _ = t.eval(left, "scrollTo(0,0)")
+    t.hold([VK_ALT], 0x48)
+    t.idle(500)
+    t.key(0x4A)
+    t.idle(600)
+    t.check("Alt+H focuses the left tile", t.number(left, "scrollY") > 20.0, "${focused(t)}")
+}
+
+/// Window Overview, entered from a focused page.
+fn Test.overview_keys(mut t: Test) needs { std.Unsafe, win.Win, Os } {
+    t.hold([VK_SHIFT], 0x57)
+    t.idle(900)
+    t.overview_key("/ searches", 0xBF, [])
+    t.overview_key("i opens Site Controls", 0x49, ["site controls", "connection"])
+    t.overview_key("e edits the layout", 0x45, ["finish", "done", "editing"])
+    t.overview_key("m starts a move", 0x4D, ["move"])
+    let before = t.landmarks()
+    t.key(0x50)
+    t.idle(500)
+    t.check("overview p marks a landmark", t.landmarks() != before, "$before ${t.landmarks()}")
+    let n = t.pages().len()
+    t.key(0x53)
+    t.idle(1000)
+    t.check("overview s stashes the tile", t.pages().len() + 1 == n, "$n ${t.pages().len()}")
+}
+/// How many tiles the overview draws the sign of a landmark on.
+fn Test.landmarks(t: Test) -> u64 {
+    layer.peek(t.a) { l =>
+        let n: u64 = 0
+        for x in l.state.tiles {
+            let sign = ui.Id.root().child("glub").child("windows").child("tile-${x.pane}").child("in").child("frame").child("in").child("landmark")
+            if l.scene.slab.v.decl.find(sign).is_some() { n += 1 }
+        }
+        n
+    }
+}
+/// It shows one of these words, or with none of them a field to type in.
+fn Test.overview_key(mut t: Test, name: str, vk: u32, words: Vec<str>) needs { std.Unsafe, win.Win, Os } {
+    let before = t.words()
+    t.key(vk)
+    t.idle(600)
+    let after = t.words()
+    let ok = if words.is_empty() { t.is_typing() } else { t.shows_one_of(words) && (before != after || t.is_typing()) }
+    t.shot("docs-overview-$vk")
+    t.check("overview $name", ok, after)
+    t.key(0x1B)
+    t.idle(600)
+    for _ in 0..3u64 {
+        let mode = mode_of(t)
+        if mode != .TileOverview {
+            if mode == .Normal { t.hold([VK_SHIFT], 0x57) } else { t.key(0x1B) }
+            t.idle(700)
+        }
+    }
+}
+
+fn Test.workspace_keys(mut t: Test) needs { std.Unsafe, win.Win, Os } {
+    t.hold([VK_SHIFT], 0x57)
+    t.idle(900)
+    t.shot("docs-workspaces")
+    t.check("workspaces lists the stashed page", t.shows_one_of(["stash"]), t.words())
+    t.key(0x52)
+    t.idle(500)
+    t.check("workspaces r renames", t.is_typing() && t.panel() == .Name, t.scene_line())
+    t.key(0x1B)
+    t.idle(400)
+    t.key(0x4E)
+    t.idle(500)
+    t.check("workspaces n creates", t.is_typing() && t.panel() == .Name, t.scene_line())
+    t.type_text("Second")
+    t.key(0x0D)
+    t.idle(900)
+    t.check("a second Workspace opens", t.is_on_start_field(), t.scene_line())
+    t.type_text(t.url("/keys?ws2"))
+    t.key(0x0D)
+    let second = t.expect_page("/keys?ws2")
+    t.click_page(second, 500.0, 300.0)
+
+    // Grab from the Stash through Open Page Control
+    t.hold([VK_SHIFT], 0x54)
+    t.idle(600)
+    t.shot("docs-page-control")
+    t.key(0x1B)
+    t.idle(500)
+
+    let n = t.pages().len()
+    t.hold([VK_ALT], 0x57)
+    t.idle(900)
+    t.check("Alt+W closes the tile", t.pages().len() + 1 == n, "$n ${t.pages().len()}")
+}
+
+/// The engine shows its own menu; what it is, is for the reader of the report.
+fn Test.right_click(mut t: Test) needs { std.Unsafe, win.Win, Os } {
+    let v = t.open("/keys?right-click")
+    let r = t.rect(v)
+    t.mouse(0x204, 2, r.left + 400, r.top + 300)
+    t.mouse(0x205, 0, r.left + 400, r.top + 300)
+    t.idle(1200)
+    say("      right click: ${show_windows(t.a.hwnd)}")
+    t.key(0x1B)
+    t.idle(500)
+}
+
+fn Test.private_keys(mut t: Test) needs { std.Unsafe, win.Win, Os } {
+    let v = t.open("/keys?private-check")
+    t.click_page(v, 500.0, 300.0)
+    t.hold([VK_CONTROL, VK_SHIFT], 0x4E)
+    t.idle(1500)
+    // The page behind is closed by now, so it cannot be asked for its keys.
+    t.check("Ctrl+Shift+N enters private mode from a focused page", t.shows_one_of(["private"]) && t.has("Private mode active"), t.words())
+    t.shot("docs-private")
+    t.hold([VK_CONTROL], 0x4C)
+    t.idle(400)
+    t.hold([VK_CONTROL], 0x41)
+    t.type_text(t.url("/keys?secret"))
+    t.key(0x0D)
+    let _ = t.wait(8000) { => !t.is_away("/keys?secret") }
+    t.shot("docs-private-page")
+    let is_private = if t.page("/keys?secret") is .Some(p) { view.private_of(t.a, p.id).is_some() } else { false }
+    t.check("a private page uses a private profile", is_private, "")
+    glub.focus(t.a, glub.SHELL)
+    t.idle(300)
+    t.hold([VK_CONTROL, VK_SHIFT], 0x4E)
+    t.idle(2500)
+    t.check("leaving private mode closes its pages and brings the Workspace back", t.is_away("/keys?secret") && !t.is_away("/keys?private-check"), "")
+    t.idle(1500)
+    let w = t.saved("workspace-v1.json")
+    let visits = t.saved("activity-v1.json")
+    t.check("the private address is not saved", !w.contains("secret") && !visits.contains("secret"), "${w.len()} ${visits.len()}")
+}
+
+/// What History has on the disk: pages, pictures and visits.
+@derive(Copy)
+struct Kept { pages: u64, pictures: u64, visits: u64 }
+fn Test.kept(t: Test) -> Kept needs { std.Unsafe, win.Win } {
+    let visits = std.text.split(t.saved("activity-v1.json"), "visitedAt").len() - 1
+    let state = js.parse(js.str(js.parse(t.saved("workspace-v1.json")), "serializedState"))
+    let pages: u64 = 0
+    let pictures: u64 = 0
+    if js.get(state, "nodes") is .Object { values, .. } {
+        for i in 0..values.len() {
+            pages += 1
+            if js.str(values[i], "previewImage") != "" { pictures += 1 }
+        }
+    }
+    Kept { pages, pictures, visits }
+}
+fn Test.clear_history(mut t: Test) needs { std.Unsafe, win.Win, Os } {
+    glub.focus(t.a, glub.SHELL)
+    t.idle(300)
+    t.hold([VK_CONTROL], 0xBC)
+    t.idle(700)
+    t.shot("docs-settings")
+    let before = t.kept()
+    // Going there scrolls to it, so that it can be pressed.
+    let _ = t.go_on("Confirm clearing browsing history")
+    let _ = t.press_on("Confirm clearing browsing history")
+    let _ = t.go_on("Clear browsing history")
+    let _ = t.press_on("Clear browsing history")
+    let told = t.until_shows("Browsing history cleared.")
+    t.idle(1200)
+    t.shot("docs-history-cleared")
+    let after = t.kept()
+    let had = before.pages > after.pages && before.pictures > 0 && before.visits > 0
+    t.check("clearing history removes closed pages, pictures and visits from disk", told && had && after.pages > 0 && after.pictures == 0 && after.visits == 0, "$told ${before.pages} ${before.pictures} ${before.visits} / ${after.pages} ${after.pictures} ${after.visits}")
+    t.key(0x1B)
+    t.idle(400)
+    t.hold([VK_CONTROL], 0x48)
+    t.idle(900)
+    t.shot("docs-history-after-clear")
+    t.key(0x1B)
+}

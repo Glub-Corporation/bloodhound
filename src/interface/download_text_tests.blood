@@ -1,0 +1,148 @@
+namespace download_text_tests
+
+fn done() -> download_text.File {
+    download_text.File {
+        id: "download-1", name: "research.pdf", page: "https://example.com/research", source: "https://example.com/research.pdf"
+        status: .Completed, got: 4096, total: 4096, started: 1
+    }
+}
+fn running() -> download_text.File {
+    let f = done()
+    f.id = "download-2"
+    f.name = "film.mp4"
+    f.got = 2048
+    f.speed = 1024
+    f.status = .Running
+    f
+}
+fn program() -> download_text.File {
+    let f = done()
+    f.id = "download-3"
+    f.name = "setup.exe"
+    f.is_program = true
+    f
+}
+fn says(hints: Vec<[str; 2]>) -> str { std.text.join(["${h[0]}=${h[1]}" for h in hints], ", ") }
+fn ids(files: Vec<download_text.File>) -> Vec<str> { [f.id.clone() for f in files] }
+
+test "the text says how far it is and why it stopped" {
+    assert(download_text.status_text(done()) == "Done · 4.0 KB")
+    let f = running()
+    assert(download_text.status_text(f) == "50% · 1.0 KB/s")
+    f.speed = 0
+    assert(download_text.status_text(f) == "50% · Downloading")
+    f.status = .Paused
+    assert(download_text.status_text(f) == "Paused at 50%")
+    f.total = 0
+    assert(download_text.status_text(f) == "Paused")
+    f.status = .Running
+    f.got = 3 * 1024 * 1024 / 2
+    assert(download_text.status_text(f) == "1.5 MB · Downloading")
+    f.status = .Completed
+    f.got = 1000
+    assert(download_text.status_text(f) == "Done · 1000 B")
+    f.status = .Checking
+    assert(download_text.status_text(f) == "Windows is still checking it")
+    f.status = .Cancelled
+    assert(download_text.status_text(f) == "Cancelled")
+    f.reason = "The connection was lost"
+    f.status = .Interrupted
+    assert(download_text.status_text(f) == "Stopped: The connection was lost")
+    f.status = .Refused
+    assert(download_text.status_text(f) == "Refused: The connection was lost")
+}
+test "a file larger than announced is not more than all of it" {
+    let f = running()
+    f.got = 9000
+    assert(download_text.percent(f) == .Some(100))
+    f.got = 1
+    f.total = 200
+    assert(download_text.percent(f) == .Some(1))
+}
+test "the website is the one of the page, and the sender the one of the file" {
+    let f = done()
+    f.source = "https://files.test/x"
+    assert(download_text.site(f) == "example.com" && download_text.sender(f) == "files.test")
+    f.page = ""
+    assert(download_text.site(f) == "files.test")
+    f.source = "data:text/plain,x"
+    assert(download_text.site(f) == "Unknown site" && download_text.sender(f) == "an unknown site")
+}
+fn does(f: download_text.File, key: str) -> Option<download_text.Action> { download_text.key_action(f, key) }
+test "keys do what fits the state of the download" {
+    assert(does(running(), "p") == .Some(.Pause) && does(running(), "x") == .Some(.Cancel) && does(running(), "Enter") == .None)
+    assert(does(done(), "Enter") == .Some(.Open) && does(done(), "s") == .Some(.Show) && does(done(), "x") == .Some(.Remove) && does(done(), "p") == .None)
+    let f = running()
+    f.status = .Paused
+    assert(does(f, "p") == .Some(.Resume) && does(f, "Enter") == .Some(.Resume))
+    f.status = .Interrupted
+    f.can_retry = true
+    assert(does(f, "r") == .Some(.Retry) && does(f, "Enter") == .Some(.Retry) && does(f, "p") == .None)
+    f.can_resume = true
+    assert(does(f, "Enter") == .Some(.Resume))
+    // Nothing opens a refused file.
+    let bad = program()
+    bad.status = .Refused
+    assert(does(bad, "Enter") == .None && does(bad, "s") == .None)
+}
+test "the footer names the keys once" {
+    let one = download_text.footer([done()], .Some(done()), false)
+    assert(says(one) == "Enter=Open, S=Show in folder, X=Take off list, G=Go to its page, C=Clear list, F=Find, D | Esc=Close")
+    let f = running()
+    f.status = .Paused
+    f.page = ""
+    // P would resume it as well.
+    assert(says(download_text.footer([f.clone(), f.clone()], .Some(f), false)) == "Enter=Resume, X=Cancel, F=Find, J K=Move, D | Esc=Close")
+    assert(says(download_text.footer([], .None, false)) == "D | Esc=Close")
+    assert(says(download_text.footer([done()], .Some(done()), true)) == "↑ ↓=Move, Enter=Open, Esc=Stop searching")
+    assert(says(download_text.footer([done()], .None, true)) == "↑ ↓=Move, Esc=Stop searching")
+}
+test "files are found by name and website" {
+    let rows: Vec<download_text.File> = [running(), done()]
+    assert(ids(download_text.find(rows, " RESEARCH ")) == ["download-1"])
+    assert(download_text.find(rows, "example.com").len() == 2)
+    assert(download_text.find(rows, "nothing like it").is_empty())
+    assert(download_text.find(rows, "").len() == 2)
+}
+test "running downloads come first, then the newest, and private ones are apart" {
+    let all: Vec<download_text.File> = []
+    let old = running()
+    old.id = "old"
+    old.started = 2
+    let late = done()
+    late.id = "late"
+    late.started = 9
+    let secret = done()
+    secret.id = "secret"
+    secret.is_private = true
+    for f in [done(), late, old, running(), secret] { download_text.update(mut all, f.clone()) }
+    assert(ids(download_text.list(all, false)) == ["old", "download-2", "late", "download-1"])
+    assert(ids(download_text.list(all, true)) == ["secret"])
+    let now = running()
+    now.status = .Completed
+    download_text.update(mut all, now)
+    // The list from last time does not undo it.
+    download_text.add_older(mut all, [running(), program()])
+    assert(all.len() == 6)
+    assert(ids(download_text.list(all, false))[0] == "old" && download_text.active_count(all) == 1)
+}
+test "notices" {
+    assert(download_text.stop_notice(0, false) == "")
+    assert(download_text.stop_notice(1, false) == "Closing Glub stops the download that is not finished.")
+    assert(download_text.stop_notice(2, true) == "Leaving private mode stops the 2 downloads that are not finished.")
+    assert(download_text.failure(.Show) == "That file is no longer there." && download_text.failure(.Retry) == "That did not work.")
+}
+test "the card shows the newest download of this run" {
+    let last_time = done()
+    last_time.is_restored = true
+    assert(download_text.newest([last_time.clone()]) == .None)
+    assert(download_text.newest([last_time, running()]) == .Some(1))
+    let f = running()
+    assert(download_text.card_text([f.clone()], f) == "50% · 1.0 KB/s")
+    assert(download_text.card_text([f.clone(), f.clone()], f) == "50% · 1.0 KB/s · 2 active")
+    assert(download_text.stays(f) == .None)
+    let before = download_text.news(f)
+    f.status = .Interrupted
+    assert(download_text.news(f) != before && download_text.stays(f) == .Some(20000))
+    assert(download_text.stays(done()) == .Some(6500))
+}

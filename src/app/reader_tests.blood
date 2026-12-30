@@ -1,0 +1,16 @@
+namespace reader
+
+test "a reader and its page share an id" {
+    for id in [1u32, 57, glub.FIRST_POPUP + 3] {
+        assert is_reader(id | READER) && !is_reader(id)
+        assert page_id(id | READER) == id
+    }
+}
+test "the reader page may load only pictures and our stylesheet" {
+    assert HEADERS.contains("Content-Security-Policy: default-src 'none';")
+    assert !HEADERS.contains("script-src") && !HEADERS.contains("unsafe")
+}
+test "the reader's own address is known with and without its scheme" {
+    assert is_own_link("https://reader.glub.invalid/#note") && is_own_link("reader.glub.invalid/#note")
+    assert !is_own_link("https://reader.glub.invalid.example/")
+}

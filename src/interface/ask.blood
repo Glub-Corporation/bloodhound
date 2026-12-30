@@ -1,0 +1,113 @@
+/// What the interface asks of the rest of Glub, and what it hears from there. Pages have `face.Order` and
+/// `page_events.Event`.
+///
+/// A question is put into `face.State.todo` and carried out after the change, in `drive`. Its answer comes in a later turn,
+/// with as much of the question as it takes to know what it is about.
+namespace ask
+
+@derive(Eq)
+pub enum Ask {
+    Workspaces
+    /// Puts a copy of Workspaces that cannot be read beside them.
+    KeepWorkspaces
+    History
+    ForgetHistory
+    /// The addresses that came from other programs.
+    Links
+    Downloads
+    ForDownload { id: str, what: download_text.Action }
+    /// Takes the ones that have ended off the list, in private mode or outside of it.
+    ForgetDownloads { is_private: bool }
+    /// Private mode is over, and what it downloads with it.
+    DropPrivate
+    /// The answer to "stop the downloads and close?".
+    Close(bool)
+    SleepPages(bool)
+    /// The window itself has the color of the theme too.
+    Tint(str)
+    /// A theme to share.
+    Copy { name: str, code: str }
+    Monitors
+    /// By the number that Windows has for it.
+    ToMonitor(u64)
+    /// `opens`: this was asked for with a key, and the bar opens when the window can be placed.
+    Place { step: placement.Step, opens: bool }
+    BookmarkSources
+    Bookmarks(str)
+    /// Windows asks which one.
+    BookmarkFile
+    Update(update_text.Action)
+    IsDefault
+    DefaultApps
+    Passwords
+    SavePasswords(bool)
+    Clear(Kinds)
+    Blocking { is_private: bool }
+    Block(bool)
+    BlockAgain(str)
+    /// `by_key`: to switch blocking without the panel.
+    Protection { page: str, by_key: bool }
+    /// `by_key` is then the name of the site, for the line that says what came of it.
+    Protect { page: str, is_on: bool, by_key: Option<str> }
+    Remembered
+    Remember { origin: str, permission: site.Permission, decision: site.Decision }
+    Answer { request: u64, answer: site.Answer }
+    Picture(Picture)
+    /// For the players of a page. `n` counts these.
+    Player { page: str, n: u64, run: page_scripts.Run }
+}
+/// What there is to clear.
+@derive(Copy, Eq)
+pub struct Kinds { sites: bool = false, cache: bool = false, passwords: bool = false }
+/// A small picture of a page. The size is that of its tile, and `n` belongs to `page_picture.Watch`.
+@derive(Eq)
+pub struct Picture { page: str, n: u64, width: f64, height: f64 }
+
+pub enum Heard {
+    /// "" when nobody has used Glub before. `is_lost`: there is a file, and it cannot be read.
+    Workspaces { text: str, is_lost: bool }
+    History(visits.State)
+    HistoryForgotten(bool)
+    /// Another program sent some.
+    LinksCame
+    Links(Vec<str>)
+    Downloads(Vec<download_text.File>)
+    /// One of them is new or has changed.
+    Download(download_text.File)
+    DownloadGone(str)
+    DownloadRefused(download_text.Action)
+    /// Closing Glub would stop this many.
+    CloseHeld(u64)
+    Monitors(Vec<monitors_panel.Monitor>)
+    OnMonitor(bool)
+    /// The size of the window now. None when it could not be placed.
+    Placed { step: placement.Step, opens: bool, size: Option<[i64; 2]> }
+    BookmarkSources(Vec<import_panel.Source>)
+    Bookmarks { source: str, found: import_model.Found }
+    BookmarkFile(import_model.File)
+    /// None when there is nothing to show any more.
+    Update(Option<update_text.Update>)
+    UpdateDone
+    /// None in a copy that is not installed.
+    IsDefault(Option<bool>)
+    DefaultApps(bool)
+    Passwords(settings_panel.Passwords)
+    PasswordsSaved { is_on: bool, ok: bool }
+    Cleared { what: Kinds, ok: bool }
+    BlockingChanged
+    Blocking(site.Blocking)
+    Blocked(bool)
+    BlockedAgain { site: str, ok: bool }
+    Protection { page: str, by_key: bool, now: Option<site.Protection> }
+    Protected { is_on: bool, by_key: Option<str>, ok: bool }
+    PermissionsChanged
+    /// All questions of sites that are open.
+    Requests(Vec<site.Request>)
+    Remembered(Vec<site.Remembered>)
+    PermissionSet { origin: str, permission: site.Permission, ok: bool }
+    Copied { name: str, ok: bool }
+    /// JPEG, as an address with the picture in it. "" when there is none.
+    Picture { page: str, n: u64, picture: str }
+    Player { page: str, n: u64, said: Option<std.json.Value> }
+    Reader(page_status.Reader)
+}

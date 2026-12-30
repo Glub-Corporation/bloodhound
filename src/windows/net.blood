@@ -1,0 +1,79 @@
+/// HTTPS downloads through WinHTTP, which brings Windows' own certificates and proxy settings.
+namespace net
+
+/// Why there is no file, for the user to read.
+pub struct Failed { why: str }
+
+fn offline() -> Failed needs { win.Win } {
+    let code = win.Win.last_error()
+    // As an HRESULT, the way Microsoft's own pages list them.
+    let hr = if code & 0x8000_0000 != 0 { code } else { 0x8007_0000 | (code & 0xffff) }
+    Failed { why: "The download server could not be reached. Check the internet connection and try again. (0x${hex(hr)})" }
+}
+fn hex(n: u32) -> str {
+    let out = ""
+    for i in 0..8u32 { out.push_byte(std.enc.hex_digit_upper(((n >> (28 - i * 4)) & 15).to_u64()) & 127) }
+    out
+}
+
+pub struct Address { is_secure: bool, host: str, port: u32, path: str }
+
+/// Only HTTPS. WinHTTP itself refuses a redirect from HTTPS to HTTP. A test may also ask its own server.
+pub fn split(url: str, is_test: bool) -> Option<Address> {
+    let is_secure = url.starts_with("https://")
+    if !is_secure && !(is_test && url.starts_with("http://127.0.0.1:")) { return .None }
+    let rest = url[if is_secure { 8 } else { 7 }..url.len()].clone()
+    let end = rest.find("/") ?? rest.len()
+    if end == rest.len() { return .None }
+    let named = rest[0..end].clone()
+    let colon = named.find(":") ?? named.len()
+    let host = named[0..colon].clone()
+    let port = if colon == named.len() { 443 } else { std.num.parse_i64(named[colon + 1..named.len()]) ?? 0 }
+    if host.is_empty() || host.contains("@") || port < 1 || port > 65535 { return .None }
+    .Some(Address { is_secure, host, port: port.to_u32(), path: rest[end..rest.len()].clone() })
+}
+
+/// Fetch a whole file into memory, at most `limit` bytes. `progress` gets the bytes received so far.
+pub fn get(url: str, limit: u64, is_test: bool, progress: u64 -> () from { progress }) -> Vec<u8> needs { win.Win } fails { Failed } {
+    let .Some(at) = split(url, is_test) else { fail Failed { why: "The download address is not a secure one." } }
+    let session = win.Win.http_open(win.wide("Glub-Browser/${install.VERSION}"), 4, 0, 0, 0)
+    if session == 0 { fail offline() }
+    defer close(session)
+    let _ = win.Win.http_timeouts(session, 15_000, 15_000, 30_000, 30_000)
+    let server = win.Win.http_connect(session, win.wide(at.host), at.port, 0)
+    if server == 0 { fail offline() }
+    defer close(server)
+    let request = win.Win.http_request(server, 0, win.wide(at.path), 0, 0, 0, if at.is_secure { 0x0080_0000 } else { 0 })
+    if request == 0 { fail offline() }
+    defer close(request)
+    if win.Win.http_send(request, 0, 0, 0, 0, 0, 0) == 0 || win.Win.http_receive(request, 0) == 0 { fail offline() }
+
+    let status: u32 = 0
+    let size: u32 = 4
+    if win.Win.http_header(request, 19 | 0x2000_0000, 0, mut status, mut size, 0) == 0 { fail offline() }
+    if status != 200 { fail Failed { why: "The download server answered with an error ($status). Try again later." } }
+
+    let body: Vec<u8> = []
+    let part: Vec<u8> = Vec.filled(64 * 1024, 0)
+    loop {
+        let n: u32 = 0
+        if win.Win.http_read(request, mut part, 64 * 1024, mut n) == 0 { fail offline() }
+        if n == 0 { return body }
+        if body.len() + n.to_u64() > limit { fail Failed { why: "The download is larger than expected." } }
+        for i in 0..n.to_u64() { body.push(part[i]) }
+        progress(body.len())
+    }
+}
+fn close(h: u64) needs { win.Win } { let _ = win.Win.http_close(h) }
+
+pub fn sha256(data: [u8]) -> str needs { win.Win } {
+    let out: Vec<u8> = Vec.filled(32, 0)
+    // An all-zero result would match nothing, so a failure here is a failed check.
+    let _ = win.Win.hash(0x41, 0, 0, data, data.len().to_u32(), mut out, 32)
+    let said = ""
+    for b in out {
+        said.push_byte(std.enc.hex_digit_lower((b >> 4).to_u64()) & 127)
+        said.push_byte(std.enc.hex_digit_lower((b & 15).to_u64()) & 127)
+    }
+    said
+}

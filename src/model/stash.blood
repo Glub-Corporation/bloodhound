@@ -1,0 +1,75 @@
+/// The Stash as a list: pages that were put away, then groups of bookmarks.
+namespace trail
+
+const LINKS_AROUND_SELECTION: u64 = 25
+
+/// A stashed page. `id` is its place in the Stash and not the page.
+@derive(Eq)
+pub struct StashCard { id: str, page: str, title: str, url: str, favicon: str, at: i64 }
+@derive(Eq)
+pub enum StashRow {
+    Page { card: StashCard }
+    Group { id: str, title: str, count: u64, is_open: bool }
+    Link { group: str, link: Bookmark }
+}
+pub fn StashRow.id(r: StashRow) -> str {
+    match r {
+        .Page(card) => card.id.clone()
+        .Group { id, .. } => id.clone()
+        .Link { link, .. } => link.id.clone()
+    }
+}
+fn is_link(r: StashRow) -> bool { r is .Link { .. } }
+
+/// Each address once, the oldest one.
+pub fn unique_stash(stashed: Vec<Stashed>, nodes: std.Map<str, Node>) -> Vec<Stashed> {
+    let seen: std.Set<str> = std.Set.new()
+    let out: Vec<Stashed> = []
+    for s in stashed {
+        if nodes.get_view_str(s.page) is .Some(n) { if !n.is_folder && !seen.insert(address.identity(n.url)) { continue } }
+        out.push(s.clone())
+    }
+    out
+}
+
+/// The stashed pages, newest first.
+pub fn State.stash_cards(s: State) -> Vec<StashCard> {
+    let out: Vec<StashCard> = []
+    for e in s.stashed {
+        let .Some(n) = s.page(e.page) else { continue }
+        out.push(StashCard { id: e.id.clone(), page: n.id.clone(), title: n.title.clone(), url: n.url.clone(), favicon: n.favicon.clone(), at: e.at })
+    }
+    out.sort_by { a, b => if a.at == b.at { a.id.cmp(b.id) } else { b.at.cmp(a.at) } }
+    out
+}
+
+/// Everything in the Stash from top to bottom. One group is open at most.
+pub fn State.stash_rows(s: State, open: str) -> Vec<StashRow> {
+    let out: Vec<StashRow> = [.Page { card: c.clone() } for c in s.stash_cards()]
+    let .Some(shelf) = s.shelf else { return out }
+    for g in shelf.groups {
+        let is_open = g.id == open
+        out.push(.Group { id: g.id.clone(), title: g.title.clone(), count: g.links.len(), is_open })
+        if is_open { for l in g.links { out.push(.Link { group: g.id.clone(), link: l.clone() }) } }
+    }
+    out
+}
+
+@derive(Eq)
+pub struct ShownRows { above: u64, below: u64, rows: Vec<StashRow> }
+/// Hides the far ends of a long open group, and says how many are hidden above and below.
+pub fn trim_rows(rows: Vec<StashRow>, selected: str) -> ShownRows {
+    let first = rows.find_index({ r => is_link(r) }) ?? return ShownRows { above: 0, below: 0, rows: rows.clone() }
+    let total: u64 = 0
+    for r in rows { if is_link(r) { total += 1 } }
+    let row = rows.find_index({ r => r.id() == selected }) ?? 0
+    let at = std.num.min(if row > first { row - first } else { 0 }, total - 1)
+    let start = if at > LINKS_AROUND_SELECTION { at - LINKS_AROUND_SELECTION } else { 0 }
+    let end = std.num.min(total, std.num.max(at, LINKS_AROUND_SELECTION) + 1 + LINKS_AROUND_SELECTION)
+    let shown: Vec<StashRow> = []
+    for i in 0..rows.len() {
+        if (i >= first && i < first + start) || (i >= first + end && i < first + total) { continue }
+        shown.push(rows[i].clone())
+    }
+    ShownRows { above: start, below: total - end, rows: shown }
+}

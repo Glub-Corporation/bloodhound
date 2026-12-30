@@ -1,0 +1,258 @@
+namespace control_panel_tests
+
+/// "Research" with one page, "Home" in use with another, one page in the Stash, and one that is closed.
+fn state() -> face.State {
+    let s = face.new_state()
+    s.is_ready = true
+    s.now = 1000
+    let two = samples.page(mut s.trail, "https://www.two.test/x", "Open Two", "")
+    s.trail.tiles = samples.layout([[two]])
+    let _ = s.trail.areas.modify("area-1") { mut a => a.title = "Research" }
+    let _ = samples.next_area(mut s.trail, "Home")
+    let one = samples.page(mut s.trail, "https://one.test", "Open One", "")
+    let _ = samples.page(mut s.trail, "https://history.test", "History Only", "")
+    let saved = samples.page(mut s.trail, "https://saved.test", "Saved for Later", "")
+    s.trail.tiles = samples.layout([[one.clone()]])
+    samples.go_to(mut s.trail, one)
+    s.trail.stashed = [trail.Stashed { id: "stash-1", page: saved, from: "area-2", at: 3 }]
+    open(mut s)
+    s
+}
+fn open(mut s: face.State) {
+    s.panel = .Control
+    s.context = .CenterNavigator
+    control_panel.open(mut s)
+}
+fn press(mut s: face.State, name: str) -> bool { control_panel.key(mut s, commands.Key { name: name.clone() }) }
+fn say(s: face.State) -> str {
+    let m = s.control.list.marked(s.control.list.items(s.trail))
+    if m is .Some(i) { i.title } else { "" }
+}
+fn plays(mut s: face.State, page: str, on: bool, at: i64) { s.sounds.insert(page.clone(), face.Sound { is_playing: on, at }) }
+
+fn heard(s: face.State) -> str {
+    let .Some(x) = desk.sound(s) else { return "" }
+    "${x.title} ${if x.is_playing { "plays" } else { "rests" }}"
+}
+
+test "Page Control has the keyboard itself when it opens, and not one of its buttons" {
+    let s = state()
+    assert(s.desk.lets_go && s.wanted is .None)
+}
+test "letters mark a page, and a letter without a page does nothing" {
+    let s = state()
+    assert(say(s) == "")
+    assert(press(mut s, "d") && say(s) == "Current: Open One")
+    assert(press(mut s, "A") && say(s) == "Open Two")
+    assert(!press(mut s, "y") && say(s) == "Open Two")
+}
+test "J and K go through the pages and stop at the ends" {
+    let s = state()
+    assert(press(mut s, "j") && say(s) == "Current: Open One")
+    let _ = press(mut s, "ArrowDown")
+    let _ = press(mut s, "j")
+    assert(say(s) == "Saved for Later")
+    let _ = press(mut s, "k")
+    let _ = press(mut s, "ArrowUp")
+    let _ = press(mut s, "k")
+    assert(say(s) == "Open Two")
+    assert(!control_panel.key(mut s, commands.Key { name: "j", ctrl: true }) && say(s) == "Open Two")
+}
+test "stashing the page in use leaves the panel open without a mark" {
+    let s = state()
+    let _ = press(mut s, "d")
+    // It is here already, so there is nothing to grab.
+    assert(!press(mut s, "g") && s.trail.active == "trail-2" && s.trail.tiles.panes.len() == 1)
+    assert(press(mut s, "s"))
+    assert([x.page.clone() for x in s.trail.stashed] == ["trail-4", "trail-2"] && s.trail.stashed[1].from == "area-2")
+    assert(s.trail.active_area == "area-2" && say(s) == "")
+    assert(!press(mut s, "s") && s.trail.stashed.len() == 2)
+}
+test "a page of another Workspace is grabbed, cloned, stashed and closed from here" {
+    let grabbed = state()
+    let _ = press(mut grabbed, "a")
+    assert(press(mut grabbed, "g"))
+    assert(grabbed.trail.active_area == "area-2" && grabbed.trail.active == "trail-1" && grabbed.focus_page == "trail-1")
+    assert(grabbed.trail.tiles.panes.len() == 2)
+
+    let cloned = state()
+    let _ = press(mut cloned, "a")
+    assert(press(mut cloned, "c"))
+    let .Some(n) = cloned.trail.page(cloned.trail.active) else { return assert(false) }
+    assert(n.url == "https://www.two.test/x" && n.id != "trail-1" && cloned.trail.active_area == "area-2")
+
+    let put_away = state()
+    let _ = press(mut put_away, "a")
+    let _ = press(mut put_away, "s")
+    assert(put_away.trail.stashed.len() == 2 && put_away.trail.stashed[1].from == "area-1")
+    assert(put_away.trail.active_area == "area-2" && put_away.trail.active == "trail-2")
+
+    let closed = state()
+    let _ = press(mut closed, "a")
+    let _ = press(mut closed, "x")
+    let .Some(l) = closed.trail.tiles_of("area-1") else { return assert(false) }
+    assert(l.panes.is_empty() && closed.trail.active_area == "area-2")
+}
+test "a stashed page is grabbed or deleted, and Enter leaves it where it is" {
+    let s = state()
+    let _ = press(mut s, "h")
+    assert(say(s) == "Saved for Later")
+    assert(press(mut s, "Enter") && s.trail.stashed.len() == 1 && s.trail.active == "trail-2")
+    assert(press(mut s, "g") && s.trail.stashed.is_empty() && s.trail.active == "trail-4")
+    let other = state()
+    let _ = press(mut other, "h")
+    let _ = press(mut other, "x")
+    assert(other.trail.stashed.is_empty() && other.trail.active == "trail-2")
+}
+test "F and Ctrl+F open the search, and Escape in it only ends the search" {
+    let s = state()
+    let _ = press(mut s, "d")
+    assert(press(mut s, "f") && s.control.list.is_searching && s.wanted == .Some("Search open pages"))
+    s.is_typing = true
+    control_panel.on(mut s, .Search("two"))
+    assert(say(s) == "Open Two" && s.control.list.items(s.trail).len() == 1)
+    assert(press(mut s, "Escape") && !s.control.list.is_searching && s.control.list.query == "" && say(s) == "")
+    s.is_typing = false
+    assert(control_panel.key(mut s, commands.Key { name: "F", ctrl: true }) && s.control.list.is_searching)
+
+    let direct = state()
+    control_panel.open_search(mut direct)
+    assert(direct.control.list.is_searching && direct.wanted == .Some("Search open pages") && say(direct) == "Open Two")
+}
+test "the arrows go through what was found while typing" {
+    let s = state()
+    control_panel.open_search(mut s)
+    s.is_typing = true
+    control_panel.on(mut s, .Search("open"))
+    assert(press(mut s, "ArrowDown") && say(s) == "Open One")
+    let _ = press(mut s, "ArrowDown")
+    assert(say(s) == "Open One")
+    let _ = press(mut s, "ArrowUp")
+    assert(say(s) == "Open Two" && press(mut s, "Enter"))
+    control_panel.on(mut s, .Search("nothing like it"))
+    assert(say(s) == "" && press(mut s, "Enter"))
+}
+test "with many pages the hints have two letters, and Backspace takes one back" {
+    let s = state()
+    let all: Vec<Vec<str>> = []
+    for i in 0..27u64 { all.push([samples.page(mut s.trail, "https://many.test/$i", "Page $i", "")]) }
+    s.trail.tiles = samples.layout(all)
+    open(mut s)
+    assert(press(mut s, "d") && say(s) == "" && s.control.list.typed == "D")
+    assert(press(mut s, "Backspace") && s.control.list.typed == "" && !press(mut s, "Backspace"))
+    let _ = press(mut s, "d")
+    assert(press(mut s, "d") && say(s) == "Page 13")
+}
+test "the player is about the page that plays, or about the one just paused" {
+    let s = state()
+    assert(desk.sound(s).is_none())
+    plays(mut s, "trail-1", false, 9)
+    plays(mut s, "trail-2", true, 5)
+    assert(heard(s) == "Open One plays")
+    s.held_sound = "trail-1"
+    assert(heard(s) == "Open Two rests")
+    s.held_sound = "gone"
+    s.sounds.insert("trail-1", face.Sound { is_playing: true, at: 9 })
+    assert(heard(s) == "Open Two plays")
+}
+test "P, N, B and Z are for the player only while something plays" {
+    let s = state()
+    assert(!press(mut s, "p") && !press(mut s, "z"))
+    plays(mut s, "trail-1", true, 5)
+    for k in ["p", "n", "b", "z", "P"] { assert(press(mut s, k)) }
+    assert(!control_panel.key(mut s, commands.Key { name: "p", ctrl: true }))
+    assert(say(s) == "")
+}
+test "M mutes the page that plays, or the marked one" {
+    let s = state()
+    assert(press(mut s, "m") && s.muted.ids.is_empty())
+    plays(mut s, "trail-1", true, 5)
+    let _ = press(mut s, "m")
+    assert(s.muted.ids.contains_str("trail-1"))
+    let _ = press(mut s, "d")
+    let _ = press(mut s, "m")
+    assert(s.muted.ids.contains_str("trail-2"))
+    let _ = press(mut s, "m")
+    assert(!s.muted.ids.contains_str("trail-2") && s.muted.ids.contains_str("trail-1"))
+    // One in the Stash is not running.
+    let _ = press(mut s, "h")
+    assert(press(mut s, "m") && s.muted.ids.len() == 1)
+}
+test "it asks for the sound again only while it is open" {
+    let s = state()
+    assert(s.later.len() == 1 && s.later[0].at == 2000)
+    control_panel.on(mut s, .Listen(1000))
+    assert(s.later.len() == 2)
+    s.now = 5000
+    open(mut s)
+    control_panel.on(mut s, .Listen(1000))
+    assert(s.later.len() == 3)
+    s.panel = .None
+    control_panel.on(mut s, .Listen(5000))
+    assert(s.later.len() == 3)
+}
+
+// With a scene: what a press does.
+
+fn scene(mut s: face.State) -> ui.Scene<face.Msg> {
+    let w = ui.Scene.open<face.Msg>(1024, s.wide, s.high)
+    w.prefer(.Instant)
+    screen_tests.frames(mut w, mut s)
+    w
+}
+fn click(mut w: ui.Scene<face.Msg>, mut s: face.State, id: ui.Id) {
+    let r = screen_tests.place(w, id)
+    let x = r.x + r.w / 2.0
+    let y = r.y + r.h / 2.0
+    w.input_with(mut s, .Move { x, y }, face.draw, face.on)
+    w.input_with(mut s, .Down { x, y }, face.draw, face.on)
+    w.input_with(mut s, .Up { x, y }, face.draw, face.on)
+    screen_tests.frames(mut w, mut s)
+}
+fn panel() -> ui.Id { ui.Id.root().child("glub").child("control").child("middle").child("panel") }
+fn mute() -> ui.Id { panel().child("header").child("in").child("player").child("buttons").child("mute") }
+fn rows() -> ui.Id { panel().child("list").child("rows").child("area") }
+fn row(area: str, page: str) -> ui.Id {
+    rows().child("section-$area").child("pages").child("rows").child("row-$area-$page")
+}
+
+test "a click on a button of the player presses it, and Enter presses it again" {
+    let s = state()
+    plays(mut s, "trail-1", true, 5)
+    let w = scene(mut s)
+    click(mut w, mut s, mute())
+    assert(s.muted.ids.contains_str("trail-1"))
+    assert(press(mut s, "Enter") && !s.muted.ids.contains_str("trail-1"))
+    // After moving on Enter is for the pages again.
+    let _ = press(mut s, "j")
+    let _ = press(mut s, "Enter")
+    assert(!s.muted.ids.contains_str("trail-1"))
+}
+test "the rows are not for the mouse" {
+    let s = state()
+    let w = scene(mut s)
+    click(mut w, mut s, row("workspace:area-1", "trail-1"))
+    assert(say(s) == "" && s.trail.active == "trail-2")
+}
+test "a button with the ring keeps its Enter" {
+    let s = state()
+    plays(mut s, "trail-1", true, 5)
+    let w = scene(mut s)
+    let _ = screen_tests.tab(mut w, mut s)
+    assert(s.look.seen.focus == mute())
+    assert(!press(mut s, "Enter") && !press(mut s, " "))
+}
+test "the marked row is kept in view" {
+    let s = state()
+    let all: Vec<Vec<str>> = []
+    for i in 0..27u64 { all.push([samples.page(mut s.trail, "https://many.test/$i", "Page $i", "")]) }
+    s.trail.tiles = samples.layout(all)
+    open(mut s)
+    let w = scene(mut s)
+    for _ in 0..27u64 { let _ = press(mut s, "j") }
+    screen_tests.frames(mut w, mut s)
+    screen_tests.frames(mut w, mut s)
+    let area = screen_tests.place(w, rows())
+    let last = screen_tests.place(w, row("workspace:area-2", "trail-31"))
+    assert(say(s) == "Page 26" && last.y >= area.y && last.y + last.h <= area.y + area.h)
+}

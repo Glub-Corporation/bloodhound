@@ -1,0 +1,111 @@
+/// The search of the overview: pages of all Workspaces and imported bookmarks, best first.
+namespace finder
+
+@derive(Eq)
+pub struct Found {
+    /// A page, or a bookmark that is not a page yet.
+    id: str
+    title: str
+    url: str
+    host: str
+    favicon: str = ""
+    /// What the row says it belongs to: the first page of its branch, or "Bookmarks".
+    group: str
+    trail: str
+    is_landmark: bool = false
+    last: i64 = 0
+    count: u64 = 0
+    score: i64
+}
+/// Pages in `current`, a Workspace or the first page of a branch, are a little ahead. It may be "".
+pub fn search(s: trail.State, v: visits.State, query: str, current: str) -> Vec<Found> {
+    let needle = address.trim(query).lower()
+    let out: Vec<Found> = []
+    if needle == "" { return out }
+    let areas: std.Map<str, str> = std.Map.new()
+    for a in s.area_ids {
+        let .Some(area) = s.areas.get_view_str(a) else { continue }
+        for r in moves.roots_of(s, area) { if !areas.contains_str(r) { areas.insert(r.clone(), a.clone()) } }
+    }
+    // A page is nearly always after the one it came from, whose way is known by then.
+    let ways: std.Map<str, Way> = std.Map.new()
+    for n in s.nodes.values_view() {
+        let way = if ways.get_view_str(n.parent) is .Some(w) { Way { trunk: w.trunk.clone(), trail: "${w.trail} / ${n.title}" } }
+            else { Way { trunk: moves.trunk_of(s, n.id), trail: std.text.join(moves.titles_to(s, n.id), " / ") } }
+        ways.insert(n.id.clone(), way.clone())
+        if n.is_folder { continue }
+        let Way { trunk, trail } = move way
+        let area = areas.get_cloned_str(trunk) ?? ""
+        let area_title = if s.areas.get_view_str(area) is .Some(a) { a.title.clone() } else { "" }
+        let group = if s.node(trunk) is .Some(t) { t.title.clone() } else { "" }
+        let host = host_of(n.url)
+        let tags = if n.landmark is .Some(l) { std.text.join(l.tags, " ") } else { "" }
+        let is_landmark = n.landmark is .Some(_)
+        let text = "${n.title} ${n.url} $host ${n.note} $tags $area_title $group $trail"
+        if !text.lower().contains(needle) { continue }
+        let title = n.title.lower()
+        let seen = v.summaries.get_cloned_str(n.id) ?? visits.Summary { first: 0, last: 0, count: 0 }
+        let score = std.num.min(999, seen.last / 1000000000000) + std.num.min(99, seen.count.to_i64())
+        if title == needle || n.url.lower() == needle { score += 1000000 }
+        if title.starts_with(needle) || host.starts_with(needle) { score += 100000 }
+        if is_landmark && "$tags ${n.note}".lower().contains(needle) { score += 10000 }
+        if current != "" && (trunk == current || area == current) { score += 1000 }
+        out.push(Found {
+            id: n.id.clone(), title: n.title.clone(), url: n.url.clone(), host, favicon: n.favicon.clone()
+            group, trail, is_landmark, last: seen.last, count: seen.count, score
+        })
+    }
+    for hit in s.search_bookmarks(needle) {
+        let title = hit.link.title.lower()
+        let score: i64 = if title == needle { 1100000 } else if title.starts_with(needle) { 100000 } else { 0 }
+        let parts: Vec<str> = [hit.group_title.clone(), hit.link.folder.clone()]
+        parts.retain { p => p != "" }
+        out.push(Found {
+            id: hit.link.id.clone(), title: hit.link.title.clone(), url: hit.link.url.clone(), host: host_of(hit.link.url)
+            group: "Bookmarks", trail: std.text.join(parts, " / "), score
+        })
+    }
+    std.sort.sort_by_key(mut out) { f => Place { behind: 0 - f.score, name: name_of(f.title), id: f.id.clone() } }
+    out
+}
+/// The first page of a branch, and the titles from there to a page.
+struct Way { trunk: str, trail: str }
+fn host_of(url: str) -> str { if (try std.url.parse(url)) is .Ok(u) { u.host.lower() } else { url.lower() } }
+
+@derive(std.Eq, std.Ord)
+struct Place { behind: i64, name: Name, id: str }
+/// A title the way a list of names is put in order: accents and capitals only decide between names that are the same
+/// without them, and signs and digits come before letters.
+@derive(std.Eq, std.Ord)
+struct Name { letters: str, accents: str, capitals: str }
+fn name_of(title: str) -> Name {
+    let n = Name { letters: "", accents: "", capitals: "" }
+    for c in title.chars() {
+        // Nearly all letters are these, and they have no accents to look for.
+        if c < 128 {
+            let is_letter = c >= 97 && c <= 122
+            let is_capital = c >= 65 && c <= 90
+            let kind: u8 = if is_letter || is_capital { '4' } else if c >= 48 && c <= 57 { '3' } else if address.is_space(c) { '1' } else { '2' }
+            n.letters.push_byte(kind & 127)
+            n.letters.push_byte((if is_capital { c.to_u8() + 32 } else { c.to_u8() }) & 127)
+            n.accents.push(" ")
+            n.capitals.push(if is_capital { "b" } else { "a" })
+            continue
+        }
+        let letter = std.text.from_scalar(c)
+        let small = letter.lower()
+        let plain = small.clone()
+        for row in ACCENTS { if row[1].contains(small) { plain = row[0].clone() } }
+        let is_word = std.text.is_alphanumeric(c)
+        let kind: u8 = if address.is_space(c) { 1 } else if !is_word { 2 } else if std.text.is_alphabetic(c) { 4 } else { 3 }
+        n.letters.push("$kind$plain")
+        n.accents.push(if plain == small { " " } else { small })
+        n.capitals.push(if small == letter { "a" } else { "b" })
+    }
+    n
+}
+const ACCENTS: [[str; 2]; 19] = [
+    ["a", "àáâãäåāăą"], ["c", "çćĉċč"], ["d", "ďđ"], ["e", "èéêëēĕėęě"], ["g", "ĝğġģ"], ["h", "ĥħ"], ["i", "ìíîïĩīĭįı"]
+    ["j", "ĵ"], ["k", "ķ"], ["l", "ĺļľŀł"], ["n", "ñńņň"], ["o", "òóôõöøōŏő"], ["r", "ŕŗř"], ["s", "śŝşšș"], ["t", "ţťŧț"]
+    ["u", "ùúûüũūŭůűų"], ["w", "ŵ"], ["y", "ýÿŷ"], ["z", "źżž"]
+]

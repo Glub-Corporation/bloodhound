@@ -1,0 +1,241 @@
+namespace board_panel
+
+fn one_of(page: str) -> overview_scene.Look {
+    let s = overview_scene.state()
+    let pane = s.trail.tiles.active.clone()
+    let _ = s.trail.stash_pane(pane, "stash-1", s.now)
+    let _ = s.trail.import_bookmarks(trail.Plan { source: "Chrome", at: s.now, areas: [], groups: [
+        trail.Group { id: "", title: "News", links: [trail.Bookmark { id: "", title: "$page $i",
+            url: "https://www.site$i.test/a" } for i in 0..200u64] }
+    ] })
+    overview_scene.workspaces(move s)
+}
+fn group(l: overview_scene.Look) -> str { l.s.trail.stash_rows("")[1].id() }
+
+test "the board has a card for each Workspace, and nothing else to press" {
+    let l = overview_scene.workspaces(overview_scene.state())
+    assert l.has("Home, current Workspace, 2 open pages, 2 tab groups")
+    assert l.has("Research, 0 open pages, 0 tab groups")
+    assert l.has("Home saved tile layout") && l.has("Research saved tile layout")
+    assert l.selected() == ["Home, current Workspace, 2 open pages, 2 tab groups"]
+    assert l.says("Empty saved layout") && l.has("Saved layout")
+    assert l.has("Current") && l.has("2 open") && !l.has("0 open")
+    assert l.has("WORKSPACES commands") && l.says("Rename") && l.says("View windows")
+    for other in ["Find", "Search", "Level", "Windows", "Layout", "Child A",
+        "child-a.test"] { assert !l.says(other) && !l.has(other) }
+}
+test "landmarks are counted" {
+    let s = overview_scene.state()
+    s.trail.toggle_landmark(overview_scene.page_of(s, "Child A"), s.now)
+    assert overview_scene.workspaces(move s).has("1 landmark")
+}
+test "a click on a card chooses that Workspace" {
+    let l = overview_scene.workspaces(overview_scene.state())
+    l.s.board.is_on_stash = true
+    let research = l.s.trail.area_ids[1].clone()
+    assert l.press("Research, 0 open pages, 0 tab groups")
+    assert l.s.board.chosen == research && !l.s.board.is_on_stash
+}
+test "opening the board selects the Workspace in use, and the Stash stays folded" {
+    let s = overview_scene.state()
+    s.board = State { chosen: "old", is_on_stash: true, is_folded: true, group: "g", placing: "p", name: "n" }
+    open(mut s)
+    assert s.board.chosen == "area-1" && s.board.is_folded
+    assert !s.board.is_on_stash && s.board.group == "" && s.board.placing == "" && s.board.name == ""
+}
+test "a tile that is moved asks for its Workspace, and the Stash does not answer meanwhile" {
+    let l = one_of("Page")
+    l.s.windows.moving = .Some(windows_panel.Moving { pane: "p", from: "area-1", page: "x" })
+    l.step()
+    assert l.has("MOVE TO WORKSPACE commands") && l.says("Move here") && !l.has("WORKSPACES commands")
+    let before = l.s.board.stash.clone()
+    on(mut l.s, .Stashed("stash-1"))
+    on(mut l.s, .Group(group(l)))
+    assert l.s.board.stash == before && l.s.board.group == ""
+}
+test "the Stash lists its pages and groups, and its keys follow what is selected" {
+    let l = one_of("Page")
+    assert l.has("Stashed tiles") && l.has("Collapse Stash")
+    let name = "Child B, stashed ${stash_time(l.s.now)}, https://child-b.test/"
+    assert l.has(name) && l.has("News, group of 200 bookmarks") && l.has("201")
+    l.s.board.is_on_stash = true
+    l.s.board.stash = "stash-1"
+    l.step()
+    assert l.selected() == [name] && l.says("Grab tile")
+    l.s.board.stash = group(l)
+    l.step()
+    assert l.selected() == ["News, group of 200 bookmarks"] && l.says("Open or close group") && l.says("Delete group")
+}
+test "an empty Stash says what it is for" {
+    let l = overview_scene.workspaces(overview_scene.state())
+    assert l.says("Stashed tiles appear here.") && l.has("0")
+}
+test "a folded Stash is only a button" {
+    let l = one_of("Page")
+    l.s.board.is_folded = true
+    l.step()
+    assert l.has("Expand Stash") && !l.has("Collapse Stash") && !l.has("News, group of 200 bookmarks")
+    assert l.selected().len() == 1 && l.selected()[0].starts_with("Home, ")
+    assert l.has("WORKSPACES commands")
+}
+test "an open group shows only what is near the selected bookmark" {
+    let l = one_of("Page")
+    let id = group(l)
+    l.s.board.is_on_stash = true
+    l.s.board.group = id.clone()
+    let rows = l.s.trail.stash_rows(id)
+    l.s.board.stash = rows[2].id()
+    let first = lines_of(l.s)
+    assert first.len() < 100
+    assert first[first.len() - 1] is .More(text) && text.ends_with(" more below")
+    l.s.board.stash = rows[120].id()
+    let middle = lines_of(l.s)
+    let marks: Vec<str> = []
+    for x in middle { if x is .More(text) { marks.push(text.clone()) } }
+    assert marks.len() == 2 && marks[0].ends_with(" more above") && marks[1].ends_with(" more below")
+    l.step()
+    assert l.selected() == ["Page 118, bookmark, https://www.site118.test/a"]
+    // It is scrolled to, above the keys.
+    let r = l.place("Page 118, bookmark, https://www.site118.test/a")
+    assert r.h > 0.0 && r.y > 60.0 && r.y + r.h < l.s.high
+}
+test "an address is shown without what they all begin with" {
+    assert short_address("https://www.glub.test/a") == "glub.test/a"
+    assert short_address("http://glub.test/") == "glub.test/"
+    assert short_address("www.glub.test") == "www.glub.test"
+    assert short_address("ftp://glub.test") == "ftp://glub.test"
+}
+fn at_hour(h: i64) -> str { written_time(std.time.at_offset(std.time.Timestamp { ns: (1796774700 + h * 3600) * 1_000_000_000 }, 0)) }
+test "times are written as before" {
+    assert at_hour(0) == "Dec 9, 2026, 12:05 AM" && at_hour(9) == "Dec 9, 2026, 9:05 AM"
+    assert at_hour(12) == "Dec 9, 2026, 12:05 PM" && at_hour(16) == "Dec 9, 2026, 4:05 PM"
+    assert stash_time(9_300_000_000_000) == "Unknown time"
+}
+
+test "a new Workspace is named in a dialog of its own" {
+    let l = overview_scene.workspaces(overview_scene.state())
+    l.s.panel = .Name
+    open(mut l.s)
+    l.step()
+    assert l.s.wanted == .Some("Workspace name")
+    assert l.has("New Workspace") && l.has("Workspace name") && l.has("Create")
+    assert l.press("Workspace name")
+    l.type_in("Reference Desk")
+    assert l.s.board.name == "Reference Desk"
+}
+test "a Workspace cannot have a blank name" {
+    let l = overview_scene.workspaces(overview_scene.state())
+    l.s.panel = .Name
+    l.s.is_typing = true
+    on(mut l.s, .Typed("   "))
+    l.step()
+    let count = l.s.trail.area_ids.len()
+    let _ = l.press("Create")
+    assert key(mut l.s, commands.Key { name: "Enter" })
+    assert l.s.panel == .Name && l.s.trail.area_ids.len() == count
+}
+test "renaming starts with the name it has" {
+    let l = overview_scene.workspaces(overview_scene.state())
+    l.s.panel = .Name
+    l.s.board.renaming = "area-1"
+    l.s.board.name = "Home"
+    open(mut l.s)
+    l.step()
+    assert l.has("Rename Workspace") && l.has("Rename") && !l.has("Create")
+    assert l.s.board.name == "Home"
+}
+test "only Enter in the field is for the dialog itself" {
+    let s = overview_scene.state()
+    s.panel = .Name
+    s.board.name = "A"
+    assert !key(mut s, commands.Key { name: "Enter" })
+    s.is_typing = true
+    assert !key(mut s, commands.Key { name: "Escape" })
+    s.panel = .None
+    assert !key(mut s, commands.Key { name: "Enter" })
+}
+
+fn asks(mut l: overview_scene.Look) -> kit.Question {
+    l.s.panel = .Question
+    open(mut l.s)
+    l.step()
+    question(l.s)
+}
+test "deleting a Workspace is asked first, with the keyboard on the safe answer" {
+    let l = overview_scene.workspaces(overview_scene.state())
+    l.s.board.deleting = l.s.trail.area_ids[1].clone()
+    let q = asks(mut l)
+    assert q.title == "Delete Research?" && q.text[0].text == "This closes the Workspace and every page inside it. Ctrl+Shift+T brings it back."
+    assert l.s.wanted == .Some("Keep it")
+    assert l.has("Delete Research?") && l.has("Keep it") && l.has("Delete Workspace")
+}
+test "the only Workspace cannot be deleted, and the question says why" {
+    let l = overview_scene.workspaces(overview_scene.state())
+    let _ = l.s.trail.delete_area(l.s.trail.area_ids[1].clone())
+    l.s.board.deleting = "area-1"
+    let q = asks(mut l)
+    assert q.title == "Home is your only Workspace" && q.text[0].text.starts_with("Glub needs at least one Workspace.")
+    assert q.yes == "" && l.s.wanted == .Some("Close")
+    assert l.has("Delete Home?") && l.has("Close") && !l.has("Delete Workspace")
+}
+test "the question about the Stash says what stays" {
+    let l = one_of("Page")
+    l.s.board.deleting_stash = "stash-1"
+    let q = asks(mut l)
+    assert q.title == "Delete stashed Child B?" && q.yes == "Delete stashed page"
+    assert q.text[0].text == "This removes the tile from the Stash. Its page stays in History."
+    l.s.board.deleting_stash = group(l)
+    q = question(l.s)
+    assert q.title == "Delete the group News?" && q.yes == "Delete group"
+    assert q.text[0].text == "This removes its 200 bookmarks from the Stash. Pages you opened from them stay."
+    // Its group does not have to be open.
+    l.s.board.deleting_stash = l.s.trail.stash_rows(group(l))[2].id()
+    q = question(l.s)
+    assert q.title == "Delete the bookmark Page 0?" && q.yes == "Delete bookmark"
+}
+test "a press beside a question does not answer it" {
+    let l = overview_scene.workspaces(overview_scene.state())
+    l.s.board.deleting = l.s.trail.area_ids[1].clone()
+    let _ = asks(mut l)
+    l.press_at(6.0, 6.0)
+    assert l.s.panel == .Question && l.s.board.deleting != "" && l.s.trail.area_ids.len() == 2
+}
+
+test "the columns follow the width of the window" {
+    let s = overview_scene.state()
+    for (wide, columns) in [(1600.0f32, 3u64), (1280.0, 3), (1279.0, 2), (768.0, 2), (767.0, 1)] {
+        s.wide = wide
+        let p = plan_of(s, 7, 0.0)
+        assert p.columns == columns && p.is_stacked == (wide < 768.0)
+        assert p.x + p.cards_x + p.card * columns.to_f32() + p.gap * (columns - 1).to_f32() <= wide + 0.1
+    }
+    // The only Workspace is wider, and in the middle.
+    s.wide = 1280.0
+    assert plan_of(s, 1, 0.0).card == 576.0 && plan_of(s, 1, 0.0).columns == 1
+}
+test "with many Workspaces the chosen one is in sight above the keys" {
+    let s = overview_scene.state()
+    for i in 0..28u64 { s.trail.rename_area(s.trail.add_area(), "Area $i") }
+    s.trail.set_active_area("area-1")
+    let l = overview_scene.workspaces(move s)
+    assert !l.has("Area 20, 0 open pages, 0 tab groups")
+    l.s.board.chosen = l.s.trail.area_ids[22].clone()
+    l.step()
+    let r = l.place("Area 20, 0 open pages, 0 tab groups")
+    assert r.h > 300.0 && r.y >= 0.0 && r.y + r.h <= l.place("WORKSPACES commands").y + 730.0 && r.y + r.h < 820.0
+    // A click reaches it where it is now.
+    let _ = l.press("Area 19, 0 open pages, 0 tab groups")
+    assert l.s.board.chosen == l.s.trail.area_ids[21]
+}
+test "a small picture has the tiles where they are, with the first letter of each page" {
+    let s = overview_scene.state()
+    // The first column is twice as wide.
+    let _ = s.trail.tiles.columns.modify(s.trail.tiles.order[0].clone()) { mut c => c.width = 2.0 }
+    let l = overview_scene.workspaces(move s)
+    let all = l.place("Home saved tile layout")
+    // A third one is a key along the bottom.
+    let letters = l.places("C")
+    assert letters.len() == 3
+    let (one, two) = (letters[0].x + letters[0].w / 2.0 - all.x, letters[1].x + letters[1].w / 2.0 - all.x)
+    assert (one - all.w / 3.0).abs() < 2.0 && (two - all.w * 5.0 / 6.0).abs() < 2.0
+}

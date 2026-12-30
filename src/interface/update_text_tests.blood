@@ -1,0 +1,20 @@
+namespace update_text
+
+const NONE: Update = Update { stage: .Failed, version: "", total: 0 }
+
+test "a download is told in whole percents" {
+    assert(Update { got: 4_760_000, total: 10_000_000, ..NONE }.percent() == 48)
+    assert(NONE.percent() == 0)
+}
+test "sizes are short" {
+    let texts = [bytes(n) for n in [0u64, 1023, 1024, 1536, 10240, 1048576, 5368709120]]
+    assert(std.text.join(texts, " | ") == "0 B | 1023 B | 1.0 KB | 1.5 KB | 10 KB | 1.0 MB | 5.0 GB")
+}
+test "notes are read without their marks" {
+    let u = Update { notes: "##### Not a heading\r\n\r\n* **Bold** and `code` and __more__\n-no bullet\n> [!NOTE]\n> Said é\n```\n**open `x\n#\n", ..NONE }
+    assert(u.note_lines() == [
+        Note.Line("##### Not a heading"), .Bullet("Bold and code and more"), .Line("-no bullet"), .Line("Said é"), .Line("**open `x"), .Line("#")
+    ].to_vec())
+    assert(NONE.note_lines() == [Note.Line("A new Glub Browser preview is ready.")].to_vec())
+    assert(NONE.notes_title() == "What changed")
+}

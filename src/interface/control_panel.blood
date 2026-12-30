@@ -1,0 +1,421 @@
+/// Page Control: every open and stashed page, and the sound that plays.
+namespace control_panel
+
+pub struct State {
+    list: navigator.Panel = navigator.new_panel(false)
+    /// When it opened, so that what was meant for an earlier time is left alone.
+    opened_at: i64 = 0
+    /// The button of the player that was pressed last. Enter presses it again until something else is done.
+    held: Option<Button> = .None
+}
+@derive(Eq)
+pub enum Msg {
+    Press(Button)
+    Search(str)
+    /// Asks the pages for their sound again. It holds when the panel opened.
+    Listen(i64)
+}
+/// The buttons of the player.
+@derive(Copy, Eq)
+pub enum Button { Mute, Previous, Play, Next, Stop }
+
+/// A fresh one, for when it opens.
+pub fn open(mut s: face.State) {
+    start(mut s, false)
+    // The panel itself has the keyboard, and not the first button of its player.
+    desk.focus_panel(mut s)
+}
+/// The same with the search open.
+pub fn open_search(mut s: face.State) {
+    start(mut s, true)
+    // It has just opened, and the keyboard was to go to the panel itself.
+    desk.give_to_field(mut s, SEARCH)
+}
+fn start(mut s: face.State, is_searching: bool) {
+    s.control = State { list: navigator.new_panel(is_searching), opened_at: s.now }
+    // What was paused before is no longer what this is about.
+    s.held_sound = ""
+    listen(mut s, s.now)
+}
+fn listen(mut s: face.State, opened_at: i64) {
+    desk.ask_for_sound(mut s)
+    s.after(1000, .Control(.Listen(opened_at)))
+}
+pub fn on(mut s: face.State, move m: Msg) {
+    match move m {
+        .Press(b) => {
+            s.control.held = .Some(b)
+            press(mut s, b)
+        }
+        .Search(text) => {
+            s.control.list.search(text)
+            tidy(mut s)
+        }
+        .Listen(at) => if s.panel == .Control && s.control.opened_at == at { listen(mut s, at) }
+    }
+}
+fn press(mut s: face.State, b: Button) {
+    let .Some(x) = desk.sound(s) else { return }
+    match b {
+        .Mute => desk.toggle_mute(mut s, x.page)
+        .Previous => desk.control_sound(mut s, .Previous)
+        .Play => desk.control_sound(mut s, if x.is_playing { .Pause } else { .Play })
+        .Next => desk.control_sound(mut s, .Next)
+        .Stop => desk.control_sound(mut s, .Stop)
+    }
+}
+
+// ---------- keys ----------
+
+/// The keys of its own, after those that every dialog has. False when it has no use for this one.
+pub fn key(mut s: face.State, k: commands.Key) -> bool {
+    tidy(mut s)
+    if s.is_typing { search_key(mut s, k) } else { list_key(mut s, k) }
+}
+/// A page can close while the panel is open.
+fn tidy(mut s: face.State) {
+    let count = s.control.list.items(s.trail).len()
+    s.control.list.clamp(count)
+}
+fn search_key(mut s: face.State, k: commands.Key) -> bool {
+    let items = s.control.list.items(s.trail)
+    match k.name {
+        "Escape" => {
+            s.control.list.stop_search()
+            desk.let_go(mut s)
+            tidy(mut s)
+        }
+        "ArrowDown" => s.control.list.step(true, items.len())
+        "ArrowUp" => s.control.list.step(false, items.len())
+        "Enter" => if s.control.list.at < items.len() { choose(mut s, items[s.control.list.at]) }
+        _ => { return false }
+    }
+    true
+}
+fn list_key(mut s: face.State, k: commands.Key) -> bool {
+    let is_command = k.ctrl || k.alt || k.meta
+    let letter = if is_command { "" } else { k.name.lower() }
+    let is_searching = s.control.list.is_searching
+    if k.name == "Enter" || k.name == " " {
+        // The ring is only ever around a button of the player.
+        if !s.look.seen.focus.is_none() { return false }
+        if s.control.held is .Some(b) {
+            press(mut s, b)
+            return true
+        }
+    }
+    if k.ctrl && k.name.lower() == "f" || letter == "f" && !is_searching {
+        s.control.list.start_search()
+        s.control.held = .None
+        s.focus(SEARCH)
+        return true
+    }
+    if letter == "t" || k.name == "Escape" {
+        desk.close(mut s)
+        return true
+    }
+    let items = s.control.list.items(s.trail)
+    let marked = s.control.list.marked(items)
+    if !is_searching && !is_command {
+        if act(mut s, letter, marked) { return true }
+        if letter == "m" {
+            let page = mutable(s, marked)
+            if page != "" { desk.toggle_mute(mut s, page) }
+            return true
+        }
+        if button_for(letter) is .Some(b) {
+            if desk.sound(s).is_some() {
+                // One press is one command, however long the key is held.
+                if !k.is_repeat { press(mut s, b) }
+                return true
+            }
+        }
+    }
+    if k.name == "Backspace" { return s.control.list.erase() }
+    let is_down = k.name == "ArrowDown" || letter == "j"
+    if is_down || k.name == "ArrowUp" || letter == "k" {
+        s.control.list.step(is_down, items.len())
+        s.control.list.has_mark = true
+        s.control.list.typed = ""
+        leave_buttons(mut s)
+        return true
+    }
+    if k.name == "Enter" {
+        if marked is .Some(i) { choose(mut s, i) }
+        return true
+    }
+    if letter.len() != 1 || letter < "a" || letter > "z" { return false }
+    let is_hint = s.control.list.letter(letter, items)
+    if is_hint && s.control.list.typed == "" { leave_buttons(mut s) }
+    is_hint
+}
+fn leave_buttons(mut s: face.State) {
+    s.control.held = .None
+    desk.let_go(mut s)
+}
+/// Grab, clone, stash and close, as the footer says them.
+fn act(mut s: face.State, letter: str, marked: Option<navigator.Item>) -> bool {
+    let .Some(a) = navigator.action_for(letter) else { return false }
+    let .Some(i) = marked else { return false }
+    if !navigator.allows(a, i, s.trail.active_area) { return false }
+    desk.act_on(mut s, i, a)
+    // It stays open after stashing, to stash more. Without the mark the next S does not take another page.
+    if a == .Stash {
+        s.control.list.has_mark = false
+        tidy(mut s)
+    } else { desk.close(mut s) }
+    true
+}
+/// Goes to a page. One in the Stash has to be grabbed first.
+fn choose(mut s: face.State, i: navigator.Item) {
+    s.control.list.typed = ""
+    if i.stash != "" { return }
+    if i.page != "" { return desk.go_to(mut s, i.page) }
+    desk.open_bookmark(mut s, i.id)
+    desk.close(mut s)
+}
+fn button_for(letter: str) -> Option<Button> {
+    match letter {
+        "b" => .Some(.Previous)
+        "p" => .Some(.Play)
+        "n" => .Some(.Next)
+        "z" => .Some(.Stop)
+        _ => .None
+    }
+}
+/// The page M is about, or "".
+fn mutable(s: face.State, marked: Option<navigator.Item>) -> str {
+    navigator.mute_target(marked, if desk.sound(s) is .Some(x) { x.page } else { "" })
+}
+
+// ---------- the picture ----------
+
+const SEARCH: str = "Search open pages"
+const WIDE: f32 = 1024.0
+const HEADER: f32 = 45.0
+const FOOTER: f32 = 51.0
+const PLAYER: f32 = 79.0
+const SEARCH_LINE: f32 = 45.0
+const ROW: f32 = 68.0
+/// Where the line through the icons is.
+const LINE: f32 = 76.0
+
+pub fn draw(mut v: ui.View<face.Msg>, s: face.State) {
+    let l = s.look
+    let items = s.control.list.items(s.trail)
+    let marked = s.control.list.marked(items)
+    let playing = desk.sound(s)
+    let wide = std.num.min(WIDE, s.wide - 48.0)
+    let is_searching = s.control.list.is_searching
+    let p = kit.Panel { title: "Open page control", name: "Center navigator", icon: "icon:layers", w: .Fixed { pt: wide },
+        max_h: s.high - 64.0, radius: kit.RADIUS_LG, airy: true }
+    let above = HEADER + if playing.is_some() { 12.0 + PLAYER } else { 0.0 } + if is_searching { SEARCH_LINE } else { 0.0 }
+    kit.backdrop(mut v, "control", l, .Close) { mut v =>
+        let head = kit.open_headed(mut v, "panel", p, l)
+        if playing is .Some(x) { player(mut v, s, x, mutable(s, marked), wide - 42.0) }
+        if is_searching {
+            v.spacer("over-search", .Fixed { pt: 0.0 }, .Fixed { pt: 8.0 })
+            kit.search_line(mut v, "search", SEARCH, "Search pages", s.control.list.query, l,
+                { move text => .Control(.Search(text)) }, "", kit.MEDIUM, .Some(kit.over(kit.bar_ground(l), l.text, 0.72)))
+        }
+        let all = kit.end_header(mut v, move head, l)
+        list(mut v, s, items, wide - 2.0, std.num.min(s.high * 0.72, s.high - 66.0 - above - FOOTER))
+        let mute = mutable(s, marked)
+        let mute_name = if mute == "" { "" } else if s.muted.ids.contains_str(mute) { "Unmute" } else { "Mute" }
+        let play_name = if playing is .Some(x) { if x.is_playing { "Pause" } else { "Play" } } else { "" }
+        kit.key_hints(mut v, navigator.footer(marked, is_searching, s.trail.active_area, mute_name, play_name), l)
+        v.describe_label("Navigator commands")
+        v.end(move all)
+    }
+}
+
+/// What plays, or has just been paused.
+fn player(mut v: ui.View<face.Msg>, s: face.State, x: desk.Playing, mute: str, wide: f32) {
+    let l = s.look
+    let bar = kit.bar_ground(l)
+    let ground = theme.mix(bar, l.panel2, 0.68)
+    // The glow of the header shows through at the left.
+    let glow = kit.color(theme.mix(theme.mix(bar, l.accent, 0.096), l.panel2, 0.68))
+    let box = v.style(ui.Style { bg: .Some(kit.color(ground)), border: .Some(kit.over(ground, l.second, 0.14)), border_w: 1.0, radius: 16.0
+        gradient: .Some(ui.Gradient { from: glow, to: kit.color(ground), vertical: false }) })
+    let circle = v.style(ui.Style { bg: .Some(kit.over(ground, l.accent, 0.04)), border: .Some(kit.over(ground, l.accent, 0.14)),
+        border_w: 1.0, radius: 18.0 })
+    let is_muted = s.muted.ids.contains_str(x.page)
+    let picture = s.picture(x.favicon)
+    let has_keys = !s.control.list.is_searching
+    // Five buttons with keys are 303 wide.
+    let room = wide - 2.0 - 32.0 - 36.0 - 24.0 - if has_keys { 303.0 } else { 214.0 }
+    v.spacer("over-player", .Fixed { pt: 0.0 }, .Fixed { pt: 12.0 })
+    v.row("player", ui.Box { min_h: PLAYER, gap: 12.0, align: .Center, style: box, pad: ui.Insets.xy(17.0, 13.0) }) { mut v =>
+        v.row("icon", ui.Box { w: .Fixed { pt: 36.0 }, h: .Fixed { pt: 36.0 }, align: .Center, justify: .Center, style: circle }) { mut v =>
+            if picture.is_none() {
+                v.canvas("sound", ui.Size { w: 20.0, h: 20.0 }) { mut c, _ => icons.draw(mut c, "icon:volume-2", 20.0,
+                    kit.color(l.text), 1.9) }
+            } else {
+                let round = v.style(ui.Style { radius: 12.0 })
+                v.image_styled("site", ui.Size { w: 24.0, h: 24.0 }, picture, round)
+            }
+        }
+        v.describe_label(if x.favicon == "" { "" } else { "Site icon for ${x.title}" })
+        v.col("words", ui.Box {}) { mut v =>
+            let small = v.style(kit.words(theme.mix(ground, l.accent, 0.58), kit.TINY, 16.5, ui.FACE_SEMIBOLD))
+            let name = kit.words(l.text, kit.MEDIUM, 20.0, ui.FACE_SEMIBOLD)
+            let quiet = kit.words(l.muted, kit.SMALL, 16.0)
+            let state = "${if x.is_playing { "Audio playing" } else { "Audio paused" }}${if is_muted { " · Muted" } else { "" }}"
+            v.text("state", state.upper(), small)
+            v.describe_label(state)
+            let title = kit.cut(mut v, x.title, name.font, room)
+            let site = kit.cut(mut v, address.site_of(x.url), quiet.font, room)
+            let bold = v.style(name)
+            let plain = v.style(quiet)
+            v.text("title", title, bold)
+            v.text("site", site, plain)
+        }
+        v.row("buttons", ui.Box { w: .Hug, gap: 6.0 }) { mut v =>
+            let sound = if is_muted { "icon:volume-x" } else { "icon:volume-2" }
+            // With a row marked, M is about that page.
+            button(mut v, l, ground, .Mute, if is_muted { "Unmute page" } else { "Mute page" }, sound,
+                if has_keys && mute == x.page { "M" } else { "" })
+            button(mut v, l, ground, .Previous, "Previous media", "icon:skip-back", if has_keys { "B" } else { "" })
+            button(mut v, l, ground, .Play, if x.is_playing { "Pause media" } else { "Resume media" },
+                if x.is_playing { "icon:pause" } else { "icon:play" }, if has_keys { "P" } else { "" })
+            button(mut v, l, ground, .Next, "Next media", "icon:skip-forward", if has_keys { "N" } else { "" })
+            button(mut v, l, ground, .Stop, "Stop media", "icon:square", if has_keys { "Z" } else { "" })
+        }
+    }
+    v.describe_label("Active media")
+}
+fn button_id(b: Button) -> str {
+    match b { .Mute => "mute", .Previous => "previous", .Play => "play", .Next => "next", .Stop => "stop" }
+}
+fn button(mut v: ui.View<face.Msg>, l: theme.Look, ground: u32, b: Button, name: str, icon: str, key: str) {
+    let id = button_id(b)
+    let ringed = l.seen.focus == v.scope_id().child(id)
+    let edge = if ringed { kit.over(ground, l.accent, 0.7) } else { kit.over(ground, l.accent, 0.14) }
+    let hover = if ringed { edge } else { kit.over(ground, l.accent, 0.28) }
+    let wash = kit.over(ground, l.accent, 0.08)
+    let box = v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(wash),
+        pressed_bg: .Some(if ringed { ui.Color.clear() } else { wash }), border: .Some(edge), hover_border: .Some(hover),
+        pressed_border: .Some(hover), border_w: 1.0, radius: 12.0 })
+    v.row(id, ui.Box { w: .Hug, h: .Fixed { pt: 36.0 }, gap: 6.0, align: .Center, justify: .Center, style: box,
+        pad: ui.Insets.xy(11.0, 0.0) }) { mut v =>
+        kit.ring(mut v, l, 12.0)
+        kit.symbol(mut v, "icon", icon, 16.0, theme.mix(ground, l.text, 0.84))
+        v.decorative()
+        if key != "" { kit.key(mut v, "key", key, l) }
+    }
+    v.on_click(.Control(.Press(b)))
+    v.describe_label(name)
+}
+
+/// The rows, by Workspace. They are not for the mouse: a click on one does nothing.
+fn list(mut v: ui.View<face.Msg>, s: face.State, items: Vec<navigator.Item>, wide: f32, most: f32) {
+    let l = s.look
+    let back = v.style(ui.Style { bg: .Some(kit.color(floor(l))) })
+    let sections = 0.0f32
+    for i in 0..items.len() { if i == 0 || items[i].section != items[i - 1].section { sections += 1.0 } }
+    let high = 48.0 + if items.is_empty() { 86.0 } else { items.len().to_f32() * ROW + sections * 46.4 - 16.0 }
+    let is_long = high > most
+    v.col("list", ui.Box { style: back }) { mut v =>
+        kit.scroll(mut v, "rows", l, ui.Insets.xy(28.0, 24.0), 16.0, .Fixed { pt: std.num.min(high, most) }) { mut v =>
+            if items.is_empty() { none(mut v, s) }
+            let i: u64 = 0
+            while i < items.len() {
+                let end = i + 1
+                while end < items.len() && items[end].section == items[i].section { end += 1 }
+                section(mut v, s, items, i, end, wide - 56.0 - if is_long { kit.BAR_ROOM } else { 0.0 })
+                i = end
+            }
+        }
+    }
+}
+/// What the rows lie on is a little darker than in other dialogs.
+fn floor(l: theme.Look) -> u32 { theme.mix(kit.floor(l), l.deep, 0.85) }
+fn none(mut v: ui.View<face.Msg>, s: face.State) {
+    let l = s.look
+    let has_query = s.control.list.is_searching && address.trim(s.control.list.query) != ""
+    let box = v.style(ui.Style { bg: .Some(kit.over(floor(l), l.panel2, 0.68)), border: .Some(kit.border(l)), border_w: 1.0, radius: 16.0 })
+    let quiet = v.style(kit.words(l.muted, kit.MEDIUM, 20.0))
+    v.row("none", ui.Box { h: .Fixed { pt: 86.0 }, align: .Center, justify: .Center, style: box }) { mut v =>
+        v.text("text", if has_query { "No matching pages." } else { "No pages here yet." }, quiet)
+    }
+}
+fn section(mut v: ui.View<face.Msg>, s: face.State, items: Vec<navigator.Item>, from: u64, end: u64, wide: f32) {
+    let l = s.look
+    let i = s.control.list
+    v.col("section-${items[from].section}", ui.Box {}) { mut v =>
+        kit.heading(mut v, "name", items[from].label, l.muted, LINE)
+        v.spacer("under-name", .Fixed { pt: 0.0 }, .Fixed { pt: 8.0 })
+        v.stack("pages", ui.Box {}) { mut v =>
+            line(mut v, l, (end - from).to_f32() * ROW + 6.4 - 38.4)
+            v.col("rows", ui.Box { pad: ui.Insets.xy(0.0, 3.2) }) { mut v =>
+                for n in from..end { row(mut v, s, items[n], (i.has_mark || i.is_searching) && n == i.at, wide) }
+            }
+        }
+    }
+    v.describe_label(items[from].label)
+}
+/// The line that joins the icons. It comes out of nothing and ends in nothing.
+fn line(mut v: ui.View<face.Msg>, l: theme.Look, high: f32) {
+    let ground = kit.color(floor(l))
+    let ink = kit.over(floor(l), l.accent, 0.3)
+    let start = v.style(ui.Style { bg: .Some(ink), gradient: .Some(ui.Gradient { from: ground, to: ink, vertical: true }) })
+    let middle = v.style(ui.Style { bg: .Some(ink) })
+    let end = v.style(ui.Style { bg: .Some(ink), gradient: .Some(ui.Gradient { from: ink, to: ground, vertical: true }) })
+    let one = ui.Sizing.Fixed { pt: 1.0 }
+    v.col("line", ui.Box { w: .Hug, pad: ui.Insets { left: LINE, top: 19.2, right: 0.0, bottom: 0.0 } }) { mut v =>
+        v.rect("start", ui.Box { w: one, h: .Fixed { pt: high * 0.12 }, style: start })
+        v.rect("middle", ui.Box { w: one, h: .Fixed { pt: high * 0.76 }, style: middle })
+        v.rect("end", ui.Box { w: one, h: .Fixed { pt: high * 0.12 }, style: end })
+    }
+    v.decorative()
+}
+fn row(mut v: ui.View<face.Msg>, s: face.State, i: navigator.Item, is_marked: bool, wide: f32) {
+    let l = s.look
+    let is_open = i.page != "" && i.stash == ""
+    let is_muted = is_open && s.muted.ids.contains_str(i.page)
+    let is_playing = is_open && if s.sounds.get_cloned_str(i.page) is .Some(x) { x.is_playing } else { false }
+    let mark = if is_muted { "Muted" } else if is_playing { "Playing" } else { "" }
+    let is_landmark = if s.trail.page(i.page) is .Some(n) { n.landmark.is_some() } else { false }
+    let quiet = v.style(kit.words(l.muted, kit.SMALL, 16.0))
+    let mark_room = if mark == "" { 0.0 } else { 38.0 + v.measure_text(mark, ui.Font.sized(kit.SMALL, ui.FACE_REGULAR)) }
+    let g = v.open_stack("row-${i.id}", ui.Box {})
+    if is_marked {
+        let wash = v.style(ui.Style { bg: .Some(kit.over(floor(l), l.accent, 0.065)) })
+        // The line shows beside it.
+        v.row("wash", ui.Box { h: .Fill, pad: ui.Insets { left: LINE + 1.0, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+            v.rect("in", ui.Box { h: .Fill, style: wash })
+        }
+    }
+    v.row("in", ui.Box { min_h: ROW, gap: 16.0, align: .Center, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
+        kit.row_letter(mut v, "letter", i.hint, is_marked, l)
+        kit.round_icon(mut v, "icon", if is_open { "icon:earth" } else { "icon:link-2" }, l.accent, is_marked, l, 32.0, 20.0,
+            s.picture(i.favicon), 1.8)
+        words(mut v, l, i, is_marked, is_landmark, wide - 120.0 - mark_room)
+        if mark != "" {
+            v.row("sound", ui.Box { w: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                kit.symbol(mut v, "icon", if is_muted { "icon:volume-x" } else { "icon:volume-2" }, 16.0, l.muted)
+                v.decorative()
+                v.text("text", mark, quiet)
+            }
+        }
+    }
+    v.end(move g)
+    v.describe_label("${i.hint} ${i.title} ${i.subtitle}${if mark == "" { "" } else { " $mark" }}")
+    v.describe(if is_marked { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
+}
+fn words(mut v: ui.View<face.Msg>, l: theme.Look, i: navigator.Item, is_marked: bool, is_landmark: bool, room: f32) {
+    let bold = kit.words(if is_marked { l.text } else { l.second }, kit.MEDIUM, 20.0, ui.FACE_SEMIBOLD)
+    let quiet = kit.words(l.muted, kit.SMALL, 16.0)
+    let title = kit.cut(mut v, i.title, bold.font, room - if is_landmark { 15.8 } else { 0.0 })
+    let about = kit.cut(mut v, i.subtitle, quiet.font, room)
+    let high = v.style(bold)
+    let low = v.style(quiet)
+    v.col("words", ui.Box {}) { mut v =>
+        v.row("title", ui.Box { w: .Hug, gap: 7.4, align: .Center }) { mut v =>
+            v.text("text", title, high)
+            if is_landmark { kit.diamond(mut v, "landmark", l.mark, 7.0) }
+        }
+        v.text("about", about, low)
+    }
+}

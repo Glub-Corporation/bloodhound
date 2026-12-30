@@ -1,0 +1,68 @@
+namespace saved
+
+priv fn visit(url: str, at: i64) -> visits.Visit {
+    visits.Visit { id: "", page: "trail-1", area: "area-1", from: "", url: url.clone(), canonical: "", title: "The page before", at, how: .Typed }
+}
+
+test "the same page is counted under one address" {
+    assert visits.canonical("HTTPS://Example.COM:443/a?x=1#two") == "https://example.com/a?x=1"
+}
+test "one visit that is said twice within two seconds is one" {
+    let s = visits.State {}
+    assert record(mut s, visit("https://pond.test/p", 3000))
+    assert !record(mut s, visit("https://pond.test/p#reeds", 4500))
+    assert record(mut s, visit("https://pond.test/p", 5001))
+    assert s.events.len() == 2
+}
+test "only websites are visits" {
+    let s = visits.State {}
+    for url in ["about:blank", "file:///C:/a.html", "https://example.com/", "http://WWW.example.com"] { assert !record(mut s, visit(url, 1)) }
+    assert record(mut s, visit("https://example.com/pond", 1))
+}
+test "only the newest 50,000 visits are read" {
+    let s = visits.State {}
+    for i in 0..visits.MAX + 2 { s.events.push(visits.Visit { id: "$i", ..visit("https://x.test/$i", i.to_i64()) }) }
+    let again = read_history(js.parse(write_history(s)))
+    assert again.events.len() == visits.MAX && again.events[0].id == "2"
+    // Full: the oldest makes place, and it still has to be saved.
+    assert record(mut again, visit("https://y.test/", 9_000_000)) && again.events.len() == visits.MAX && again.events[0].id == "3"
+}
+test "a history that cannot be read is empty, and a bad visit costs only itself" {
+    for text in ["", "null", "[]", r#"{"version":1,"events":[{"id":4}]}"#, r#"{"version":2,"events":[]}"#] { assert read_history(js.parse(text)).events.is_empty() }
+    let s = visits.State {}
+    assert record(mut s, visit("https://a.test/", 1)) && record(mut s, visit("https://b.test/", 5000))
+    assert read_history(js.parse(write_history(s).replace(r#""transition":"typed","id":"1-"#, r#""transition":"flown","id":"1-"#))).events.len() == 1
+}
+test "pages that were opened again on their own do not count" {
+    let s = visits.State {}
+    assert record(mut s, visits.Visit { how: .Restore, ..visit("https://a.test/", 1) })
+    assert s.summaries.len() == 0
+}
+test "a visit is written with the names and the nulls that older versions expect" {
+    let s = visits.State {}
+    assert record(mut s, visit("https://pond.test/#reeds", 7))
+    let visit = r#"{"trailId":"trail-1","areaId":"area-1","sourceTrailId":null,"url":"https://pond.test/#reeds","title":"The page before","favicon":null,"visitedAt":7,"transition":"typed","id":"7-trail-1","canonicalUrl":"https://pond.test/"}"#
+    let sums = r#"{"trail-1":{"firstVisitedAt":7,"lastVisitedAt":7,"visitCount":1}}"#
+    assert write_history(s) == "{\"version\":1,\"events\":[$visit],\"summaries\":$sums}"
+}
+test "every way to get to a page is read as it was written" {
+    let s = visits.State {}
+    let ways: [visits.How; 7] = [.Branch, .InPlace, .Revisit, .Typed, .Popup, .Restore, .Unknown]
+    for i in 0..7u64 { s.events.push(visits.Visit { how: ways[i], has_page_title: i == 3, favicon: "f", ..visit("https://x.test/$i", 1) }) }
+    assert read_history(js.parse(write_history(s))).events == s.events
+}
+test "a visit is named once its page has said its title" {
+    let s = visits.State {}
+    assert record(mut s, visit("https://pond.test/#reeds", 1))
+    name_visit(mut s, "trail-1", "https://pond.test/", "Pond")
+    assert s.events[0].title == "Pond" && s.events[0].has_page_title
+    assert record(mut s, visit("https://next.test/", 9000))
+    assert read_history(js.parse(write_history(s))).events[0].title == "Pond"
+}
+test "a title from another address or another tile is not taken" {
+    let s = visits.State {}
+    assert record(mut s, visit("https://pond.test/", 1))
+    name_visit(mut s, "trail-1", "https://frogs.test/", "Frogs")
+    name_visit(mut s, "trail-2", "https://pond.test/", "Pond")
+    assert s.events[0].title == "The page before" && !s.events[0].has_page_title
+}

@@ -1,0 +1,504 @@
+/// Themes: choosing one, making one, and adding one that somebody shared.
+///
+/// While Themes is open, Glub itself looks like the theme the keyboard is on, or like the one being made. That changes only
+/// `s.look`. What is kept is `s.settings.theme`, and `leave` goes back to it.
+namespace themes_panel
+
+pub struct State {
+    /// The theme the keyboard is on.
+    selected: str = ""
+    message: str = ""
+    /// What stands in the field for a shared theme, as long as it is not a whole one.
+    code: str = ""
+    /// Delete was pressed once.
+    is_asking: bool = false
+    /// The theme being made or changed.
+    draft: Option<theme.Theme> = .None
+    typed: Option<Typed> = .None
+    picker: Option<Picker> = .None
+}
+/// A color as it is being typed. Glub follows as soon as it is a whole one.
+pub struct Typed { at: u64, text: str }
+/// The open picker of color number `at`, and what that color was before.
+@derive(Copy)
+pub struct Picker { at: u64, shade: kit.Shade, before: u32, on_hues: bool = false }
+
+@derive(Eq)
+pub enum Msg {
+    /// A press beside the dialog.
+    Close
+    Choose(str)
+    Edit
+    Copy
+    Delete
+    Code(str)
+    Name(str)
+    Color { at: u64, text: str }
+    /// Opens or closes the picker of this color.
+    Picker(u64)
+    Pick { shade: kit.Shade, on_hues: bool }
+    Cancel
+    Keep
+}
+
+/// A fresh one, for when it opens.
+pub fn open(mut s: face.State) {
+    s.themes = State { selected: s.settings.theme.chosen_theme().id }
+    focus_card(mut s)
+}
+/// Call this whenever Themes closes, however it does: Glub looks like the theme in use again.
+pub fn leave(mut s: face.State) {
+    s.themes = State {}
+    wear(mut s, s.settings.theme.chosen_theme().colors)
+}
+
+pub fn on(mut s: face.State, move m: Msg) {
+    match move m {
+        // A theme that is being made would be lost.
+        .Close => if s.themes.draft.is_none() {
+            leave(mut s)
+            desk.close(mut s)
+        }
+        .Choose(id) => choose(mut s, id)
+        .Edit => edit(mut s)
+        .Copy => copy(mut s)
+        .Delete => delete(mut s)
+        .Code(text) => {
+            s.themes.code = if add(mut s, text) { "" } else { text }
+        }
+        .Name(text) => if s.themes.draft.clone() is .Some(d) {
+            s.themes.draft = .Some(theme.Theme { name: address.cut(text, theme.MAX_NAME), ..d })
+        }
+        .Color { at, text } => {
+            // The longest color, with a little room for spaces around it.
+            let short = address.cut(text, 9)
+            if theme.parse(short) is .Some(c) { set_color(mut s, at, c) }
+            s.themes.typed = .Some(Typed { at, text: short })
+        }
+        .Picker(at) => if s.themes.picker is .Some(p) && p.at == at { close_picker(mut s, true) } else { open_picker(mut s, at) }
+        .Pick { shade, on_hues } => pick(mut s, shade, on_hues)
+        .Cancel => stop_making(mut s)
+        .Keep => keep(mut s)
+    }
+}
+pub fn heard(mut s: face.State, move h: ask.Heard) {
+    let .Copied { name, ok } = move h else { return }
+    s.themes.message = if ok { "Copied $name. Paste it anywhere to share it." } else { "The theme could not be copied." }
+}
+
+// ---------- the library ----------
+
+fn selected(s: face.State) -> theme.Theme { s.settings.theme.find(s.themes.selected) ?? theme.built_in()[0].clone() }
+fn is_own(t: theme.Theme) -> bool { t.id.starts_with("own-") }
+fn all(s: face.State) -> Vec<theme.Theme> {
+    let out = theme.built_in()
+    for t in s.settings.theme.own { out.push(t.clone()) }
+    out
+}
+struct Group { name: str, themes: Vec<theme.Theme> }
+fn groups(s: face.State) -> Vec<Group> {
+    let out: Vec<Group> = []
+    if !s.settings.theme.own.is_empty() { out.push(Group { name: "Yours", themes: s.settings.theme.own.clone() }) }
+    for name in ["Dark", "Light"] {
+        out.push(Group { name: name.clone(), themes: [t.clone() for t in theme.built_in() if theme.is_light(t.colors) == (name == "Light")] })
+    }
+    out
+}
+
+/// Glub shows these colors, and nothing is saved.
+fn wear(mut s: face.State, colors: theme.Colors) {
+    // Where the keyboard is and how far things are scrolled did not change with them.
+    s.look = theme.Look { seen: s.look.seen, ..theme.look(colors) }
+    desk.tint_window(mut s)
+}
+fn wear_shown(mut s: face.State) {
+    let colors = if s.themes.draft is .Some(d) { d.colors } else { selected(s).colors }
+    wear(mut s, colors)
+}
+fn save(mut s: face.State, move chosen: str, move own: Vec<theme.Theme>) {
+    desk.use_theme(mut s, theme.Setting { chosen, own })
+    // The one in use and the one the keyboard is on can be two.
+    wear_shown(mut s)
+}
+fn select(mut s: face.State, id: str) {
+    s.themes.selected = id.clone()
+    s.themes.is_asking = false
+    wear_shown(mut s)
+    focus_card(mut s)
+}
+fn card_name(s: face.State, t: theme.Theme) -> str { if t.id == s.settings.theme.chosen_theme().id { "${t.name} In use" } else { t.name.clone() } }
+fn focus_card(mut s: face.State) { s.focus(card_name(s, selected(s))) }
+fn edit_label(s: face.State) -> str { if is_own(selected(s)) { "Edit" } else { "Make your own" } }
+
+fn choose(mut s: face.State, id: str) {
+    save(mut s, id.clone(), s.settings.theme.own.clone())
+    select(mut s, id)
+    s.themes.message = "${selected(s).name} is in use now."
+}
+fn copy(mut s: face.State) {
+    let t = selected(s)
+    s.ask(.Copy { name: t.name.clone(), code: theme.write_code(t.name, t.colors) })
+}
+/// The second press deletes.
+fn delete(mut s: face.State) {
+    let t = selected(s)
+    if !is_own(t) { return }
+    if !s.themes.is_asking {
+        s.themes.is_asking = true
+        return
+    }
+    let chosen = s.settings.theme.chosen_theme().id
+    if chosen == t.id { chosen = "glub" }
+    save(mut s, chosen.clone(), [x.clone() for x in s.settings.theme.own if x.id != t.id])
+    select(mut s, chosen)
+    s.themes.message = "Deleted ${t.name}."
+}
+/// True when the text held a theme. It is added, but only choosing it makes Glub use it.
+fn add(mut s: face.State, text: str) -> bool {
+    let .Some(shared) = theme.read_code(text) else { return false }
+    let code = theme.write_code(shared.name, shared.colors)
+    for t in all(s) {
+        if theme.write_code(t.name, t.colors) != code { continue }
+        if t.id != s.themes.selected { select(mut s, t.id) }
+        s.themes.message = "You already have ${t.name}."
+        return true
+    }
+    if is_full(mut s) { return true }
+    let t = theme.Theme { id: new_id(s), name: free_name(s, shared.name, ""), colors: shared.colors }
+    let own = s.settings.theme.own.clone()
+    own.push(t.clone())
+    save(mut s, s.settings.theme.chosen.clone(), own)
+    select(mut s, t.id)
+    s.themes.message = "Added ${t.name}. Press Enter to use it."
+    true
+}
+fn is_full(mut s: face.State) -> bool {
+    if s.settings.theme.own.len() < theme.MAX_OWN { return false }
+    s.themes.message = "Glub keeps ${theme.MAX_OWN} themes of your own. Delete one first."
+    true
+}
+fn new_id(s: face.State) -> str {
+    let n = s.now
+    while s.settings.theme.find("own-$n").is_some() { n += 1 }
+    "own-$n"
+}
+/// A name that no other theme has yet, so that two cards can be told apart.
+fn free_name(s: face.State, name: str, except: str) -> str {
+    let taken = [t.name.clone() for t in all(s) if t.id != except]
+    let out = name.clone()
+    let n: u64 = 2
+    while taken.any({ x => x == out }) {
+        let end = " $n"
+        out = ""
+        let used: u64 = 0
+        for c in name.chars() {
+            if used < theme.MAX_NAME - end.len() { std.text.push_char(mut out, c) }
+            used += 1
+        }
+        out.push(end)
+        n += 1
+    }
+    out
+}
+
+// ---------- making one ----------
+
+fn edit(mut s: face.State) {
+    s.themes.message = ""
+    let t = selected(s)
+    if !is_own(t) {
+        if is_full(mut s) { return }
+        // The library itself stays as it is: changing one of its themes makes a copy.
+        t = theme.Theme { id: new_id(s), name: free_name(s, "My ${t.name}", ""), colors: t.colors }
+    }
+    s.themes.code = ""
+    s.themes.is_asking = false
+    s.themes.draft = .Some(t)
+    s.focus_all("Name")
+}
+fn stop_making(mut s: face.State) {
+    s.themes.draft = .None
+    s.themes.typed = .None
+    s.themes.picker = .None
+    wear_shown(mut s)
+    focus_card(mut s)
+}
+fn keep(mut s: face.State) {
+    let .Some(d) = s.themes.draft.clone() else { return }
+    let name = theme.clean_name(d.name)
+    if name.is_empty() { name = "My theme" }
+    let kept = theme.Theme { name: free_name(s, name, d.id), ..d }
+    let own = s.settings.theme.own.clone()
+    let at = own.find_index({ t => t.id == kept.id }) ?? own.len()
+    if at == own.len() { own.push(kept.clone()) } else { own[at] = kept.clone() }
+    s.themes.selected = kept.id.clone()
+    save(mut s, kept.id.clone(), own)
+    stop_making(mut s)
+    s.themes.message = "${kept.name} is saved, and Glub now uses it."
+}
+fn set_color(mut s: face.State, at: u64, c: u32) {
+    let .Some(d) = s.themes.draft.clone() else { return }
+    s.themes.draft = .Some(theme.Theme { colors: d.colors.with(at, c), ..d })
+    // An open picker follows what is typed.
+    if s.themes.picker is .Some(p) {
+        if p.at == at && p.shade.rgb() != c { s.themes.picker = .Some(Picker { shade: kit.shade_of(c, p.shade), ..p }) }
+    }
+    wear_shown(mut s)
+}
+
+/// A color is typed anew more often than it is changed, so the keys that go to its field select all of it.
+pub fn is_color_field(s: face.State, name: str) -> bool { s.top() == .Themes && s.themes.draft.is_some() && theme.LABELS.any({ x => x == name }) }
+fn swatch_name(at: u64) -> str { "Pick ${theme.LABELS[at]}" }
+fn open_picker(mut s: face.State, at: u64) {
+    let .Some(d) = s.themes.draft else { return }
+    let c = d.colors.list()[at]
+    s.themes.typed = .None
+    s.themes.picker = .Some(Picker { at, shade: kit.shade_of(c), before: c })
+    s.focus("Shade of ${theme.LABELS[at]}")
+}
+/// `keeps` the color that was picked, or puts the old one back.
+fn close_picker(mut s: face.State, keeps: bool) {
+    let .Some(p) = s.themes.picker else { return }
+    s.themes.picker = .None
+    if !keeps { set_color(mut s, p.at, p.before) }
+    s.focus(swatch_name(p.at))
+}
+fn pick(mut s: face.State, shade: kit.Shade, on_hues: bool) {
+    let .Some(p) = s.themes.picker else { return }
+    let is_new = shade != p.shade
+    s.themes.picker = .Some(Picker { shade, on_hues, ..p })
+    s.themes.typed = .None
+    // A press on the part alone changes nothing, and the way through hue and brightness rounds a little.
+    if is_new { set_color(mut s, p.at, shade.rgb()) }
+}
+
+// ---------- the picture ----------
+
+fn panel_id() -> ui.Id { ui.Id.root().child("glub").child("themes").child("middle").child("panel") }
+fn picker_id() -> ui.Id { panel_id().child("ground").child("body").child("area").child("picker") }
+fn is_on_tool(s: face.State) -> bool {
+    let row = panel_id().child("tools").child("row")
+    let at = s.look.seen.focus
+    at == row.child("edit") || at == row.child("copy") || at == row.child("delete")
+}
+fn is_small(s: face.State) -> bool { s.wide <= 608.0 }
+fn wide_of(s: face.State) -> f32 {
+    let edge = if is_small(s) { 12.0 } else { std.num.clamp(s.wide * 0.024, 16.0, 40.0) }
+    std.num.min(928.0, s.wide - edge * 2.0)
+}
+/// The room in the dialog, between its borders and what its content keeps free at the sides.
+fn room_of(s: face.State) -> f32 { wide_of(s) - 42.0 }
+/// How many fit next to each other when each is at least `least` wide.
+fn fit(room: f32, least: f32, gap: f32) -> u64 { std.num.max(((room + gap) / (least + gap)).to_u64(), 1) }
+const CARD_GAP: f32 = 12.0
+// The library is always too long for its place, so there is a bar beside it.
+fn columns(s: face.State) -> u64 { fit(room_of(s) - kit.BAR_ROOM, 168.0, CARD_GAP) }
+
+pub fn draw(mut v: ui.View<face.Msg>, s: face.State) {
+    let l = s.look
+    let top = std.num.clamp(s.high * 0.1, 72.0, 128.0)
+    kit.backdrop_from(mut v, "themes", l, .Themes(.Close), if is_small(s) { 12.0 } else { top }, 0.88) { mut v =>
+        kit.panel(mut v, "panel", kit.Panel { title: if s.themes.draft.is_some() { "Your theme" } else { "Themes" },
+            icon: "icon:palette", w: .Fixed { pt: wide_of(s) }, max_h: std.num.min(768.0, s.high - top - 32.0),
+            radius: kit.RADIUS_LG }, l) { mut v =>
+            if s.themes.draft is .Some(d) { draw_editor(mut v, s, d) } else { draw_library(mut v, s) }
+        }
+    }
+}
+const BODY: ui.Insets = ui.Insets { left: 20.0, top: 16.0, right: 20.0, bottom: 20.0 }
+fn draw_library(mut v: ui.View<face.Msg>, s: face.State) {
+    let l = s.look
+    let ground = v.style(kit.body_style(l))
+    let quiet = v.style(kit.words(l.muted, kit.SMALL, 18.0, ui.FACE_BOLD))
+    let wide = columns(s)
+    let card = (room_of(s) - kit.BAR_ROOM - CARD_GAP * (wide - 1).to_f32()) / wide.to_f32()
+    v.col("ground", ui.Box { h: .Fill, style: ground }) { mut v =>
+        kit.scroll(mut v, "body", l, BODY, 17.6, .Fill) { mut v =>
+            for g in groups(s) {
+                v.col(g.name, ui.Box { gap: 8.8 }) { mut v =>
+                    v.text("name", g.name, quiet)
+                    v.describe_heading()
+                    v.col("cards", ui.Box { gap: CARD_GAP }) { mut v =>
+                        for r in 0..(g.themes.len() + wide - 1) / wide {
+                            v.row_ix(r, ui.Box { gap: CARD_GAP }) { mut v =>
+                                for i in r * wide..std.num.min((r + 1) * wide, g.themes.len()) { draw_card(mut v, s, g.themes[i], card) }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    draw_tools(mut v, s)
+    let hints: Vec<[str; 2]> = [["HJKL", "Try"], ["Enter", "Use"], ["E", edit_label(s)], ["C", "Copy"], ["P", "Paste"]]
+    if is_own(selected(s)) { hints.push(["Del", "Delete"]) }
+    hints.push(["F", "Letters"])
+    hints.push(["Esc", "Back to the old one"])
+    kit.key_hints(mut v, hints, l)
+}
+fn draw_card(mut v: ui.View<face.Msg>, s: face.State, t: theme.Theme, w: f32) {
+    let l = s.look
+    let is_selected = t.id == selected(s).id
+    let is_used = t.id == s.settings.theme.chosen_theme().id
+    let floor = kit.floor(l)
+    let bg = if is_selected { kit.over(floor, l.accent, 0.12) } else { kit.over(floor, l.panel, 0.42) }
+    let edge = if is_selected { kit.color(l.accent) } else { kit.border(l) }
+    let hover = if is_selected { edge } else { kit.border_hover(l) }
+    let box = v.style(ui.Style { bg: .Some(bg), hover_bg: .Some(bg), pressed_bg: .Some(bg), border: .Some(edge),
+        hover_border: .Some(hover), pressed_border: .Some(hover), border_w: 1.0, radius: kit.RADIUS_SM })
+    let name = v.style(kit.words(l.text, kit.NORMAL, 19.5))
+    let quiet = v.style(kit.words(l.muted, kit.TINY, 16.5))
+    // Its border and what it keeps free at the sides.
+    let inside = w - 14.8
+    let used = if is_used { v.measure_text("In use", ui.Font.sized(kit.TINY, ui.FACE_REGULAR)) + 14.4 } else { 0.0 }
+    let short = kit.cut(mut v, t.name, ui.Font.sized(kit.NORMAL, ui.FACE_REGULAR), inside - 3.2 - used)
+    v.col(t.id, ui.Box { w: .Fixed { pt: w }, gap: 7.2, style: box,
+        pad: ui.Insets { left: 7.4, top: 7.4, right: 7.4, bottom: 9.0 } }) { mut v =>
+        kit.ring(mut v, l, kit.RADIUS_SM)
+        draw_picture(mut v, t.colors, inside)
+        v.row("words", ui.Box { justify: .SpaceBetween, align: .Center, pad: ui.Insets.xy(3.2, 0.0) }) { mut v =>
+            v.text("name", short, name)
+            if is_used { v.text("used", "In use", quiet) }
+        }
+    }
+    v.on_click(.Themes(.Choose(t.id.clone())))
+    v.describe_label(card_name(s, t))
+    v.describe_radio(is_used)
+    // One stop for all cards, as for any group of which one is chosen.
+    if is_selected { v.describe(ui.SELECTABLE | ui.SELECTED, "") } else { kit.no_stop(mut v) }
+}
+/// Glub as it looks with these colors: two pages side by side, the left one selected.
+fn draw_picture(mut v: ui.View<face.Msg>, colors: theme.Colors, w: f32) {
+    let c = theme.settle(colors)
+    let ground = v.style(ui.Style { bg: .Some(kit.color(c.canvas)), radius: 6.0 })
+    v.stack("picture", ui.Box { h: .Fixed { pt: 80.0 }, style: ground }) { mut v =>
+        v.row("pages", ui.Box { gap: 5.6, pad: ui.Insets.all(7.2) }) { mut v =>
+            for i in 0..2u64 { draw_page(mut v, c, i, (w - 20.0) / 2.0) }
+        }
+        v.col("low", ui.Box { h: .Fill, justify: .End, pad: ui.Insets.xy(8.0, 7.2) }) { mut v =>
+            v.row("dots", ui.Box { w: .Hug, gap: 4.8 }) { mut v =>
+                let inks = [c.link, c.good, c.mark, c.danger]
+                for i in 0..4u64 {
+                    let dot = v.style(ui.Style { bg: .Some(kit.color(inks[i])), radius: 3.6 })
+                    v.rect("$i", ui.Box { w: .Fixed { pt: 7.2 }, h: .Fixed { pt: 7.2 }, style: dot })
+                }
+            }
+        }
+    }
+    v.decorative()
+}
+fn draw_page(mut v: ui.View<face.Msg>, c: theme.Colors, i: u64, w: f32) {
+    // A panel can have the color of the background, so the other page has an edge too.
+    let page = v.style(ui.Style { bg: .Some(kit.color(c.panel)), border: .Some(kit.over(c.panel, c.text, 0.16)),
+        border_w: if i == 0 { 0.0 } else { 1.0 }, radius: 4.0 })
+    v.row_ix(i, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: 52.8 }, style: page }) { mut v =>
+        if i == 0 {
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(-2.0, -2.0, w + 4.0, 56.8), fill: ui.Color.clear(), radius: 6.0,
+                border_w: 2.0, border_color: kit.color(c.accent) })
+        }
+        v.col("lines", ui.Box { gap: 4.0, pad: ui.Insets.all(7.2) }) { mut v =>
+            let one = v.style(ui.Style { bg: .Some(kit.color(c.text)), radius: 2.0 })
+            let two = v.style(ui.Style { bg: .Some(kit.over(c.panel, c.text, 0.6)), radius: 2.0 })
+            v.rect("one", ui.Box { w: .Fixed { pt: (w - 14.4) * 0.8 }, h: .Fixed { pt: 4.0 }, style: one })
+            v.rect("two", ui.Box { w: .Fixed { pt: (w - 14.4) * 0.55 }, h: .Fixed { pt: 4.0 }, style: two })
+        }
+    }
+}
+
+fn draw_tools(mut v: ui.View<face.Msg>, s: face.State) {
+    let l = s.look
+    let room = room_of(s)
+    let labels: Vec<str> = [edit_label(s), "Copy to share"]
+    if is_own(selected(s)) { labels.push(if s.themes.is_asking { "Press again to delete" } else { "Delete" }) }
+    let taken: f32 = 0.0
+    for t in labels { taken += v.measure_text(t, ui.Font.sized(kit.MEDIUM, ui.FACE_SEMIBOLD)) + 43.6 }
+    // The field is under the buttons when there is no room beside them.
+    let is_beside = room - taken >= 224.0
+    let text = if s.themes.code.trim().is_empty() { s.themes.message.clone() } else { "This is not a whole theme. It starts with glub-theme/." }
+    kit.line(mut v, "over-tools", l)
+    v.col("tools", ui.Box { gap: 9.6, pad: ui.Insets.xy(20.0, 12.0) }) { mut v =>
+        v.row("row", ui.Box { gap: 9.6 }) { mut v =>
+            kit.button(mut v, "edit", labels[0], .Answer, l, .Themes(.Edit))
+            kit.button(mut v, "copy", labels[1], .Answer, l, .Themes(.Copy))
+            if labels.len() > 2 { kit.button(mut v, "delete", labels[2], .Answer, l, .Themes(.Delete)) }
+            if is_beside { draw_code(mut v, s) }
+        }
+        if !is_beside { draw_code(mut v, s) }
+        v.col("said", ui.Box { min_h: 20.0 }) { mut v => kit.block(mut v, "text", text, kit.words(l.text, kit.NORMAL, 19.5), room) }
+        v.describe_live_polite()
+    }
+}
+fn draw_code(mut v: ui.View<face.Msg>, s: face.State) {
+    kit.field(mut v, "code", "Paste a shared theme here", s.themes.code, .Boxed, s.look, { move text => .Themes(.Code(text)) },
+        "", "", "Add a shared theme", false, 40.0)
+}
+
+fn draw_editor(mut v: ui.View<face.Msg>, s: face.State, d: theme.Theme) {
+    let l = s.look
+    let ground = v.style(kit.body_style(l))
+    let label = v.style(kit.words(l.second, kit.NORMAL, 19.5))
+    let unclear = [theme.LABELS[i].clone() for i in theme.moved(d.colors)]
+    let note = if unclear.is_empty() { "All of Glub shows your colors while you change them." } else {
+        "Hard to tell apart like this, so Glub shows a clearer shade of: ${std.text.join(unclear, ", ")}."
+    }
+    v.col("ground", ui.Box { h: .Fill, style: ground }) { mut v =>
+        kit.scroll(mut v, "body", l, BODY, 0.0, .Fill) { mut v =>
+            let room = room_of(s) - kit.bar_room(v, l)
+            let wide = fit(room, 192.0, 16.0)
+            let each = (room - 16.0 * (wide - 1).to_f32()) / wide.to_f32()
+            v.text("name-label", "Name", label)
+            v.decorative()
+            kit.gap(mut v, "g1", 4.8)
+            kit.field(mut v, "name", "", d.name, .Boxed, l, { move text => .Themes(.Name(text)) }, "", "", "Name")
+            kit.gap(mut v, "g2", 17.6)
+            v.col("colors", ui.Box { gap: 16.0 }) { mut v =>
+                for r in 0..(8 + wide - 1) / wide {
+                    v.row_ix(r, ui.Box { gap: 16.0 }) { mut v =>
+                        for i in r * wide..std.num.min((r + 1) * wide, 8) { draw_color(mut v, s, d, i, each) }
+                    }
+                }
+            }
+            if s.themes.picker is .Some(p) {
+                kit.gap(mut v, "g3", 17.6)
+                kit.picker(mut v, "picker", theme.LABELS[p.at], p.shade, room, l) { shade, on_hues => .Themes(.Pick { shade, on_hues }) }
+            }
+            kit.gap(mut v, "g4", 17.6)
+            v.col("note", ui.Box { min_h: 22.4 }) { mut v => kit.block(mut v, "text", note, kit.words(l.muted, kit.NORMAL, 19.5), room) }
+            v.describe_live_polite()
+        }
+    }
+    kit.answers(mut v, "answers", l) { mut v =>
+        kit.button(mut v, "cancel", "Cancel", .Answer, kit.on_foot(l), .Themes(.Cancel))
+        kit.button(mut v, "keep", "Save and use", .Main, kit.on_foot(l), .Themes(.Keep))
+    }
+    if s.themes.picker.is_some() {
+        kit.key_hints(mut v, [["HJKL", "Change"], ["Shift", "Faster"], ["Tab", "Shade or hue"], ["Enter", "Keep"],
+            ["Esc", "Back to the old color"]], l)
+    } else { kit.key_hints(mut v, [["Tab | ↑ ↓", "Move"], ["Enter", "Save and use"], ["Esc", "Cancel"]], l) }
+}
+fn draw_color(mut v: ui.View<face.Msg>, s: face.State, d: theme.Theme, i: u64, w: f32) {
+    let l = s.look
+    let c = d.colors.list()[i]
+    let is_open = if s.themes.picker is .Some(p) { p.at == i } else { false }
+    let edge = if is_open { kit.color(l.accent) } else { kit.border_strong(l) }
+    let swatch = v.style(ui.Style { bg: .Some(kit.color(c)), hover_bg: .Some(kit.color(c)), pressed_bg: .Some(kit.color(c)),
+        border: .Some(edge), hover_border: .Some(edge), pressed_border: .Some(edge), border_w: 1.0, radius: kit.RADIUS_XS })
+    let label = v.style(kit.words(l.second, kit.NORMAL, 19.5))
+    v.row("color-$i", ui.Box { w: .Fixed { pt: w }, gap: 9.6, align: .End }) { mut v =>
+        v.row("swatch", ui.Box { w: .Fixed { pt: 38.4 }, h: .Fixed { pt: 38.4 }, style: swatch }) { mut v => kit.ring(mut v, l, kit.RADIUS_XS) }
+        v.on_click(.Themes(.Picker(i)))
+        v.describe_label(swatch_name(i))
+        v.describe(if is_open { ui.EXPANDED } else { 0 }, theme.write(c))
+        v.col("words", ui.Box { gap: 4.8 }) { mut v =>
+            v.text("label", theme.LABELS[i], label)
+            v.decorative()
+            // What is typed stands only in the field that has the keyboard. Every other one shows its color.
+            let at = l.seen.focus
+            let is_here = at.is_none() || at == v.scope_id().child("value").child("in").child("text")
+            let value = theme.write(c)
+            if s.themes.typed is .Some(t) { if t.at == i && is_here { value = t.text.clone() } }
+            kit.field(mut v, "value", "", value, .Boxed, l, { move text => .Themes(.Color { at: i, text }) },
+                "", "", theme.LABELS[i], true)
+        }
+    }
+}

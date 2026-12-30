@@ -1,0 +1,116 @@
+/// All of it happens in a folder of the test's own, with a registry that is a file in there.
+namespace install
+
+fn test_places(name: str) -> Places needs { std.Unsafe, win.Win } {
+    let root = files.join(files.temp_dir(), "glub-blood-$name-${win.Win.process_id()}")
+    files.make_dirs(root)
+    let _ = win.Win.com_init(0, 2)
+    places(.Some(root)) ?? Places { dir: "", menu: "", desktop: "", data: "", registry_file: .Some("") }
+}
+fn root_of(p: Places) -> str { files.parent(p.dir) ?? "" }
+/// What a browser entry consists of, written out here so that a change to it is noticed.
+fn browser_entries(p: Places) -> Vec<str> needs { win.Win } {
+    let at = [
+        (r"Software\Classes\GlubHTML", ""), (r"Software\Classes\GlubHTML\shell\open\command", ""), (r"Software\Classes\GlubHTML\DefaultIcon", ""),
+        (r"Software\GlubBrowser\Capabilities", "ApplicationName"), (r"Software\GlubBrowser\Capabilities", "ApplicationDescription"),
+        (r"Software\GlubBrowser\Capabilities\URLAssociations", "http"), (r"Software\GlubBrowser\Capabilities\URLAssociations", "https"),
+        (r"Software\GlubBrowser\Capabilities\FileAssociations", ".htm"), (r"Software\GlubBrowser\Capabilities\FileAssociations", ".html"),
+        (r"Software\RegisteredApplications", "Glub Browser"),
+    ]
+    [p.read(e.0, e.1) ?? "missing" for e in at]
+}
+fn is_all_missing(entries: Vec<str>) -> bool { !entries.any({ e => e != "missing" }) }
+fn text_in(path: str) -> str needs { std.Unsafe, win.Win } { std.text.from_utf8_lossy((files.read(path) ?? []).view_of()) }
+
+test "a test never opens the real registry" {
+    provide { std.Unsafe } {
+        provide { win.Win } {
+            let p = test_places("registry")
+            let r = p.registry()?
+            r.set_text(r"Software\GlubTest", "Here", "yes")?
+            // The file can be opened twice.
+            assert(p.read(r"Software\GlubTest", "Here") == .Some("yes"))
+            let real = registry.open(.None)?
+            assert(real.text(r"Software\GlubTest", "Here").is_none())
+            r.close()
+            files.remove_tree(root_of(p))
+        }
+    }
+}
+
+test "an update adds the browser entry and removal leaves the entries of others" {
+    provide { std.Unsafe } {
+        provide { win.Win } {
+            let p = test_places("default")
+            files.make_dirs(p.dir)
+            files.write(p.exe(), std.bytes.of_str("new"))?
+            let theirs = [(r"Software\RegisteredApplications", "Another Browser"), (r"Software\Classes\AnotherHTML", ""), (r"Software\Classes\.html\OpenWithProgids", "AnotherHTML")]
+            let r = p.registry()?
+            for t in theirs { r.set_text(t.0, t.1, "theirs")? }
+            // What version 0.4.0 leaves behind.
+            r.set_text(UNINSTALL_KEY, "DisplayVersion", "0.4.0")?
+            assert(is_all_missing(browser_entries(p)))
+            p.tidy_up()
+            assert(p.registered("DisplayVersion") == .Some(VERSION))
+            let entries = browser_entries(p)
+            assert(!entries.contains("missing"))
+            assert(entries[1] == "\"${p.exe()}\" --open \"%1\"")
+            for i in 5..9u64 { assert(entries[i] == "GlubHTML") }
+            assert(entries[9] == r"Software\GlubBrowser\Capabilities")
+            assert(default_browser.is_registered(r, p.exe()) && !default_browser.is_registered(r, "elsewhere.exe"))
+
+            // Only the user's choice of Glub for both kinds of address counts.
+            assert(!default_browser.is_default(p))
+            r.set_text(default_browser.choice_key("https"), "ProgId", "GlubHTML")?
+            assert(!default_browser.is_default(p))
+            r.set_text(default_browser.choice_key("http"), "ProgId", "GlubHTML")?
+            assert(default_browser.is_default(p))
+
+            p.uninstall(false)?
+            assert(is_all_missing(browser_entries(p)))
+            for gone in [r"Software\Classes\GlubHTML", r"Software\GlubBrowser", UNINSTALL_KEY] { assert(!r.has_key(gone)) }
+            for t in theirs { assert(r.text(t.0, t.1) == .Some("theirs")) }
+            r.close()
+            files.remove_tree(root_of(p))
+        }
+    }
+}
+
+test "installs, updates and removes" {
+    provide { std.Unsafe } {
+        provide { win.Win } {
+            let p = test_places("install")
+            for d in [p.menu.clone(), p.desktop.clone(), p.data.clone()] { files.make_dirs(d) }
+
+            p.install(std.bytes.of_str("one"), false)?
+            assert(text_in(p.exe()) == "one")
+            assert(files.exists(p.menu_link()) && !files.exists(p.desktop_link()))
+            assert(p.registered("DisplayVersion") == .Some(VERSION))
+            assert(!browser_entries(p).contains("missing"))
+            assert(p.registered("UninstallString") == .Some("\"${p.exe()}\" --uninstall"))
+
+            p.install(std.bytes.of_str("two"), true)?
+            assert(text_in(p.exe()) == "two" && files.exists(p.desktop_link()))
+            // A running copy keeps its file.
+            assert(text_in(old_of(p.exe())) == "one")
+            p.tidy_up()
+            assert(files.list(p.dir).len() == 1)
+
+            let other = files.join(p.dir, "not-ours.txt")
+            files.write(other, std.bytes.of_str("keep"))?
+            p.uninstall(false)?
+            assert(!files.exists(p.exe()) && !files.exists(p.menu_link()) && !files.exists(p.desktop_link()))
+            assert(p.registered("DisplayVersion").is_none() && is_all_missing(browser_entries(p)))
+            // Other files and the user's data stay.
+            assert(files.exists(p.data) && files.exists(other))
+            p.uninstall(true)?
+            assert(!files.exists(p.data))
+            files.remove_tree(root_of(p))
+        }
+    }
+}
+
+test "knows a setup file by its name" {
+    for yes in [r"C:\a\Glub-Browser-Setup-0.3.0-x64.exe", r"C:\a\glub-browser-setup-0.3.0-x64 (1).exe", "Glub-Browser-Setup-1.0.0-x64.exe"] { assert(is_setup_name(yes)) }
+    assert(!is_setup_name("glub-browser.exe") && !is_setup_name(r"C:\Glub-Browser-Setup\glub-browser.exe"))
+}

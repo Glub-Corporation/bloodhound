@@ -1,0 +1,140 @@
+/// What the test does with the app: keys, the mouse, and looking at pages.
+namespace glub.selftest
+
+pub const VK_SHIFT: u64 = 0x10
+pub const VK_CONTROL: u64 = 0x11
+pub const VK_ALT: u64 = 0x12
+
+/// One turn of the message loop, and of the test sites. False when the app has ended.
+pub fn Test.turn(t: Test) -> bool needs { std.Unsafe, win.Win, Os } {
+    serve(t.site)
+    window.pump_once(t.a)
+}
+
+pub fn Test.key_down_up(t: Test, vk: u32) needs { win.Win, Os } {
+    let l: u64 = 1 | (Os.map_key(vk, 0).to_u64() << 16)
+    let _ = win.Win.post(focus_window(t), 0x100, vk.to_u64(), l)
+    let _ = win.Win.post(focus_window(t), 0x101, vk.to_u64(), l | 0xffff_ffff_c000_0000)
+}
+pub fn Test.key(t: Test, vk: u32) needs { std.Unsafe, win.Win, Os } {
+    t.key_down_up(vk)
+    t.idle(250)
+}
+/// Hold modifiers in this thread's keyboard state while the key goes through.
+pub fn Test.hold(t: Test, mods: Vec<u64>, vk: u32) needs { std.Unsafe, win.Win, Os } {
+    press(mods, 0x80)
+    t.key_down_up(vk)
+    t.idle(60)
+    press(mods, 0)
+    t.idle(250)
+}
+fn press(mods: Vec<u64>, on: u8) needs { win.Win } {
+    let state: Vec<u8> = Vec.filled(256, 0)
+    let _ = win.Win.key_state(mut state)
+    for m in mods { state[m] = on }
+    let _ = win.Win.set_key_state(state)
+}
+pub fn Test.type_text(t: Test, s: str) needs { std.Unsafe, win.Win, Os } {
+    for c in std.utf16.utf8_to_utf16(s) { let _ = win.Win.post(focus_window(t), 0x102, c.to_u64(), 1) }
+    t.idle(200)
+}
+
+pub fn Test.mouse(t: Test, message: u32, w: u64, x: i32, y: i32) needs { std.Unsafe, win.Win, Os } {
+    let _ = win.Win.post(t.a.hwnd, message, w, (y.to_u32().to_u64() << 16) | (x.to_u32() & 0xffff).to_u64())
+    t.idle(40)
+}
+pub fn Test.click(t: Test, x: i32, y: i32, extra: u64) needs { std.Unsafe, win.Win, Os } {
+    t.mouse(0x200, extra, x, y)
+    t.mouse(0x201, 1 | extra, x, y)
+    t.mouse(0x202, extra, x, y)
+    t.idle(300)
+}
+/// Click a CSS position inside a page.
+pub fn Test.click_page(t: Test, v: view.View, x: f64, y: f64) needs { std.Unsafe, win.Win, Os } {
+    let d = t.number(v, "devicePixelRatio")
+    // Let a smooth scroll finish, then aim at where the target is now.
+    let at = t.number(v, "scrollY")
+    let moving = true
+    while moving {
+        t.idle(150)
+        let now = t.number(v, "scrollY")
+        moving = now != at
+        at = now
+    }
+    let r = t.rect(v)
+    t.click(r.left + (x * d).to_i32(), r.top + ((y - at) * d).to_i32(), 0)
+}
+
+pub fn Test.rect(t: Test, v: view.View) -> win.Rect { view.peek(t.a, v.id, win.EMPTY) { s => s.rect } }
+pub fn show_rect(r: win.Rect) -> str { "${r.left},${r.top},${r.right},${r.bottom}" }
+pub fn Test.number(t: Test, v: view.View, script: str) -> f64 needs { std.Unsafe, win.Win, Os } { std.num.parse_f64(t.eval(v, script)) ?? 0.0 }
+pub fn Test.url(t: Test, path: str) -> str {
+    let port = std.hot.with_box<Site, u32>(t.site) { s => s.port }
+    "http://a.localhost:$port$path"
+}
+pub fn Test.pages(t: Test) -> Vec<view.View> {
+    let out: Vec<view.View> = []
+    for id in view.ids(t.a) { if id != glub.SHELL && view.is_visible(t.a, id) { if view.find(t.a, id) is .Some(v) { out.push(v) } } }
+    out
+}
+/// The visible page whose address contains `part`.
+pub fn Test.page(t: Test, part: str) -> Option<view.View> needs { std.Unsafe, win.Win } {
+    for v in t.pages() { if page.url(v).contains(part) { return .Some(v) } }
+    .None
+}
+/// The test cannot go on without this page, so it ends here when it does not come.
+pub fn Test.expect_page(t: Test, part: str) -> view.View needs { std.Unsafe, win.Win, Os } {
+    let start = win.Win.now()
+    while win.Win.now() - start < 10_000 {
+        if t.page(part) is .Some(v) {
+            if t.eval(v, "document.readyState") == "\"complete\"" {
+                t.idle(500) // finish the tile animation
+                if t.page(part) is .Some(v) { return v }
+            }
+        }
+        let _ = t.turn()
+    }
+    let notes = t.notes()
+    for i in 0..notes.len() {
+        if i + 25 < notes.len() { continue }
+        match notes[i] {
+            .Event { view, e } => say("      view $view ${short("$e", 260)}")
+            .Launched { path, .. } => say("      opened $path")
+            .Text(text) => say("      ${short(text, 260)}")
+            .Heard(_) => {}
+        }
+    }
+    for id in view.ids(t.a) {
+        if view.find(t.a, id) is .Some(v) { say("      view $id ${show_rect(t.rect(v))} visible ${view.is_visible(t.a, id)} ${page.url(v)}") }
+    }
+    t.shot("missing-page")
+    say("      ${t.scene_line()}, last shortcut ${glub.peek(t.a) { c => if c.last_shortcut is .Some(k) { k.name.clone() } else { "none" } }}")
+    say("FAIL | page $part never became visible")
+    win.Win.exit(2)
+    view.View { id: 0, ctrl: 0, comp: 0, wv: 0, visual: 0 }
+}
+fn short(s: str, n: u64) -> str { if s.len() <= n { s.clone() } else { s[0..s.floor_char_boundary(n)].clone() } }
+
+/// Open a page the way a user does: Ctrl+L, its address, Enter.
+pub fn Test.open(t: Test, path: str) -> view.View needs { std.Unsafe, win.Win, Os } {
+    t.hold([VK_CONTROL], 0x4C)
+    let _ = t.until_typing()
+    t.hold([VK_CONTROL], 0x41)
+    t.type_text(t.url(path))
+    t.key(0x0D)
+    t.expect_page(path)
+}
+/// Close the window as a user does, and wait until the engine is gone too.
+pub fn Test.close(t: Test) -> bool needs { std.Unsafe, win.Win, Os } {
+    let _ = win.Win.post(t.a.hwnd, 0x10, 0, 0)
+    let start = win.Win.now()
+    let running = true
+    while running && win.Win.now() - start < 5000 { running = t.turn() }
+    window.shut_down(t.a)
+    !running
+}
+pub fn Test.restart(mut t: Test) -> bool needs { std.Unsafe, win.Win, Os } {
+    let .Some(again) = launch(t.dir) else { return false }
+    t.a = again
+    t.until_shell()
+}

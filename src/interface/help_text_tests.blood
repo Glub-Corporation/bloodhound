@@ -1,0 +1,71 @@
+namespace help_text
+
+fn has(h: Help, key: str, does: str) -> bool {
+    for column in h.columns { for s in column { for row in s.rows { if row[0] == key && row[1] == does { return true } } } }
+    false
+}
+fn titles(h: Help) -> Vec<str> {
+    let out: Vec<str> = []
+    for column in h.columns { for s in column { out.push(s.title.clone()) } }
+    out
+}
+fn key(name: str) -> commands.Key { commands.Key { name: name.clone() } }
+
+test "the overview shows its own keys, in groups" {
+    let h = groups(.TileOverview)
+    assert h.heading() == "Window Overview controls"
+    assert titles(h) == ["Navigate", "Layout", "Manage", "Sound"]
+    assert has(h, "M", "Move tile to a Workspace")
+    assert has(h, "S", "Stash selected tile")
+    assert has(h, "HJKL", "Select a visible tile")
+    assert has(h, "X | Delete", "Close selected tile")
+    assert !has(h, "h | l | r", "Back, forward, reload")
+}
+
+test "only browser keys while browsing" {
+    let h = groups(.Normal)
+    assert h.heading() == "Browser controls"
+    assert has(h, "h | l | r", "Back, forward, reload")
+    assert has(h, "/ | n | N", "Find, next, previous")
+    assert has(h, "Alt+HJKL", "Focus neighboring tile")
+    assert has(h, "H", "Open History")
+    assert has(h, "D", "Open Downloads")
+    assert has(h, "Ctrl+,", "Open Settings")
+    assert has(h, "Ctrl+Shift+N", "Turn private mode on or off")
+    assert !has(h, "M", "Move tile to a Workspace")
+    assert !has(h, "HJKL", "Move selection")
+    assert groups(.Help) == h
+}
+
+test "the two sides of the longest list end at the same height" {
+    let h = groups(.Normal)
+    let tall: Vec<u64> = []
+    for column in h.columns {
+        let n: u64 = 0
+        for s in column { n += 1 + s.rows.len() }
+        tall.push(n)
+    }
+    assert tall.len() == 2
+    assert std.num.max(tall[0], tall[1]) - std.num.min(tall[0], tall[1]) <= 1
+}
+
+test "no key stands twice in one group" {
+    let all: [commands.Context; 9] = [.Normal, .Insert, .Hints, .CenterNavigator, .TileDirection, .TileOverview, .MindMap, .Find, .History]
+    for context in all {
+        for column in groups(context).columns { for s in column {
+            for i in 0..s.rows.len() { for j in 0..i { assert s.rows[i][0] != s.rows[j][0] } }
+        } }
+    }
+}
+
+test "its own keys: scrolling, closing, and the tour" {
+    assert act(key("j"), true) == .Scroll(72.0)
+    assert act(key("ArrowUp"), true) == .Scroll(-72.0)
+    assert act(key("Escape"), true) == .Close
+    assert act(commands.Key { name: "/", ctrl: true }, true) == .Close
+    assert act(key("/"), true) == .Pass
+    assert act(key("t"), true) == .StartTour
+    assert act(key("T"), true) == .StartTour
+    assert act(key("t"), false) == .Pass
+    assert act(commands.Key { name: "t", ctrl: true }, true) == .Pass
+}

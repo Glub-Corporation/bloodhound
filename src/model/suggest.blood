@@ -1,0 +1,353 @@
+/// What to offer while somebody types an address: pages that are open, in the Stash or pinned, bookmarks and the
+/// history. All of it comes from memory. Nothing about the typed text may leave this PC.
+namespace suggest
+
+pub const MAX: u64 = 6
+/// Longer addresses are mostly tokens. Cutting them keeps matching fast and rows readable.
+const MAX_TEXT: u64 = 300
+const MAX_COUNTED: u64 = 50
+const DAY_MS: i64 = 86400000
+
+/// Of two equal pages, the earlier kind comes first.
+@derive(Copy, Eq, std.Ord)
+pub enum Kind { Open, Stash, Landmark, Bookmark, History }
+@derive(Eq)
+pub struct Suggestion {
+    id: str
+    kind: Kind
+    /// The address without the parts everybody skips.
+    address: str
+    title: str
+    url: str
+    page: str = ""
+    /// Its place in the Stash.
+    stash: str = ""
+    /// Set when the page is open in another Workspace.
+    workspace: str = ""
+}
+
+/// The visits sorted into pages, and the imported bookmarks. Keep one for as long as the state it belongs to.
+pub struct Index {
+    pages: std.Map<str, Page> = std.Map.new()
+    marks: std.Map<str, Mark> = std.Map.new()
+    from: Source = Source {}
+}
+/// To see that there are other visits or bookmarks by now.
+@derive(Eq)
+struct Source { visits: u64 = 0, changed: u64 = 0, last: str = "", marks: u64 = 0, next_mark: i64 = 0 }
+struct Page {
+    address: str = ""
+    match_address: str = ""
+    title: str = ""
+    match_title: str = ""
+    last: i64
+    count: u64 = 1
+    /// Places in the list of visits. Their texts are only read once everything is counted.
+    first_event: u64
+    last_event: u64
+    title_event: u64
+}
+struct Mark { id: str, address: str, match_address: str, title: str, match_title: str, url: str }
+const NONE: u64 = 0xffffffffffffffff
+
+pub fn new_index() -> Index { Index {} }
+/// Sorts the visits again if there are others. `find` does it as well, so this is only for doing it before the first
+/// key: call it when a field for an address opens.
+pub fn Index.refresh(mut ix: Index, s: trail.State, v: visits.State) {
+    let now = Source { visits: v.events.len(), changed: v.changed }
+    if now.visits > 0 { now.last = v.events[now.visits - 1].id.clone() }
+    if s.shelf is .Some(x) {
+        now.next_mark = x.next
+        for g in x.groups { now.marks += g.links.len() }
+    }
+    if ix.from == now { return }
+    let old: view Source = ix.from
+    let has_visits = old.visits == now.visits && old.changed == now.changed && old.last == now.last
+    let has_marks = old.marks == now.marks && old.next_mark == now.next_mark
+    if !has_visits { ix.pages = pages_of(v.events) }
+    if !has_marks { ix.marks = marks_of(s) }
+    ix.from = now
+}
+fn pages_of(events: [visits.Visit]) -> std.Map<str, Page> {
+    let out: std.Map<str, Page> = std.Map.new()
+    // Oldest first, so that the last visit decides the address and the title.
+    for i in 0..events.len() {
+        let e: view visits.Visit = events[i]
+        if e.how == .Restore || !is_web(e.url) { continue }
+        // Any other title was read before the page had loaded, and names the page before it.
+        let title_event = if e.has_page_title && address.trim(e.title) != "" { i } else { NONE }
+        let _ = out.update_or_insert_str(page_key(e.canonical), || -> Page {
+            Page { last: e.at, first_event: i, last_event: i, title_event }
+        }, |mut p: Page| -> () {
+            p.last = std.num.max(p.last, e.at)
+            p.count += 1
+            p.last_event = i
+            if title_event != NONE { p.title_event = i }
+        })
+    }
+    out.for_each_mut { _, mut p =>
+        p.address = readable(events[p.first_event].canonical)
+        p.match_address = p.address.lower()
+        if p.title_event != NONE {
+            p.title = short(address.trim(events[p.title_event].title))
+            p.match_title = p.title.lower()
+        }
+    }
+    out
+}
+fn marks_of(s: trail.State) -> std.Map<str, Mark> {
+    let out: std.Map<str, Mark> = std.Map.new()
+    let .Some(shelf) = s.shelf else { return out }
+    for g in shelf.groups {
+        for l in g.links {
+            if out.contains_str(page_key(l.url)) { continue }
+            let address = readable(l.url)
+            let match_address = address.lower()
+            out.insert(page_key(l.url).to_owned(), Mark {
+                id: l.id.clone(), address, match_address
+                title: l.title.clone(), match_title: l.title.lower(), url: l.url.clone()
+            })
+        }
+    }
+    out
+}
+
+@derive(Copy)
+struct Rank { quality: u8, often: i64, last: i64 }
+struct Row { rank: Rank, item: Suggestion }
+struct Search { typed: str, words: Vec<str>, now: i64, best: Vec<Row> = [], covered: std.Set<str> = std.Set.new() }
+
+pub fn Index.find(mut ix: Index, query: str, s: trail.State, v: visits.State, now: i64) -> Vec<Suggestion> {
+    let typed = strip(address.trim(query).lower()).to_owned()
+    let words = words_of(typed)
+    if words.is_empty() { return [] }
+    ix.refresh(s, v)
+    let f = Search { typed, words, now }
+
+    // Pages Glub already holds come first, so that history does not offer the same address again.
+    let handled: std.Set<str> = std.Set.new()
+    let addresses: std.Set<str> = std.Set.new()
+    if s.page(s.active) is .Some(n) {
+        if is_web_page(n) {
+            let _ = handled.insert(n.id.clone())
+            let _ = f.covered.insert(page_key(n.url).to_owned())
+        }
+    }
+    // The Workspace on screen comes first: of two equal pages, the nearer one is the one to go to.
+    let areas: Vec<str> = [s.active_area.clone()]
+    for a in s.area_ids { if a != s.active_area { areas.push(a.clone()) } }
+    for a in areas {
+        let .Some(tiles) = s.tiles_of(a) else { continue }
+        let workspace = ""
+        if a != s.active_area { if s.areas.get_view_str(a) is .Some(x) { workspace = x.title.clone() } }
+        for p in tiles.panes.values_view() {
+            let .Some(n) = s.node(p.page) else { continue }
+            if !is_web_page(n) || !handled.insert(n.id.clone()) || !addresses.insert(n.url.clone()) { continue }
+            f.offer_node(ix, n, .Open, 0, "", workspace)
+        }
+    }
+    for x in s.stashed {
+        let .Some(n) = s.node(x.page) else { continue }
+        if !is_web_page(n) || !handled.insert(n.id.clone()) || f.covered.contains_str(page_key(n.url)) { continue }
+        f.offer_node(ix, n, .Stash, x.at, x.id, "")
+    }
+    for n in s.nodes.values_view() {
+        let .Some(l) = n.landmark else { continue }
+        if !is_web_page(n) || handled.contains_str(n.id) || f.covered.contains_str(page_key(n.url)) { continue }
+        f.offer_node(ix, n, .Landmark, l.pinned_at, "", "")
+    }
+
+    let keys = ix.marks.keys_view()
+    let marks = ix.marks.values_view()
+    for i in 0..marks.len {
+        let m: view Mark = marks[i]
+        if !f.covered.insert(keys[i].clone()) { continue }
+        let last: i64 = 0
+        let count: u64 = 1
+        if ix.pages.get_view_str(keys[i]) is .Some(p) { last = p.last; count = p.count }
+        let .Some(rank) = f.rank(m.match_title, m.match_address, "", last, count) else { continue }
+        f.add(rank, Suggestion {
+            id: "bookmark:${m.id}", kind: .Bookmark, address: m.address.clone(), title: m.title.clone(), url: m.url.clone()
+        })
+    }
+
+    // The history map still knows the names of closed pages, also from before visits kept their own.
+    let closed: std.Map<str, str> = std.Map.new()
+    let has_closed = false
+    let found = ix.pages.keys_view()
+    let pages = ix.pages.values_view()
+    for i in 0..pages.len {
+        let p: view Page = pages[i]
+        if p.title == "" && !has_closed { closed = closed_titles(s); has_closed = true }
+        let title = if p.title == "" { closed.get_cloned_str(found[i]) ?? "" } else { "" }
+        let low = title.lower()
+        let match_title = if p.title == "" { low } else { p.match_title }
+        let .Some(rank) = f.rank(match_title, p.match_address, "", p.last, p.count) else { continue }
+        // Most of a long history has ended before this.
+        if f.covered.contains_str(found[i]) { continue }
+        if title == "" { title = if p.title == "" { p.address.clone() } else { p.title.clone() } }
+        let url = v.events[p.last_event].url.clone()
+        f.add(rank, Suggestion { id: "history:${found[i]}", kind: .History, address: p.address.clone(), title, url })
+    }
+    [r.item.clone() for r in f.best]
+}
+fn Search.offer_node(mut f: Search, ix: Index, n: trail.Node, kind: Kind, used: i64, stash: str, workspace: str) {
+    let key = page_key(n.url)
+    let _ = f.covered.insert(key.to_owned())
+    let last = used
+    let count: u64 = 1
+    if ix.pages.get_view_str(key) is .Some(p) { last = std.num.max(used, p.last); count = p.count }
+    let where = readable(n.url)
+    let title = short(address.trim(n.title))
+    if title == "" { title = where.clone() }
+    let tags = if n.landmark is .Some(l) { std.text.join(l.tags, " ").lower() } else { "" }
+    let .Some(rank) = f.rank(title.lower(), where.lower(), tags, last, count) else { return }
+    let name = match kind { .Open => "open", .Stash => "stash", _ => "landmark" }
+    let id = if stash == "" { n.id } else { stash }
+    f.add(rank, Suggestion {
+        id: "$name:$id", kind, address: where, title, url: n.url.clone(), page: n.id.clone()
+        stash: stash.clone(), workspace: workspace.clone()
+    })
+}
+/// None when it does not match, or not well enough for the list as it is.
+fn Search.rank(f: Search, title: str, address: str, tags: str, last: i64, count: u64) -> Option<Rank> {
+    let quality = quality_of(f, title, address, tags)
+    if quality == 0 { return .None }
+    let age = f.now - last
+    let weight: i64 = 10
+    if age < 90 * DAY_MS { weight = 30 }
+    if age < 31 * DAY_MS { weight = 50 }
+    if age < 14 * DAY_MS { weight = 70 }
+    if age < 4 * DAY_MS { weight = 100 }
+    let r = Rank { quality, often: weight * std.num.min(count, MAX_COUNTED).to_i64(), last }
+    if f.best.len() == MAX && order(f.best[MAX - 1].rank, r) == .Less { return .None }
+    .Some(r)
+}
+fn Search.add(mut f: Search, move rank: Rank, move item: Suggestion) {
+    f.best.insert_top_k(Row { rank, item }, MAX) { a, b =>
+        let by_rank = order(a.rank, b.rank)
+        if by_rank != .Equal { return by_rank == .Less }
+        if a.item.kind != b.item.kind { return a.item.kind.cmp(b.item.kind) == .Less }
+        let long = link_text.units(a.item.address)
+        let other = link_text.units(b.item.address)
+        if long != other { long < other } else { a.item.id < b.item.id }
+    }
+}
+/// Less is the better one: how well it matches, then how often and how lately it was used.
+fn order(a: Rank, b: Rank) -> Ordering {
+    if a.quality != b.quality { return b.quality.cmp(a.quality) }
+    if a.often != b.often { return b.often.cmp(a.often) }
+    b.last.cmp(a.last)
+}
+
+/// 0 is no match. Every typed word has to be found, and the weakest one decides.
+fn quality_of(f: Search, title: str, address: str, tags: str) -> u8 {
+    if address.starts_with(f.typed) || title.starts_with(f.typed) { return 5 }
+    let host_end = address.find("/") ?? address.len()
+    let quality: u8 = 4
+    for w in f.words {
+        let name = std.num.max(find_word(title, w, 0), find_word(tags, w, 0))
+        let best = std.num.max(name * 2, find_word(address, w, host_end))
+        if best == 0 { return 0 }
+        quality = std.num.min(quality, best)
+    }
+    quality
+}
+/// 2 at the start of a word, 1 inside one. Up to `strong_end` both count double.
+fn find_word(text: str, word: str, strong_end: u64) -> u8 {
+    let found: u8 = 0
+    let at = text.find(word) ?? return 0
+    while true {
+        let is_start = at == 0 || !is_in_word(text, at)
+        let worth: u8 = if is_start { 2 } else { 1 }
+        found = std.num.max(found, if at < strong_end { worth * 2 } else { worth })
+        if is_start { break }
+        at = std.text.find_from(text, word, at + 1) ?? break
+    }
+    found
+}
+/// Whether there is a letter or a digit before this place.
+fn is_in_word(text: str, at: u64) -> bool {
+    let b = text.byte(at - 1)
+    if b < 128 { return (b >= 97 && b <= 122) || (b >= 48 && b <= 57) || (b >= 65 && b <= 90) }
+    let from = at - 1
+    while !text.is_char_boundary(from) { from -= 1 }
+    let c = std.text.decode_char(text, from).c
+    // Accents that are characters of their own are not letters.
+    c <= 0xffff && std.text.is_alphanumeric(c) && std.text.char_width(c) > 0
+}
+fn words_of(s: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let word = ""
+    for c in s.chars() {
+        if !address.is_space(c) { word.push_scalar(c) } else if word != "" { out.push(word); word = "" }
+    }
+    if word != "" { out.push(word) }
+    out
+}
+
+fn is_web(url: str) -> bool { starts(url, "http:") || starts(url, "https:") }
+fn is_web_page(n: trail.Node) -> bool { !n.is_folder && !n.is_start && is_web(n.url) }
+fn closed_titles(s: trail.State) -> std.Map<str, str> {
+    let out: std.Map<str, str> = std.Map.new()
+    for n in s.nodes.values_view() {
+        if !is_web_page(n) { continue }
+        let title = short(address.trim(n.title))
+        if title != "" { out.insert(page_key(n.url).to_owned(), title) }
+    }
+    out
+}
+/// Without looking at capitals. `beginning` is lowercase ASCII.
+fn starts(s: str, beginning: str) -> bool {
+    if s.len() < beginning.len() { return false }
+    for i in 0..beginning.len() {
+        let b = s.byte(i)
+        if (if b >= 65 && b <= 90 { b + 32 } else { b }) != beginning.byte(i) { return false }
+    }
+    true
+}
+/// http, https and www mostly lead to the same page, and so does a place within it.
+fn page_key(url: str) -> view str {
+    let end = url.find("#") ?? url.len()
+    strip(url[0..end])
+}
+fn strip(s: str) -> view str {
+    let from: u64 = if starts(s, "https://") { 8 } else if starts(s, "http://") { 7 } else { 0 }
+    let to = s.len()
+    if starts(s[from..to], "www.") { from += 4 }
+    if to > from && s.byte(to - 1) == '/' { to -= 1 }
+    s[from..to]
+}
+fn short(s: str) -> str { if s.len() <= MAX_TEXT { s.clone() } else { address.cut(s, MAX_TEXT) } }
+/// The way people write it, with letters instead of numbers for them.
+fn readable(url: str) -> str {
+    let text = short(strip(url).to_owned())
+    if !text.contains("%") { return text }
+    let bytes: Vec<u8> = []
+    let i: u64 = 0
+    while i < text.len() {
+        let b = text.byte(i)
+        if b != '%' { bytes.push(b); i += 1; continue }
+        if i + 3 > text.len() { return text }
+        let high = digit(text.byte(i + 1)) ?? return text
+        let low = digit(text.byte(i + 2)) ?? return text
+        let value = high * 16 + low
+        // These would mean something else in the address than they do as a number.
+        let is_sign = value < 128 && ";/?:@&=+$,#".contains(std.text.from_scalar(value.to_u32()))
+        if is_sign { for j in 0..3 { bytes.push(text.byte(i + j)) } } else { bytes.push(value) }
+        i += 3
+    }
+    let out = std.text.from_utf8(bytes) ?? return text
+    // Invisible and direction-changing characters could make an address look like another one.
+    for c in out.chars() { if is_hidden(c) { return text } }
+    out
+}
+fn digit(b: u8) -> Option<u8> {
+    if b >= 48 && b <= 57 { return .Some(b - 48) }
+    let letter = b | 32
+    if letter >= 97 && letter <= 102 { .Some(letter - 87) } else { .None }
+}
+fn is_hidden(c: u32) -> bool {
+    let is_private = (c >= 0xe000 && c <= 0xf8ff) || (c >= 0xfdd0 && c <= 0xfdef) || (c & 0xfffe) == 0xfffe
+    is_private || (c >= 0xe0000 && !(c >= 0xe0100 && c <= 0xe01ef)) || address.is_space(c) || link_text.is_invisible(c)
+}

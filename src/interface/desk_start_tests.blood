@@ -1,0 +1,393 @@
+/// Loading and saving, private mode, the tour, links from other apps, and movement.
+namespace desk
+
+const LINK: str = "https://linked.test/from-mail"
+/// The first start of all, with the answers that the welcome waits for.
+fn first_start() -> Play { begin("", false) }
+fn title_of(p: Play, area: str) -> str { if p.s.trail.areas.get_view_str(area) is .Some(a) { a.title.clone() } else { "" } }
+
+// ---------- the start ----------
+
+test "a new user is welcomed, and one key ends it" {
+    let p = first_start()
+    assert(p.s.panel == .Welcome && !shows_first_field(p.s))
+    assert(p.page == "" && p.field != FIRST_FIELD)
+    presses(mut p, ["Escape"])
+    assert(p.s.panel == .None && p.field == FIRST_FIELD && p.s.is_typing)
+    assert(p.s.settings.is_known && was_told(p, "saveSettings"))
+    assert(title_of(p, "area-1") == "Home")
+    presses(mut p, ["Escape", "W"])
+    assert(p.s.overview == .Workspaces && p.s.board.chosen == "area-1")
+    wait(mut p, 300)
+    assert(p.saved.contains("\"Home\""))
+}
+test "whoever has pages is not welcomed" {
+    let p = begin(saved.write(family()), false)
+    assert(p.s.panel == .None && p.s.settings.is_known && was_told(p, "saveSettings"))
+    assert(title_of(p, "area-1") == "Default")
+}
+test "Workspaces that cannot be read are kept before anything is saved over them" {
+    let p = begin("{ this is not one", true)
+    assert(was_asked(p, .KeepWorkspaces) && p.s.is_ready)
+    assert(p.saves == 0)
+    // Those that can be read need no copy.
+    assert(!was_asked(play(family()), .KeepWorkspaces))
+}
+test "nothing is shown or saved before the Workspaces are there" {
+    let p = Play { s: face.new_state() }
+    p.s.settings.is_known = true
+    start(mut p.s)
+    turn(mut p)
+    assert(!p.s.is_ready && !shows_first_field(p.s) && p.saves == 0)
+    assert(was_asked(p, .Workspaces) && was_asked(p, .History))
+    wait(mut p, 1000)
+    assert(p.saves == 0)
+}
+test "changes are saved a moment after the last one" {
+    let p = play(pair())
+    presses(mut p, ["Alt+l"])
+    wait(mut p, 200)
+    presses(mut p, ["Alt+h"])
+    wait(mut p, 200)
+    assert(p.saves == 0)
+    wait(mut p, 100)
+    assert(p.saves == 1)
+}
+
+// ---------- the tour ----------
+
+test "the tour runs in Workspaces of its own, which are never saved" {
+    let p = first_start()
+    start_tour(mut p.s)
+    turn(mut p)
+    assert(p.s.panel == .None && p.s.tour.is_some())
+    assert(here(p) == tour.PRACTICE && p.page == p.s.page())
+    assert(current(p) == .Some(.Open))
+    skip_step(mut p.s)
+    turn(mut p)
+    assert(current(p) == .Some(.Move) && open_pages(p).len() == 2)
+    presses(mut p, ["Alt+h"])
+    assert(current(p) == .Some(.Type))
+    flush(mut p.s)
+    turn(mut p)
+    assert(!p.saved.contains("practice.glub.invalid"))
+    end_tour_early(mut p.s)
+    turn(mut p)
+    assert(p.s.tour.is_none() && p.field == FIRST_FIELD && p.s.notice == tour.END_NOTICE)
+    wait(mut p, 1000)
+    assert(p.saved.contains("\"Home\"") && !p.saved.contains("practice.glub.invalid"))
+    assert(p.history == "" && p.s.visits.events.is_empty())
+}
+fn current(p: Play) -> Option<tour.Step> { if p.s.tour is .Some(t) { t.progress.current() } else { .None } }
+test "Tab goes from the page to the strip of the tour" {
+    let p = first_start()
+    start_tour(mut p.s)
+    turn(mut p)
+    assert(p.page == p.s.page())
+    assert(press(mut p, "Tab"))
+    assert(p.page == "" && p.field == tour.SKIP_STEP)
+}
+test "after the tour from the list of keys the page is back" {
+    let p = with_page("https://example.org/")
+    presses(mut p, ["Ctrl+/"])
+    start_tour(mut p.s)
+    turn(mut p)
+    assert(p.s.panel == .None && here(p) == tour.PRACTICE)
+    end_tour_early(mut p.s)
+    turn(mut p)
+    assert(here(p) == "https://example.org/" && p.page == p.s.page() && p.s.panel == .None)
+    assert(title_of(p, "area-1") == "Default")
+}
+test "the pages of the tour are not those with the same number outside" {
+    let p = with_page("https://example.org/")
+    let before = view_name(p.s, p.s.page())
+    start_tour(mut p.s)
+    turn(mut p)
+    assert(view_name(p.s, p.s.page()) != before)
+    // The host opens a view of its own, so nothing has to be sent anywhere.
+    assert(!was_told(p, " go "))
+}
+test "the tour ends with a card" {
+    let p = first_start()
+    start_tour(mut p.s)
+    for _ in 0..4u64 { skip_step(mut p.s) }
+    turn(mut p)
+    assert(p.s.panel == .TourEnd && p.s.tour.is_some())
+    tell(mut p, .Close)
+    assert(p.s.tour.is_none() && p.s.panel == .None && p.field == FIRST_FIELD)
+}
+
+// ---------- private mode ----------
+
+test "private mode has pages of its own, and the others come back" {
+    let p = empty()
+    enter_text(mut p, "normal.test")
+    let normal = view_name(p.s, p.s.page())
+    presses(mut p, ["Ctrl+Shift+N"])
+    assert(p.s.is_private() && p.s.private.starts_with("glub-browser-private-"))
+    assert(here(p) == "https://www.google.com/" && p.page == p.s.page())
+    let first = p.s.private.clone()
+    presses(mut p, ["Ctrl+Shift+N"])
+    assert(!p.s.is_private() && here(p) == "https://normal.test")
+    assert(view_name(p.s, p.s.page()) == normal)
+    presses(mut p, ["Ctrl+Shift+N"])
+    assert(p.s.is_private() && p.s.private != first)
+}
+test "private mode writes nothing down" {
+    let p = play(pair())
+    presses(mut p, ["Ctrl+Shift+N"])
+    p.saves = 0
+    p.saved = ""
+    p.history = ""
+    let page = p.s.page()
+    emit(mut p, page, .Navigated("https://private.test/"))
+    emit(mut p, page, .Title("Private"))
+    presses(mut p, ["t", "l"])
+    enter_text(mut p, "secret.test")
+    wait(mut p, 1000)
+    assert(p.saves == 0 && p.history == "" && p.s.visits.events.is_empty())
+    // Closing Glub now saves the Workspaces from before.
+    flush(mut p.s)
+    turn(mut p)
+    assert(!p.saved.contains("private.test") && !p.saved.contains("secret.test"))
+    if p.saves > 0 { assert(p.saved.contains("child-a.test")) }
+}
+test "the history of private mode does not come out of it, nor the other one in" {
+    let p = with_page("pond.test")
+    emit(mut p, "trail-1", .Navigated("https://pond.test/"))
+    assert(p.s.visits.events.len() == 1)
+    presses(mut p, ["Ctrl+Shift+N"])
+    assert(p.s.visits.events.is_empty())
+    // An answer that was on its way must not come in now.
+    hear(mut p, .History(saved.read_history(js.parse(p.history))))
+    assert(p.s.visits.events.is_empty())
+    presses(mut p, ["Ctrl+Shift+N"])
+    assert(was_asked(p, .History))
+    hear(mut p, .History(saved.read_history(js.parse(p.history))))
+    assert(p.s.visits.events.len() == 1)
+}
+test "pages that closed in private mode cannot come back outside of it" {
+    let p = play(pair())
+    presses(mut p, ["Alt+w"])
+    assert(corner(p) == "Reopen Child A")
+    presses(mut p, ["Ctrl+Shift+N", "Ctrl+Shift+T"])
+    assert(corner(p) == "Nothing left to reopen")
+    presses(mut p, ["Alt+w"])
+    assert(corner(p).starts_with("Reopen "))
+    presses(mut p, ["Escape", "Ctrl+Shift+N"])
+    wait(mut p, 300)
+    assert(!p.saved.contains("google"))
+    presses(mut p, ["Ctrl+Shift+T"])
+    assert(corner(p) == "Reopened Child A")
+}
+test "private mode opens the chosen search engine" {
+    let p = with_page("https://here.test/")
+    p.s.settings.search = search.read("{\"id\":\"duckduckgo\",\"customUrl\":\"\"}")
+    presses(mut p, ["Ctrl+Shift+N"])
+    assert(here(p) == "https://duckduckgo.com/")
+}
+test "history that is cleared in private mode goes from the real Workspaces too" {
+    let p = play(pair())
+    presses(mut p, ["Ctrl+Shift+N"])
+    p.saves = 0
+    presses(mut p, ["Ctrl+,"])
+    clear_history(mut p.s)
+    turn(mut p)
+    hear(mut p, .HistoryForgotten(true))
+    assert(p.saves == 1)
+    let .Some(t) = saved.read(p.saved, search.default_setting()) else {
+        assert(false)
+        return
+    }
+    // Only what is open is left.
+    assert(t.nodes.len() == 2 && t.tiles.panes.len() == 2)
+    assert(t.page("child-a").is_some() && t.page("child-b").is_some())
+    // It did not work: everything stays.
+    let q = play(pair())
+    clear_history(mut q.s)
+    turn(mut q)
+    hear(mut q, .HistoryForgotten(false))
+    assert(q.s.trail.nodes.len() == 4 && q.saves == 0)
+}
+
+// ---------- links from other apps ----------
+
+fn arrive(mut p: Play, links: Vec<str>) {
+    p.asked = []
+    hear(mut p, .LinksCame)
+    assert(was_asked(p, .Links))
+    hear(mut p, .Links(links.clone()))
+}
+test "a link from another app opens beside the pages" {
+    let p = with_page("https://mine.test/")
+    arrive(mut p, [LINK.clone()])
+    assert(here(p) == LINK && open_pages(p) == ["https://mine.test/", LINK])
+    assert(p.s.notice == "Opened from another app on the right: linked.test")
+    assert(p.page == p.s.page())
+    arrive(mut p, [])
+    assert(open_pages(p).len() == 2)
+    wait(mut p, 9100)
+    assert(p.s.notice == "")
+}
+test "a link that Glub was started with waits for the Workspaces" {
+    let p = Play { s: face.new_state() }
+    p.s.settings.is_known = true
+    p.s.scripts = page_scripts.Files { scroll: "", next: "", deep: "", media: "", hints: "" }
+    start(mut p.s)
+    turn(mut p)
+    hear(mut p, .LinksCame)
+    assert(!was_asked(p, .Links))
+    hear(mut p, .Workspaces { text: saved.write(family()), is_lost: false })
+    assert(was_asked(p, .Links))
+    hear(mut p, .Links([LINK]))
+    assert(open_pages(p) == ["https://child-a.test", LINK])
+}
+test "links close what covers the pages" {
+    let p = with_page("https://mine.test/")
+    presses(mut p, ["Ctrl+,"])
+    arrive(mut p, [LINK.clone(), "https://second.test/"])
+    assert(p.s.panel == .None && here(p) == "https://second.test/" && open_pages(p).contains(LINK))
+    assert(p.s.notice == "Opened 2 links from another app on the right.")
+}
+test "a link is the first page of an empty Workspace" {
+    let p = empty()
+    arrive(mut p, [LINK.clone()])
+    assert(open_pages(p) == [LINK] && p.s.notice == "Opened from another app: linked.test")
+}
+test "what cannot be opened is said" {
+    let p = with_page("https://mine.test/")
+    arrive(mut p, [""])
+    assert(open_pages(p) == ["https://mine.test/"] && p.s.notice.contains("did not open that"))
+}
+test "a link never shows in private mode, and is kept for the Workspace" {
+    let p = with_page("https://mine.test/")
+    wait(mut p, 500)
+    presses(mut p, ["Ctrl+Shift+N"])
+    p.saves = 0
+    arrive(mut p, [LINK.clone()])
+    assert(open_pages(p) == ["https://www.google.com/"])
+    assert(p.s.notice.contains("Ctrl+Shift+N") && !p.s.notice.contains("linked.test"))
+    assert(p.saves == 1 && p.saved.contains(LINK))
+    presses(mut p, ["Ctrl+Shift+N"])
+    assert(open_pages(p) == ["https://mine.test/", LINK] && p.s.notice == "")
+}
+test "a link waits behind the welcome" {
+    let p = first_start()
+    arrive(mut p, [LINK.clone()])
+    assert(p.s.notice.contains("when you close this card") && open_pages(p).is_empty())
+    assert(p.s.panel == .Welcome)
+    // It waits as long as the card is there.
+    wait(mut p, 20_000)
+    assert(p.s.notice != "")
+    presses(mut p, ["Escape"])
+    assert(open_pages(p) == [LINK] && p.page == p.s.page())
+}
+test "a link leaves the tour alone and shows after it" {
+    let p = first_start()
+    arrive(mut p, [LINK.clone()])
+    start_tour(mut p.s)
+    turn(mut p)
+    assert(p.s.notice.contains("after the tour") && open_pages(p) == [tour.PRACTICE])
+    arrive(mut p, ["https://second.test/"])
+    assert(open_pages(p) == [tour.PRACTICE])
+    end_tour_early(mut p.s)
+    turn(mut p)
+    assert(open_pages(p) == [LINK, "https://second.test/"])
+    assert(!p.s.notice.contains("another app"))
+}
+
+// ---------- which pages live ----------
+
+test "a few pages without a tile stay alive, and the oldest go first" {
+    let p = with_page("https://one.test/")
+    for i in 2..10u64 {
+        let from = p.s.page()
+        tell(mut p, .Popup { from, url: "https://page-$i.test/" })
+    }
+    assert(p.s.page() == "trail-9")
+    assert(alive(p.s) == ["trail-3", "trail-4", "trail-5", "trail-6", "trail-7", "trail-8", "trail-9"])
+    assert(p.s.pages.len() == 7)
+}
+test "a page that comes back to life is told again how its links behave" {
+    let p = play(pair())
+    assert(was_told(p, "child-a __glubPolicy") && was_told(p, "child-b __glubPolicy"))
+    p.did = []
+    presses(mut p, ["Alt+l", "Alt+h"])
+    assert(!was_told(p, "Policy"))
+}
+test "a page is sent on when it is told to go somewhere else, and only once" {
+    let p = with_page("https://here.test/")
+    presses(mut p, ["Ctrl+l"])
+    enter_text(mut p, "there.test")
+    presses(mut p, ["Ctrl+/", "Escape"])
+    let count: u64 = 0
+    for d in p.did { if d == "trail-1 go https://there.test" { count += 1 } }
+    assert(count == 1)
+}
+
+// ---------- movement ----------
+
+test "the curve starts fast and ends slowly" {
+    assert(ease(0.0) == 0.0 && ease(1.0) == 1.0)
+    // Worked out by hand from cubic-bezier(0.22, 1, 0.36, 1).
+    assert((ease(0.25) - 0.7649).abs() < 0.01)
+    assert((ease(0.5) - 0.9614).abs() < 0.01)
+}
+fn tile_at(p: Play, page: str) -> face.Tile {
+    for t in p.s.tiles { if t.page == page { return face.Tile { pane: t.pane.clone(), page: t.page.clone(), ..t } } }
+    face.Tile { pane: "", page: "", x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+}
+test "a new tile comes out of the side of the last one" {
+    let p = play(family())
+    wait(mut p, 1000)
+    assert(tile_at(p, "child-a").w == 1278.0 && !p.s.desk.stage.is_moving)
+    assert(wake(p.s) is .None || (wake(p.s) ?? 0) > p.s.now)
+    presses(mut p, ["t", "l"])
+    // It starts where the last one ends, which makes room for it.
+    let new = p.s.page()
+    assert(tile_at(p, "child-a").w == 1278.0)
+    assert(wake(p.s) == .Some(p.s.now))
+    p.s.now += 60
+    tick(mut p.s)
+    let (a, b) = (tile_at(p, "child-a"), tile_at(p, new))
+    assert(a.w < 1278.0 && a.w > 639.0)
+    assert((a.x + a.w - b.x).abs() < 0.5 && b.w == 639.0)
+    p.s.now += 300
+    tick(mut p.s)
+    assert(tile_at(p, new).x == 640.0 && tile_at(p, "child-a").w == 639.0)
+}
+test "with less movement everything is simply there" {
+    let p = play(family())
+    p.s.look.seen.still = true
+    presses(mut p, ["t", "l"])
+    let new = p.s.page()
+    assert(tile_at(p, new).x == 640.0 && !p.s.desk.stage.is_moving)
+    presses(mut p, ["Alt+w"])
+    assert(p.s.tiles.len() == 1)
+}
+test "a page is laid out in the size its tile will have" {
+    let p = play(pair())
+    wait(mut p, 1000)
+    presses(mut p, ["Alt+Enter"])
+    p.s.now += 100
+    tick(mut p.s)
+    let v = views(p.s)
+    let full = [View { page: x.page.clone(), ..x } for x in v if x.page == "child-a"]
+    assert(full.len() == 1 && full[0].size == [1264, 804] && full[0].box[2] - full[0].box[0] < 1264)
+}
+test "the size of the window changes nothing but the size" {
+    let p = play(pair())
+    wait(mut p, 1000)
+    p.s.wide = 1000.0
+    p.s.high = 600.0
+    tick(mut p.s)
+    assert(!p.s.desk.stage.is_moving)
+    assert(tile_at(p, "child-b").x == 500.0 && tile_at(p, "child-b").h == 598.0)
+}
+test "a screen with more pixels gets them" {
+    let p = play(family())
+    p.s.desk.scale = 1.5
+    wait(mut p, 1000)
+    let v = views(p.s)
+    assert(v[0].box == [12, 12, 1908, 1218] && v[0].size == [1896, 1206] && v[0].scale == 1.0)
+}

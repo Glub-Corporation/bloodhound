@@ -1,0 +1,428 @@
+/// Where the interface is drawn: one see-through surface above the pages.
+///
+/// Blood's own windows are not used, because the pages have to live in the same window. Its Windows host runs
+/// without a window here, and `create_gpu` gives it a surface that goes into Glub's. So text, icons, pictures and
+/// the renderer are Blood's, and the window, the keyboard and the mouse stay Glub's.
+namespace layer
+
+/// What the renderer is told about its surface.
+@repr(C)
+@derive(Copy)
+struct Surface { kind: i32, hwnd: u64, software: u8, overlay: u8, light: u8 }
+const INTO_WINDOW: i32 = 1
+
+const GPU: str = "GlubSurface"
+extern service Gpu {
+    fn create(s: Surface, w: u32, h: u32, scale: f32) -> u64 = "ui_gpu_create"
+    fn swapchain(g: u64) -> u64 = "ui_gpu_swapchain"
+    fn generation(g: u64) -> u64 = "ui_gpu_swapchain_gen"
+    fn forget_smoothing() = "ui_gpu_refresh_cleartype"
+}
+
+/// tools/glub.blood puts this in the place of `ui_gpu_create` in Blood's Windows host.
+@c_fn("glub_gpu_create")
+pub fn create_gpu(asked: u64, w: u32, h: u32, scale: f32) -> u64 {
+    provide { std.Unsafe } {
+        provide { win.Win, Gpu } {
+            let s = std.ffi.Ptr.from_raw<Surface>(asked).read()
+            let hwnd = waiting_window()
+            // No window of ours: a picture is being made.
+            if hwnd == 0 { return Gpu.create(s, w, h, scale) }
+            let g = Gpu.create(Surface { kind: INTO_WINDOW, hwnd, ..s }, w, h, scale)
+            let _ = win.Win.set_prop(hwnd, win.wide(GPU), g)
+            g
+        }
+    }
+}
+/// The window that `open` has marked. There is no other way to tell a callback from C which one it is for.
+const WAITING: u64 = 1
+fn waiting_window() -> u64 needs { win.Win } {
+    let h: u64 = 0
+    loop {
+        h = win.Win.find_window(0, h, win.wide(window.CLASS), 0)
+        if h == 0 { return 0 }
+        let owner: u32 = 0
+        let _ = win.Win.owner_of(h, mut owner)
+        if owner == win.Win.process_id() && win.Win.prop(h, win.wide(GPU)) == WAITING { return h }
+    }
+}
+
+pub struct Layer {
+    state: face.State
+    scene: ui.Scene<face.Msg>
+    shell: ui.Window
+    link: drive.Link
+    /// What has come in since the last turn, in order.
+    inbox: Vec<In>
+    /// Pictures on their way to the screen, and those that are there, the oldest first.
+    icons: std.Map<str, Vec<u8>>
+    /// Where they are kept from one start to the next. "" for nowhere.
+    icons_dir: str
+    drawn: Vec<str>
+    /// The last key did something here, so it is not a letter for a field.
+    was_used: bool
+    /// The self-test keeps the clipboard of whoever sits here out of it.
+    is_test: bool
+    hwnd: u64
+    gpu: u64
+    visual: u64
+    /// Which of the renderer's buffers is in the visual. It makes new ones after a problem with the graphics card.
+    shown: u64
+    scale: f32
+    width: i32
+    height: i32
+}
+pub enum In {
+    Msg(face.Msg)
+    Input(ui.Input)
+    /// The left button went down.
+    Press { x: f32, y: f32 }
+    Key { key: commands.Key, is_from_page: bool }
+    /// Letters for the field that has the keyboard.
+    Text(str)
+    /// A small picture of a site, as PNG.
+    Icon { url: str, png: Vec<u8> }
+    Size { w: i32, h: i32 }
+    /// The window went to a monitor with another scaling.
+    Scale(f32)
+    /// Windows may draw letters differently now: ClearType was set anew, or a monitor came or went.
+    Smoothing
+}
+
+/// The host takes 0.75 to 1.6, on top of 1 or 2.
+fn is_double(scale: f32) -> bool { scale > 1.6 }
+fn rest_of(scale: f32) -> u64 { std.f32.round((if is_double(scale) { scale / 2.0 } else { scale }) * 1000.0).to_u64() }
+/// In points, and never less than the window has.
+fn points(pixels: i32, scale: f32) -> f32 { std.f32.ceil(pixels.to_f32() / scale) }
+pub fn scale_of(hwnd: u64) -> f32 needs { win.Win } { win.Win.window_dpi(hwnd).to_f32() / 96.0 }
+
+// The renderer is a service of its own. These start with none and are called through Windows' own list, so that
+// nothing else has to name it.
+/// 0 when there is no graphics card and no software for it.
+@c_fn("glub_layer_open")
+pub fn open_in(hwnd: u64, dcomp: u64, root: u64, is_test: u32) -> u64 {
+    provide { std.Unsafe } { provide { win.Win, ui.WindowHost, Gpu } { make(hwnd, dcomp, root, is_test != 0) } }
+}
+/// Takes in what has come. What the interface wants done is in `todo` then.
+@c_fn("glub_layer_feed")
+pub fn feed_in(layer: u64, dcomp: u64) {
+    provide { std.Unsafe } { provide { win.Win, ui.WindowHost, Gpu } { std.hot.with_box_mut<Layer, ()>(layer) { mut l => feed(mut l, dcomp) } } }
+}
+/// Draws if there is something new to see. Returns for how many milliseconds nothing more will change by itself.
+@c_fn("glub_layer_draw")
+pub fn draw_in(layer: u64, dcomp: u64) -> u32 {
+    provide { std.Unsafe } { provide { win.Win, ui.WindowHost, Gpu } { std.hot.with_box_mut<Layer, u32>(layer) { mut l =>
+        if l.scene.wants_frame_now() { draw(mut l, dcomp) }
+        rest(l)
+    } } }
+}
+@c_fn("glub_layer_close")
+pub fn close_in(layer: u64, root: u64) {
+    provide { std.Unsafe } {
+        provide { win.Win, ui.WindowHost, Gpu } {
+            std.hot.with_box_mut<Layer, ()>(layer) { mut l =>
+                let _ = com.call1(root, slot.VISUAL_REMOVE_VISUAL, l.visual)
+                com.release(l.visual)
+                l.shell.close()
+            }
+        }
+    }
+    std.hot.box_drop<Layer>(layer)
+}
+
+struct Surfaced { shell: ui.Window, gpu: u64 }
+fn surface(hwnd: u64, w: f32, h: f32, scale: f32) -> Surfaced needs { std.Unsafe, win.Win, ui.WindowHost } {
+    let _ = win.Win.set_prop(hwnd, win.wide(GPU), WAITING)
+    let shell = ui.Window.open(w, h, "Glub Browser", .Dark,
+        .Headless { scale: if is_double(scale) { ui.BackingScale.Retina2x } else { ui.BackingScale.Scale1x } })
+    let gpu = win.Win.prop(hwnd, win.wide(GPU))
+    let _ = win.Win.remove_prop(hwnd, win.wide(GPU))
+    if shell.is_open() {
+        let _ = shell.set_ui_scale(rest_of(scale))
+        kit.use_fonts(mut shell)
+    }
+    Surfaced { shell: move shell, gpu }
+}
+fn make(hwnd: u64, dcomp: u64, root: u64, is_test: bool) -> u64 needs { std.Unsafe, win.Win, ui.WindowHost } {
+    let r = window.client(hwnd)
+    let scale = scale_of(hwnd)
+    let w = points(r.right, scale)
+    let h = points(r.bottom, scale)
+    let made = surface(hwnd, w, h, scale)
+    if !made.shell.is_open() || made.gpu <= WAITING {
+        made.shell.close()
+        return 0
+    }
+    let visual = com.object(dcomp, slot.DCOMP_CREATE_VISUAL)
+    // With no reference visual, 0 puts the new visual above all others.
+    let _ = com.call3(root, slot.VISUAL_ADD_VISUAL, visual, 0, 0)
+    let scene = ui.Scene.open<face.Msg>(2048, w, h)
+    scene.set_pixel_scale(scale)
+    let gpu = made.gpu
+    let l = Layer {
+        state: face.new_state()
+        scene: move scene
+        shell: move made.shell
+        link: drive.new_link()
+        inbox: []
+        icons: std.Map.new()
+        icons_dir: ""
+        drawn: []
+        was_used: false
+        is_test
+        hwnd
+        gpu
+        visual
+        shown: 0
+        scale
+        width: r.right
+        height: r.bottom
+    }
+    note_size(mut l)
+    std.hot.box_new(move l)
+}
+fn note_size(mut l: Layer) {
+    l.state.wide = points(l.width, l.scale)
+    l.state.high = points(l.height, l.scale)
+    l.state.desk.scale = l.scale.to_f64()
+}
+
+// ---------- one turn ----------
+
+fn feed(mut l: Layer, dcomp: u64) needs { std.Unsafe, win.Win, ui.WindowHost, Gpu } {
+    // Asked before the clock goes on: a moment that has passed is none to wait for any more.
+    let due = desk.wake(l.state)
+    l.state.now = win.wall_clock().to_i64()
+    l.scene.input_with(mut l.state, ui.Input.Tick { now_ns: ui.WindowHost.now_ns() }, face.draw, face.on)
+    for one in move std.mem.take(mut l.inbox) {
+        take(mut l, move one, dcomp)
+        react(mut l)
+    }
+    desk.tick(mut l.state)
+    if due is .Some(t) && t <= l.state.now { l.scene.invalidate() }
+    react(mut l)
+}
+/// After every change, before anything is drawn or done.
+fn react(mut l: Layer) {
+    if !l.state.is_changed { return }
+    l.state.is_changed = false
+    desk.settle(mut l.state)
+    l.scene.invalidate()
+}
+fn give(mut l: Layer, i: ui.Input) { l.scene.input_with(mut l.state, i, face.draw, face.on) }
+
+fn take(mut l: Layer, move one: In, dcomp: u64) needs { std.Unsafe, win.Win, ui.WindowHost, Gpu } {
+    match move one {
+        .Msg(m) => ui.dispatch_with(mut l.scene, mut l.state, move m, face.draw, face.on)
+        .Input(i) => {
+            if i is .Wheel { .. } { dialog_keys.let_go(mut l.state) }
+            give(mut l, i)
+        }
+        .Press { x, y } => {
+            dialog_keys.let_go(mut l.state)
+            give(mut l, .Move { x, y })
+            let before = l.scene.focused()
+            give(mut l, .Down { x, y })
+            let next = kit.focus_after_press(l.scene, before)
+            if !next.is_none() { give(mut l, .Focus { id: next }) }
+        }
+        .Key { key, is_from_page } => {
+            if is_from_page { l.was_used = desk.keyed(mut l.state, key, true) } else { press(mut l, key, dcomp) }
+            l.state.is_changed = true
+        }
+        .Text(t) => if l.state.is_typing { give(mut l, .Commit { text: move t }) }
+        .Icon { url, png } => {
+            l.icons.insert(url.clone(), move png)
+            // It may have been looked for in vain.
+            let _ = l.state.pictures.shift_remove(url)
+            l.scene.invalidate()
+        }
+        .Size { w, h } => {
+            l.width = w
+            l.height = h
+            resize(mut l)
+        }
+        .Smoothing => {
+            Gpu.forget_smoothing()
+            l.scene.invalidate()
+        }
+        .Scale(scale) => {
+            if scale == l.scale { return }
+            l.scale = scale
+            l.shell.close()
+            let made = surface(l.hwnd, points(l.width, scale), points(l.height, scale), scale)
+            l.gpu = made.gpu
+            l.shell = move made.shell
+            l.shown = 0
+            // They were in the memory of the old one.
+            l.state.pictures = std.Map.new()
+            l.drawn = []
+            l.scene.set_pixel_scale(scale)
+            resize(mut l)
+        }
+    }
+}
+fn resize(mut l: Layer) needs { ui.WindowHost } {
+    dialog_keys.let_go(mut l.state)
+    note_size(mut l)
+    l.shell.set_logical_size(l.state.wide.to_u32(), l.state.high.to_u32())
+    give(mut l, .Resize { width: l.state.wide, height: l.state.high })
+    l.state.is_changed = true
+}
+/// A key looks for what is on screen, so that has to be up to date first.
+fn press(mut l: Layer, key: commands.Key, dcomp: u64) needs { std.Unsafe, win.Win, ui.WindowHost, Gpu } {
+    if l.scene.wants_frame_now() { draw(mut l, dcomp) }
+    let t = dialog_keys.press(mut l.scene, mut l.state, key)
+    l.was_used = t.is_used
+    if !t.then.is_empty() {
+        react(mut l)
+        if l.scene.wants_frame_now() { draw(mut l, dcomp) }
+        if key.ctrl && key.name.lower() == "v" && !l.is_test { l.scene.clipboard = clipboard.read(l.hwnd) }
+        for i in t.then { give(mut l, i) }
+        if l.scene.clipboard_dirty {
+            l.scene.clipboard_dirty = false
+            if !l.is_test { let _ = clipboard.write(l.hwnd, l.scene.clipboard) }
+        }
+    }
+    if !l.was_used { l.was_used = desk.keyed(mut l.state, key, false) }
+}
+
+fn draw(mut l: Layer, dcomp: u64) needs { std.Unsafe, win.Win, ui.WindowHost, Gpu } {
+    let kind = l.scene.step_host_with(l.state, mut l.shell, face.draw)
+    let _ = l.shell.present(mut l.scene, kind, l.scene.wants_frame_now())
+    let is = Gpu.generation(l.gpu)
+    if is != l.shown && is != 0 {
+        let _ = com.call1(l.visual, slot.VISUAL_SET_CONTENT, Gpu.swapchain(l.gpu))
+        let _ = com.call(dcomp, slot.DCOMP_COMMIT)
+        l.shown = is
+    }
+    load_pictures(mut l)
+    kit.follow(mut l.scene, mut l.state.look)
+    if l.state.desk.lets_go {
+        l.state.desk.lets_go = false
+        give(mut l, .Focus { id: ui.Id.none() })
+    }
+    for i in dialog_keys.settle(mut l.scene, mut l.state) { give(mut l, i) }
+    react(mut l)
+}
+fn rest(l: Layer) -> u32 needs { win.Win, ui.WindowHost } {
+    if !l.inbox.is_empty() || !l.state.todo.is_empty() || l.scene.wants_frame_now() { return 0 }
+    let wait = std.u32.MAX
+    if l.scene.next_deadline_ns() is .Some(due) {
+        let now = ui.WindowHost.now_ns()
+        wait = if due <= now { 1 } else { std.num.min((due - now) / 1_000_000 + 1, 0xffff_fff0).to_u32() }
+    }
+    if desk.wake(l.state) is .Some(t) {
+        let now = win.wall_clock().to_i64()
+        wait = std.num.min(wait, if t <= now { 0 } else { std.num.min(t - now, 0xffff_fff0).to_u32() })
+    }
+    wait
+}
+
+// ---------- pictures ----------
+
+/// The renderer has room for 1024.
+const MOST_PICTURES: u64 = 800
+
+/// What was drawn before its picture was there gets it for the next frame.
+fn load_pictures(mut l: Layer) needs { std.Unsafe, win.Win, ui.WindowHost } {
+    let wanted = std.hot.with_box_mut<std.Set<str>, std.Set<str>>(l.state.missing) { mut s => std.mem.take(mut s) }
+    let is_new = false
+    for url in wanted.items_view() {
+        let of = url.clone()
+        let bytes: Vec<u8> = l.icons.get_cloned_str(of) ?? (if of.starts_with("data:") { data_of(of) } else { icon_of(l, of) })
+        let id = ui.ImageId.none()
+        if bytes.len() > 0 && (try image.decode(bytes, image.Caps.default())) is .Ok(p) { id = l.shell.upload_image(p.pixels, p.w.to_u64(), p.h.to_u64()) }
+        if !id.is_none() { is_new = true }
+        // Without one it is not looked for again, until it comes.
+        l.state.pictures.insert(of.clone(), id)
+        l.drawn.push(of)
+        while l.drawn.len() > MOST_PICTURES {
+            let old = l.drawn[0].clone()
+            let _ = try l.drawn.remove(0)
+            if l.state.pictures.get_cloned_str(old) is .Some(i) { if !i.is_none() { l.shell.release_image(i) } }
+            let _ = l.state.pictures.shift_remove(old)
+        }
+    }
+    if is_new { l.scene.invalidate() }
+}
+fn icon_of(l: Layer, url: str) -> Vec<u8> needs { std.Unsafe, win.Win } {
+    if l.icons_dir == "" { return [] }
+    files.read(files.join(l.icons_dir, "${net.sha256(std.bytes.of_str(url))}.png")) ?? []
+}
+/// The bytes in a `data:` address.
+fn data_of(url: str) -> Vec<u8> {
+    let from = url.find(";base64,") ?? return []
+    let data = try std.enc.base64_decode_vec(std.bytes.of_str(url)[from + 8..url.len()], .Standard)
+    if data is .Ok(b) { b } else { [] }
+}
+
+// ---------- for the rest of Glub ----------
+pub fn put(a: glub.App, move one: In) { if a.layer != 0 { std.hot.with_box_mut<Layer, ()>(a.layer) { mut l => l.inbox.push(one.clone()) } } }
+pub fn tell(a: glub.App, m: face.Msg) { put(a, .Msg(m.clone())) }
+pub fn peek<R: ?Discard>(a: glub.App, f: Layer -> R from { f }) -> R { std.hot.with_box<Layer, R>(a.layer, f) }
+pub fn edit<R: ?Discard>(a: glub.App, f: (mut Layer) -> R from { f }) -> R { std.hot.with_box_mut<Layer, R>(a.layer, f) }
+/// 0 when there is none.
+pub fn visual(a: glub.App) -> u64 { if a.layer == 0 { 0 } else { std.hot.with_box<Layer, u64>(a.layer) { l => l.visual } } }
+/// Where the caret of the field with the keyboard is, in the pixels of the window.
+pub fn caret(a: glub.App) -> Option<win.Rect> {
+    peek(a) { l =>
+        let c = l.scene.slab.shown.ime_cursor
+        if c.active == 0 { .None } else {
+            .Some(win.Rect { left: pixels(c.x, l.scale), top: pixels(c.y, l.scale), right: pixels(c.x + c.w, l.scale) + 1, bottom: pixels(c.y + c.h, l.scale) })
+        }
+    }
+}
+fn pixels(points: f32, scale: f32) -> i32 { std.f32.round(points * scale).to_i32() }
+/// A place in the window, in points.
+pub fn point(a: glub.App, p: win.Point) -> (f32, f32) {
+    let k = std.hot.with_box<Layer, f32>(a.layer) { l => l.scale }
+    (p.x.to_f32() / k, p.y.to_f32() / k)
+}
+
+// ---------- what lies where ----------
+
+/// The control at a place, by its number in the picture, or `NOTHING`, or `PLAIN` for something that is no control.
+const NOTHING: u64 = std.u64.MAX
+const PLAIN: u64 = std.u64.MAX - 1
+fn on_top(l: Layer, x: f32, y: f32) -> u64 {
+    let rows = l.scene.latch.routes().rows
+    let i = rows.len()
+    while i > 0 {
+        i -= 1
+        let r = rows[i]
+        if x < r.x || y < r.y || x >= r.x + r.w || y >= r.y + r.h { continue }
+        let .Some(t) = r.target else { return PLAIN }
+        return if l.scene.slab.v.decl.find(ui.Id { bits: t.owner.key }) is .Some(n) { n.to_u64() } else { PLAIN }
+    }
+    NOTHING
+}
+/// Whether the mouse is for the interface here, and not for a page below it.
+pub fn covers(a: glub.App, p: win.Point) -> bool {
+    let (x, y) = point(a, p)
+    peek(a) { l =>
+        let i = on_top(l, x, y)
+        if i < PLAIN { !windows_panel.is_on_page(l.state, l.scene.rect_of(l.scene.slab.v.decl.id[i]) ?? ui.Rect.zero(), x, y) } else { i != NOTHING }
+    }
+}
+/// What lies beside a dialog, or between the tiles of the overview, moves the window.
+pub fn is_drag_area(a: glub.App, p: win.Point) -> bool {
+    let (x, y) = point(a, p)
+    peek(a) { l =>
+        let i = on_top(l, x, y)
+        if i == PLAIN { false } else if i == NOTHING { l.state.overview != .Closed } else { kit.is_backdrop(l.scene, i) }
+    }
+}
+/// The text field at a place.
+pub fn field_at(a: glub.App, p: win.Point) -> ui.Id {
+    let (x, y) = point(a, p)
+    peek(a) { l =>
+        let i = on_top(l, x, y)
+        let found = ui.Id.none()
+        if i < PLAIN {
+            let id = l.scene.slab.v.decl.id[i]
+            for c in dialog_keys.controls(l.scene, l.state) { if c.id == id && (c.kind is .Field | .Text) { found = id } }
+        }
+        found
+    }
+}

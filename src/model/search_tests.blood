@@ -1,0 +1,36 @@
+namespace search
+
+test "Google is used until somebody chooses another" {
+    assert(read("null") == default_setting() && default_setting() == Setting { id: "google", custom_url: "" })
+    assert(address.from_typed("pond life", default_setting()) == "https://www.google.com/search?q=pond%20life")
+}
+test "the chosen engine is used wherever words become a search, and remembered" {
+    let s = read(write(Setting { id: "duckduckgo", custom_url: "" }))
+    assert(address.from_typed("pond life", s) == "https://duckduckgo.com/?q=pond%20life" && address.from_typed("example.com", s) == "https://example.com")
+    let state = trail.new_state()
+    state.search = s
+    let id = state.open_start(.Right)
+    if state.page(id) is .Some(n) { assert(n.url == "https://duckduckgo.com/") } else { assert(false) }
+}
+test "every engine has an https address with a place for the words" {
+    for e in engines() {
+        assert(custom_url(e.search) == Option.Some(e.search.clone()))
+        assert(e.home.starts_with("https://") && e.home.ends_with("/") && e.home.split("/").len() == 4)
+    }
+}
+test "an own address has to be https, and the words cannot choose the site" {
+    assert(custom_url(" https://find.test/?q=%s ") == Option.Some("https://find.test/?q=%s"))
+    for a in ["", "https://find.test/", "http://find.test/?q=%s", "find.test/?q=%s", "javascript:alert(\"%s\")", "https://%s.find.test/?q=1", "https://%s/", "https://user:secret@find.test/?q=%s", "https://%s@find.test/"] {
+        assert(custom_url(a).is_none())
+    }
+}
+test "words go into an own address safely" {
+    let s = Setting { id: "custom", custom_url: "https://find.test/a?q=%s&again=%s" }
+    assert(url("a&b $& %s", s) == "https://find.test/a?q=a%26b%20%24%26%20%25s&again=a%26b%20%24%26%20%25s")
+    assert(home(s) == "https://find.test/" && name(s) == "find.test")
+}
+test "Google is used when what was saved is not usable" {
+    for saved in ["not json", r#"{"id":"altavista"}"#, r#"{"id":"custom","customUrl":"http://find.test/?q=%s"}"#, r#"{"id":"custom"}"#, "7"] {
+        assert(read(saved).id == "google")
+    }
+}

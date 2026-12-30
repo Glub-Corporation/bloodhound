@@ -1,0 +1,314 @@
+/// Drag and drop, by calling the drop target Windows has for our window, the way Windows does. The real mouse is
+/// never touched, so what a person sees while dragging is not covered.
+namespace glub.selftest
+
+const ALL_EFFECTS: u64 = 7
+const DRAG_ENTER: u64 = 3
+const DRAG_OVER: u64 = 4
+const DRAG_LEAVE: u64 = 5
+const DROP: u64 = 6
+const SET_DATA: u64 = 7
+const IDATAOBJECT: com.Id = com.Id { lo: 0x10e, hi: 0x46000000000000c0 }
+
+fn put(data: u64, format: u32, bytes: Vec<u8>) needs { std.Unsafe, win.Win } {
+    let memory = win.Win.global_alloc(2, bytes.len())
+    let to = std.ffi.MutPtr.from_raw<u8>(win.Win.global_lock(memory))
+    for i in 0..bytes.len() { to.write_at(i, bytes[i]) }
+    let _ = win.Win.global_unlock(memory)
+    // A FORMATETC for the whole content, as global memory, and the STGMEDIUM with it.
+    let room = win.Win.alloc(56)
+    win.store(room, 0, format.to_u64())
+    win.store(room, 1, 0)
+    win.store(room, 2, 1 | (0xffff_ffff << 32))
+    win.store(room, 3, 1)
+    win.store(room, 4, 1)
+    win.store(room, 5, memory)
+    win.store(room, 6, 0)
+    let _ = com.call3(data, SET_DATA, room, room + 32, 1)
+    win.Win.free(room)
+}
+fn as_bytes(s: str) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for u in win.wide(s) {
+        out.push((u & 0xff).to_u8())
+        out.push((u >> 8).to_u8())
+    }
+    out
+}
+fn dragged_text(s: str) -> u64 needs { std.Unsafe, win.Win, Os } {
+    let data: u64 = 0
+    let _ = Os.data_object(0, 0, 0, 0, IDATAOBJECT, mut data)
+    put(data, 13, as_bytes(s))
+    data
+}
+fn dragged_link(url: str) -> u64 needs { std.Unsafe, win.Win, Os } {
+    let data = dragged_text(url)
+    put(data, Os.clipboard_format(win.wide("UniformResourceLocatorW")), as_bytes(url))
+    data
+}
+fn dragged_file(path: str) -> u64 needs { std.Unsafe, win.Win, Os } {
+    let data: u64 = 0
+    let _ = Os.data_object(0, 0, 0, 0, IDATAOBJECT, mut data)
+    // A DROPFILES: 20 bytes long, and the names after it are wide.
+    let bytes: Vec<u8> = Vec.filled(20, 0)
+    bytes[0] = 20
+    bytes[16] = 1
+    for b in as_bytes(path) { bytes.push(b) }
+    bytes.push(0)
+    bytes.push(0)
+    put(data, 15, bytes)
+    data
+}
+
+fn Test.on_screen(t: Test, x: i32, y: i32) -> u64 needs { win.Win } {
+    let p = win.Point { x, y }
+    let _ = win.Win.to_screen(t.a.hwnd, mut p)
+    win.packed(p)
+}
+/// Where a CSS position of a page is in the window.
+fn Test.inside(t: Test, v: view.View, x: f64, y: f64) -> win.Point needs { std.Unsafe, win.Win, Os } {
+    let d = t.number(v, "devicePixelRatio")
+    let r = t.rect(v)
+    win.Point { x: r.left + (x * d + 0.5).to_i32(), y: r.top + (y * d + 0.5).to_i32() }
+}
+/// And on the screen.
+fn Test.spot(t: Test, v: view.View, x: f64, y: f64) -> u64 needs { std.Unsafe, win.Win, Os } {
+    let p = t.inside(v, x, y)
+    t.on_screen(p.x, p.y)
+}
+fn Test.drop_target(t: Test) -> u64 needs { win.Win } { win.Win.prop(t.a.hwnd, win.wide("OleDropTargetInterface")) }
+fn Test.tell_target(t: Test, what: u64, data: u64, keys: u64, at: u64) -> u64 needs { std.Unsafe, win.Win } {
+    let effect = win.Win.alloc(8)
+    win.store(effect, 0, ALL_EFFECTS)
+    let _ = if what == DRAG_OVER { com.call3(t.drop_target(), what, keys, at, effect) } else { com.call4(t.drop_target(), what, data, keys, at, effect) }
+    let said = win.load(effect, 0) & 0xffff_ffff
+    win.Win.free(effect)
+    said
+}
+/// Stand still there for a moment, as Windows does several times a second. Returns the effect it would show.
+fn Test.hover(t: Test, at: u64) -> u64 needs { std.Unsafe, win.Win, Os } {
+    let said: u64 = 0
+    for _ in 0..6u64 {
+        said = t.tell_target(DRAG_OVER, 0, 1, at)
+        t.idle(50)
+    }
+    said
+}
+fn Test.enter(t: Test, data: u64, at: u64) -> u64 needs { std.Unsafe, win.Win, Os } {
+    let _ = t.tell_target(DRAG_ENTER, data, 1, at)
+    t.hover(at)
+}
+fn Test.let_drop(t: Test, data: u64, at: u64) -> u64 needs { std.Unsafe, win.Win, Os } {
+    let said = t.tell_target(DROP, data, 0, at)
+    t.idle(400)
+    said
+}
+fn Test.leave_window(t: Test) needs { std.Unsafe, win.Win, Os } {
+    let _ = com.call(t.drop_target(), DRAG_LEAVE)
+    t.idle(100)
+}
+/// Whether a link is turned away in the middle of this view.
+fn Test.refuses_link(t: Test, v: view.View) -> bool needs { std.Unsafe, win.Win, Os } {
+    let r = t.rect(v)
+    let at = t.on_screen((r.left + r.right) / 2, (r.top + r.bottom) / 2)
+    let site = dragged_link("https://example.com/")
+    let over = t.enter(site, at)
+    let done = t.let_drop(site, at)
+    com.release(site)
+    over == 0 && done == 0
+}
+/// What the page got since the last time.
+fn Test.dropped(t: Test, v: view.View) -> std.json.Value needs { std.Unsafe, win.Win, Os } {
+    let all = js.parse(t.eval(v, "__drops"))
+    let _ = t.eval(v, "__drops.length=0")
+    all
+}
+fn nth(all: std.json.Value, i: u64) -> std.json.Value { all.at(i) ?? .Null }
+fn is_near(v: std.json.Value, n: f64) -> bool { if v.as_f64() is .Some(x) { std.f64.abs(x - n) <= 1.0 } else { false } }
+
+/// `input`: what reaches a page without the keyboard or the mouse.
+pub fn Test.input(mut t: Test) needs { std.Unsafe, win.Win, Os } {
+    let _ = t.until_shell()
+    let _ = t.skip_welcome()
+    t.drops()
+    let target = t.drop_target()
+    com.add_ref(target)
+    let _ = t.close()
+    t.check("Windows lets go of the drop target when the window closes", com.call(target, 2) == 0, "")
+    let first = t.dir.clone()
+    t.dir = files.join(first, "again")
+    let _ = t.restart()
+    t.dir = first
+    let _ = t.skip_welcome()
+    t.touches()
+}
+
+const FILE_NAME: str = "glub drop é.txt"
+
+fn Test.drops(mut t: Test) needs { std.Unsafe, win.Win, Os } {
+    let path = files.join(t.dir, FILE_NAME)
+    let _ = files.replace(path, std.bytes.of_str("hello from a file"))
+    let note = dragged_file(path)
+    let left = t.open("/drop?left")
+    let right = t.open_right("/drop?right")
+    t.idle(500)
+    t.file_drops(left, right, note)
+    t.text_drops(left, right, note)
+    t.drags_inside(left)
+    t.drops_on_the_interface(left, right, note)
+
+    // --- pages that listen in other ways ---
+    let p = t.open("/drop?window")
+    let over = t.enter(note, t.spot(p, 450.0, 500.0))
+    let _ = t.let_drop(note, t.spot(p, 450.0, 500.0))
+    let got = t.dropped(p)
+    t.check("a page that listens on its window gets the file", over != 0 && js.str(nth(got, 0), "name") == FILE_NAME, "$over ${got.encode()}")
+    let q = t.open("/drop?stop")
+    let _ = t.enter(note, t.spot(q, 450.0, 500.0))
+    let _ = t.let_drop(note, t.spot(q, 450.0, 500.0))
+    t.idle(800)
+    let still = if t.page("/drop?stop") is .Some(v) { v.id == q.id } else { false }
+    t.check("a page that hides the event is still not replaced by the file", still, "")
+    t.shot("drop-after")
+    com.release(note)
+}
+
+fn Test.file_drops(mut t: Test, left: view.View, right: view.View, note: u64) needs { std.Unsafe, win.Win, Os } {
+    let at = t.spot(right, 100.0, 60.0)
+    let over = t.enter(note, at)
+    let done = t.let_drop(note, at)
+    let got = t.dropped(right)
+    let first = nth(got, 0)
+    t.check("a file lands in the tile under the pointer, at that spot", over == 1 && done == 1 && js.str(first, "name") == FILE_NAME && js.str(first, "content") == "hello from a file" && js.num(first, "x") == 100 && js.num(first, "y") == 60 && nth(got, 1).is_null(), "$over $done ${got.encode()}")
+    let other = t.dropped(left)
+    t.check("and not in the other tile", nth(other, 0).is_null(), other.encode())
+    let input_at = t.spot(right, 100.0, 315.0)
+    let taken = t.enter(note, input_at)
+    let _ = t.let_drop(note, input_at)
+    let name = t.text(right, "file.files[0]?.name")
+    t.check("a file input takes a file", taken != 0 && name == FILE_NAME, "$taken $name")
+
+    // --- where nothing takes it ---
+    let places = ["an empty part of a page", "a text field"]
+    let xs = [500.0f64, 100.0]
+    let ys = [500.0f64, 250.0]
+    for i in 0..2u64 {
+        let there = t.spot(left, xs[i], ys[i])
+        let effect = t.enter(note, there)
+        t.shot("drop-refused")
+        let _ = t.let_drop(note, there)
+        t.idle(500)
+        let here = if t.page("/drop?left") is .Some(v) { v.id } else { 0 }
+        t.check("a file over ${places[i]} is refused and the page stays", effect == 0 && here == left.id && t.text(left, "field.value") == "", "$effect $here")
+    }
+    let site = dragged_link("https://example.com/")
+    let there = t.spot(left, 450.0, 500.0)
+    let effect = t.enter(site, there)
+    let _ = t.let_drop(site, there)
+    com.release(site)
+    t.check("so is a link", effect == 0 && t.page("/drop?left").is_some(), "$effect")
+}
+
+fn Test.text_drops(mut t: Test, left: view.View, right: view.View, note: u64) needs { std.Unsafe, win.Win, Os } {
+    let words = dragged_text("words from another app")
+    let field = t.spot(left, 60.0, 240.0)
+    let over = t.enter(words, field)
+    let _ = t.let_drop(words, field)
+    com.release(words)
+    let got = t.text(left, "field.value")
+    t.check("text lands in a text field", over != 0 && got == "words from another app", "$over $got")
+    t.check("the tile that took it is the one you are in", focused(t) == left.id, "${focused(t)}")
+    let _ = t.eval(left, "field.blur();__seen.length=0")
+    let _ = t.eval(right, "__seen.length=0")
+
+    // --- from one tile to the other ---
+    let site = dragged_link("https://example.com/a?b=1")
+    let _ = t.enter(site, t.spot(left, 50.0, 50.0))
+    let at = t.spot(right, 200.0, 150.0)
+    let _ = t.hover(at)
+    let a = t.text(left, "__seen.join()")
+    let b = t.text(right, "__seen.join()")
+    t.check("moving to the next tile leaves the first and enters the second", a == "dragenter,dragleave" && b == "dragenter", "$a $b")
+    let _ = t.let_drop(site, at)
+    let linked = t.dropped(right)
+    t.check("a link arrives as a link", js.str(nth(linked, 0), "link") == "https://example.com/a?b=1" && js.num(nth(linked, 0), "x") == 200 && js.num(nth(linked, 0), "y") == 150, linked.encode())
+    let _ = t.enter(site, at)
+    t.leave_window()
+    com.release(site)
+    let after = t.text(right, "__seen.join()")
+    t.check("leaving the window tells the page", after.ends_with("dragenter,dragleave") && nth(t.dropped(right), 0).is_null(), after)
+
+    // --- zoom and scroll ---
+    let _ = com.call_f64(right.ctrl, slot.CTRL_SET_ZOOM_FACTOR, 1.5)
+    t.idle(400)
+    let _ = t.eval(right, "scrollTo(0,40)")
+    t.idle(200)
+    let zoomed = t.spot(right, 100.0, 60.0)
+    let _ = t.enter(note, zoomed)
+    let _ = t.let_drop(note, zoomed)
+    let there = t.dropped(right)
+    t.check("the spot is right in a zoomed and scrolled page", is_near(js.get(nth(there, 0), "x"), 100.0) && is_near(js.get(nth(there, 0), "y"), 60.0), there.encode())
+    let _ = com.call_f64(right.ctrl, slot.CTRL_SET_ZOOM_FACTOR, 1.0)
+    let _ = t.eval(right, "scrollTo(0,0)")
+    t.idle(400)
+}
+
+/// The engine asks Windows to run the drag, which needs the real mouse. What comes before and after is ours.
+fn Test.drags_inside(mut t: Test, left: view.View) needs { std.Unsafe, win.Win, Os } {
+    let _ = t.eval(left, "window.__began=0;addEventListener('dragstart',e=>__began+=e.target.id==='grab');addEventListener('dragend',()=>__began+=10)")
+    let p = t.inside(left, 100.0, 380.0)
+    t.mouse(0x200, 0, p.x, p.y)
+    t.mouse(0x201, 1, p.x, p.y)
+    for n in 1..8i32 { t.mouse(0x200, 1, p.x + n * 4, p.y - n * 4) }
+    t.mouse(0x202, 0, p.x, p.y)
+    let began = t.eval(left, "__began")
+    t.check("pressing and moving on something draggable starts a drag, once", began == "11", began)
+    t.click_page(left, 450.0, 500.0)
+    let captured = glub.peek(t.a) { c => c.captured.is_some() }
+    t.check("the mouse works as before afterwards", !captured && focused(t) == left.id, "$captured ${focused(t)}")
+}
+
+fn Test.is_calm(t: Test, left: view.View, right: view.View) -> bool needs { std.Unsafe, win.Win, Os } { t.eval(left, "__overs") == "0" && t.eval(right, "__overs") == "0" }
+fn Test.drops_on_the_interface(mut t: Test, left: view.View, right: view.View, note: u64) needs { std.Unsafe, win.Win, Os } {
+    t.hold([VK_CONTROL], 0x4B) // Ctrl+K
+    let _ = t.until_typing()
+    t.idle(400)
+    let _ = t.eval(left, "__overs=0")
+    let _ = t.eval(right, "__overs=0")
+    let one = t.enter(note, t.spot(left, 100.0, 60.0))
+    let two = t.hover(t.spot(right, 100.0, 60.0))
+    t.shot("drop-over-dialog")
+    let _ = t.let_drop(note, t.spot(right, 100.0, 60.0))
+    t.check("an open dialog keeps drops from the pages behind it", one == 0 && two == 0 && t.is_calm(left, right) && nth(t.dropped(right), 0).is_null(), "$one $two")
+    t.key(0x1B)
+    t.key(0x1B)
+    t.idle(500)
+    t.hold([VK_CONTROL], 0x4C) // Ctrl+L
+    let _ = t.until_typing()
+    t.idle(400)
+    t.hold([VK_CONTROL], 0x41)
+    t.key(0x08)
+    let box = t.place(t.on())
+    let at = t.on_screen((box.left + box.right) / 2, (box.top + box.bottom) / 2)
+    let refused = t.enter(note, at)
+    t.leave_window()
+    let words = dragged_text("words from another app")
+    let over = t.enter(words, at)
+    let _ = t.let_drop(words, at)
+    com.release(words)
+    let got = t.value()
+    t.shot("drop-in-address")
+    t.check("the address box takes text but no file", refused == 0 && over != 0 && got == "words from another app", "$refused $over $got")
+    t.key(0x1B)
+    t.key(0x1B)
+    t.idle(500)
+
+    t.hold([VK_SHIFT], 0x57)
+    t.idle(900)
+    let seen = t.enter(note, t.spot(left, 100.0, 60.0))
+    t.shot("drop-over-overview")
+    let _ = t.let_drop(note, t.spot(left, 100.0, 60.0))
+    t.check("the overview keeps them too", seen == 0 && t.is_calm(left, right) && nth(t.dropped(left), 0).is_null(), "$seen")
+    t.key(0x0D)
+    t.idle(700)
+}

@@ -1,0 +1,51 @@
+namespace board_tests
+
+test "a small picture keeps the sizes the columns and tiles have" {
+    let l = samples.layout([["trail-1", "trail-2"], ["trail-3"]])
+    let _ = l.columns.modify("tile-column-1") { mut c => c.width = 2.0 }
+    let _ = l.panes.modify("tile-pane-1") { mut p => p.height = 3.0 }
+    let m = board.miniature(l)
+    assert(m.len() == 3)
+    let third = 1.0 / 3.0
+    let rect = placement.Rect { width: 2.0 * third, height: 0.75 }
+    assert(m[0] == placement.Place { pane: "tile-pane-1", page: "trail-1", rect })
+    assert(m[1].pane == "tile-pane-2" && m[1].rect == placement.Rect { y: 0.75, width: 2.0 * third, height: 0.25 })
+    assert(m[2].pane == "tile-pane-3" && m[2].rect == placement.Rect { x: 2.0 * third, width: third })
+}
+test "columns without tiles take no room in it" {
+    let l = samples.layout([["trail-1"], [], ["trail-2"]])
+    l.order.push("tile-column-9")
+    let _ = l.panes.shift_remove("tile-pane-1")
+    let m = board.miniature(l)
+    // The first column is still there, only its tile is not.
+    assert(m.len() == 1 && m[0].rect.x == 0.5)
+    assert(board.miniature(trail.Layout {}).is_empty())
+}
+test "a card counts tiles, landmarks and branches, and names the page in use" {
+    let s = trail.new_state()
+    let v = visits.State { events: [], summaries: std.Map.new() }
+    let one = samples.page(mut s, "https://one.test", "One", "")
+    let two = samples.page(mut s, "https://two.test", "Two", one)
+    let three = samples.page(mut s, "https://three.test", "Three", "")
+    s.tiles = samples.layout([[one.clone()], [two.clone()]])
+    s.active = two.clone()
+    let _ = s.nodes.modify(three) { mut n => n.landmark = .Some(trail.Landmark { pinned_at: 1, tags: [] }) }
+    let side = samples.next_area(mut s, "Side")
+    let c = board.cards(s, v)
+    assert(c.len() == 2)
+    assert(c[0] == board.Card { id: "area-1", title: "Default", active: two.clone(), open: 2, landmarks: 1, trunks: 2 })
+    assert(c[1] == board.Card { id: side, title: "Side", active: "", open: 0, landmarks: 0, trunks: 0 })
+}
+test "a Workspace whose page is gone names the one seen last" {
+    let s = trail.new_state()
+    let v = visits.State { events: [], summaries: std.Map.new() }
+    let one = samples.page(mut s, "https://one.test", "One", "")
+    let two = samples.page(mut s, "https://two.test", "Two", "")
+    let three = samples.page(mut s, "https://three.test", "Three", "")
+    assert(board.cards(s, v)[0].active == one)
+    v.summaries.insert(three.clone(), visits.Summary { first: 1, last: 20, count: 1 })
+    v.summaries.insert(two.clone(), visits.Summary { first: 1, last: 30, count: 1 })
+    assert(board.cards(s, v)[0].active == two)
+    s.active = one.clone()
+    assert(board.cards(s, v)[0].active == one)
+}

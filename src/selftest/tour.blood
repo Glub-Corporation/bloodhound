@@ -1,0 +1,283 @@
+/// `tour`: a new user's first minutes, with real keys and the practice pages.
+namespace glub.selftest
+
+const PRACTICE: str = "practice.glub.invalid"
+const WELCOME_CARD: str = "Welcome to Glub"
+/// The welcome or the card at the end is there, and one of its buttons has the keyboard.
+fn Test.is_on_card(t: Test, p: face.Panel) -> bool { t.panel() == p && t.on() != "" }
+fn Test.until_card(t: Test, p: face.Panel) -> bool needs { std.Unsafe, win.Win, Os } { t.wait(8000) { => t.is_on_card(p) } }
+/// What is written in the chosen one of the things in a part of the picture. "none" when there is none.
+fn Test.chosen_in(t: Test, part: str) -> str {
+    layer.peek(t.a) { l =>
+        let out = "none"
+        if part_named(l.scene, part) is .Some(at) {
+            let end = l.scene.slab.v.decl.end[at].to_u64()
+            for m in l.scene.slab.v.decl.marks {
+                let i = m.node.to_u64()
+                if out != "none" || i < at || i >= end || m.flags & ui.SELECTED == 0 { continue }
+                out = words_in(l.scene, i, l.scene.slab.v.decl.end[i].to_u64()).trim().clone()
+            }
+        }
+        out
+    }
+}
+/// The task of the tour, as the strip below the pages shows it.
+fn Test.step(t: Test) -> str { t.chosen_in(tour.TASK_LABEL) }
+/// The key that the strip asks for now, and what it does.
+fn Test.step_key(t: Test) -> str { t.chosen_in("Keys to press") }
+fn Test.until_step(t: Test, want: str) -> bool needs { std.Unsafe, win.Win, Os } { t.wait(8000) { => t.step() == want } }
+/// How many tasks the strip shows as done.
+fn Test.steps_done(t: Test) -> u64 {
+    let n: u64 = 0
+    for s in tour.STEPS { if t.has("${s.name()}, done") { n += 1 } }
+    n
+}
+/// The hint of the strip after a slip, or "" while it says what the task is.
+fn Test.tip(t: Test) -> str {
+    let text = t.state { s =>
+        let task: Option<tour.Task> = if s.tour is .Some(r) { r.progress.task(tour.neighbor(s.trail.tiles), tour.page_panes(s.trail).len()) } else { .None }
+        if task is .Some(now) && now.is_tip { now.text.clone() } else { "" }
+    }
+    if text != "" && t.words_of(tour.TASK_LABEL).contains(text) { text } else { "" }
+}
+fn Test.is_on_strip(t: Test) -> bool { [tour.BRING_BACK, tour.SKIP_STEP, tour.END_TOUR].any({ name => name == t.on() }) }
+/// Which letters are on the page, as the bar says it. "" while there is no bar.
+fn Test.kind_of_letters(t: Test) -> str {
+    let bar = t.words_of("Letters on the page")
+    let kind = t.state { s => std.text.join([ "${g.key} ${g.name}" for g in hints.letters(s.hints.target) if g.is_current ], " ") }
+    if bar.contains(kind) { kind } else { "" }
+}
+/// The part with this name is on screen, all of it.
+fn Test.fits_window(t: Test, name: str) -> bool needs { std.Unsafe, win.Win } {
+    let r = t.place(name)
+    let all = window.client(t.a.hwnd)
+    r != win.EMPTY && r.left >= 0 && r.top >= 0 && r.right <= all.right && r.bottom <= all.bottom
+}
+/// What sticks out of the part with this name, as the words in it and by how much. "" when nothing does.
+fn Test.sticks_out(t: Test, name: str) -> str {
+    layer.peek(t.a) { l =>
+        let .Some(at) = part_named(l.scene, name) else { return "no $name" }
+        let around = l.scene.rect_of(l.scene.slab.v.decl.id[at]) ?? ui.Rect.zero()
+        let out = ""
+        for i in at + 1..l.scene.slab.v.decl.end[at].to_u64() {
+            let .Some(r) = l.scene.rect_of(l.scene.slab.v.decl.id[i]) else { continue }
+            let by = [around.x - r.x, around.y - r.y, r.x + r.w - around.x - around.w, r.y + r.h - around.y - around.h]
+            if by.any({ n => n > 1.0 }) && r.w > 0.0 && r.h > 0.0 {
+                let words = words_in(l.scene, i, l.scene.slab.v.decl.end[i].to_u64()).trim()
+                out = "$out '$words' ${by[0]} ${by[1]} ${by[2]} ${by[3]}"
+            }
+        }
+        out
+    }
+}
+fn Test.resize(t: Test, w: i32, h: i32) needs { std.Unsafe, win.Win, Os } {
+    let _ = win.Win.set_window_pos(t.a.hwnd, 0, 0, 0, w, h, 0x16)
+    t.idle(900)
+}
+fn Test.is_away(t: Test, part: str) -> bool needs { std.Unsafe, win.Win } { t.page(part).is_none() }
+/// Ctrl+/ and then T.
+fn Test.tour_from_help(t: Test) needs { std.Unsafe, win.Win, Os } {
+    t.hold([VK_CONTROL], 0xBF)
+    t.idle(400)
+    t.shot("tour-8-help")
+    t.key(0x54)
+}
+
+pub fn Test.tour(mut t: Test) needs { std.Unsafe, win.Win, Os } {
+    t.first_welcome()
+    let pond = t.open_beside()
+    t.move_and_type(pond)
+    t.zoom_out_and_finish()
+    t.take_it_again()
+    t.end_it_early()
+    t.bookmarks()
+}
+
+fn Test.first_welcome(mut t: Test) needs { std.Unsafe, win.Win, Os } {
+    let _ = t.until_shell()
+    let welcomed = t.until_card(.Welcome)
+    t.check("a new user is welcomed, with the keyboard on the card", welcomed, "${t.scene_line()} ${t.words()}")
+    t.idle(900)
+    t.shot("tour-1-welcome")
+    t.key(0x48)
+    t.key(0x4A)
+    t.shot("tour-1b-toy")
+    t.key(0x4B)
+    t.key(0x4C)
+    let n = t.state { s => s.lesson.toy.filled.len() }
+    t.check("H J K L fill the map", n == 4 && t.shows("All four."), "$n ${t.words()}")
+    t.resize(920, 620)
+    t.shot("tour-1c-welcome-small")
+    let out = t.sticks_out(WELCOME_CARD)
+    t.check("the card fits the smallest window", t.fits_window(WELCOME_CARD) && out == "", "${show_rect(t.place(WELCOME_CARD))} $out")
+    t.resize(1280, 820)
+}
+
+fn Test.open_beside(mut t: Test) -> view.View needs { std.Unsafe, win.Win, Os } {
+    t.key(0x0D)
+    let pond = t.expect_page(PRACTICE)
+    t.check("Enter starts the tour on the first task", t.until_step("Open beside"), t.step())
+    t.idle(700)
+    t.shot("tour-2-open")
+    let dock = t.place(tour.TASK_LABEL).top
+    t.check("the dock does not cover the page", dock >= t.rect(pond).bottom - 1, "$dock ${show_rect(t.rect(pond))}")
+    t.key(0x49) // i: the wrong labels
+    t.idle(400)
+    let tip = t.tip()
+    t.check("i gets a hint, not a failure", tip.contains("Tab"), tip)
+    t.key(0x09)
+    t.idle(400)
+    t.check("Tab changes the labels, and does not go to the dock", t.kind_of_letters() == "f Links" && !t.is_on_strip(), "${t.kind_of_letters()} ${t.on()}")
+    t.key(0x1B)
+    t.idle(300)
+    t.check("Escape does not end the tour", t.step() == "Open beside", t.step())
+    t.key(0x46)
+    t.idle(400)
+    t.shot("tour-2b-labels")
+    t.check("the strip moves on to the label", t.step_key().starts_with("A"), t.step_key())
+    t.key(0x41)
+    t.idle(300)
+    t.check("then to the direction", t.step_key().starts_with("L"), t.step_key())
+    t.key(0x4C)
+    let moved_on = t.until_step("Move")
+    t.idle(1200)
+    t.shot("tour-3-move")
+    let edge = t.rect(pond).right
+    let is_beside = t.pages().any({ v => v.id != pond.id && view.peek(t.a, v.id, 0) { s => s.rect.left } >= edge })
+    t.check("the link lands beside the pond and the task is done", moved_on && is_beside, t.step())
+    pond
+}
+
+fn Test.move_and_type(mut t: Test, pond: view.View) needs { std.Unsafe, win.Win, Os } {
+    t.hold([VK_ALT], 0x48)
+    t.check("Alt+H finishes the move", t.until_step("Type and dive"), t.step())
+    t.idle(500)
+    t.shot("tour-4-type")
+
+    let at = t.point(pond, "(()=>{const r=document.querySelector('textarea').getBoundingClientRect();return [r.left+r.width/2,r.top+r.height/2+scrollY]})()")
+    t.click_page(pond, at[0], at[1])
+    for vk in [0x4Au32, 0x46u32, 0x57u32] { t.key(vk) }
+    let typed = t.text(pond, "document.querySelector('textarea').value")
+    t.check("letters are letters in the notebook", typed == "jfw", typed)
+    t.check("the strip asks for Esc", t.step_key().starts_with("Esc"), t.step_key())
+    t.shot("tour-4b-typing")
+    t.key(0x1B)
+    t.idle(300)
+    t.key(0x4A)
+    t.check("Esc then J finishes it", t.until_step("Zoom out"), t.step())
+    for _ in 0..6u64 { t.key(0x4A) }
+    t.idle(700)
+    let y = t.number(pond, "scrollY")
+    t.check("and J dives down the pond", y > 200.0, "$y")
+    t.shot("tour-5-overview")
+}
+
+fn Test.zoom_out_and_finish(mut t: Test) needs { std.Unsafe, win.Win, Os } {
+    t.hold([VK_SHIFT], 0x57)
+    t.idle(900)
+    t.shot("tour-5b-zoomed")
+    t.key(0x4C)
+    t.key(0x0D)
+    let finished = t.until_card(.TourEnd)
+    t.idle(700)
+    t.shot("tour-6-finish")
+    t.check("going back in finishes the tour", finished, "${t.scene_line()} ${t.words()}")
+    t.resize(920, 620)
+    t.shot("tour-6b-finish-small")
+    t.resize(1280, 820)
+    t.idle(1200)
+    let w = t.saved("workspace-v1.json")
+    let seen_pages = t.saved("activity-v1.json")
+    t.check("nothing from the practice pages is saved", !w.contains("practice.glub") && !seen_pages.contains("practice.glub"), "${w.len()} ${seen_pages.len()}")
+    t.key(0x0D)
+    let ready = t.until_start_field()
+    t.check("Start browsing leaves the caret in the start field, with no practice pages", ready && t.is_away("practice.glub"), t.scene_line())
+    t.idle(300) // Windows shows a frame a moment after it was drawn
+    t.shot("tour-7-start")
+}
+
+fn Test.take_it_again(mut t: Test) needs { std.Unsafe, win.Win, Os } {
+    // --- a real page, then the tour again from Help ---
+    t.type_text(t.url("/keys?mine"))
+    t.key(0x0D)
+    let mine = t.expect_page("/keys?mine")
+    t.click_page(mine, 500.0, 300.0)
+    t.idle(1500)
+    t.tour_from_help()
+    let again = t.expect_page(PRACTICE)
+    t.check("Ctrl+/ then T takes the tour again", t.until_step("Open beside") && t.steps_done() == 0, "${t.step()} ${t.steps_done()}")
+    t.check("the user's own page is put away", t.is_away("/keys?mine"), "")
+
+    // Tab reaches the dock; Escape there goes back to the page.
+    t.key(0x09)
+    let on = t.on()
+    t.check("Tab reaches the dock's buttons", on == "Skip this", on)
+    t.shot("tour-9-tab")
+    t.key(0x1B)
+    t.idle(300)
+    t.check("Escape in the dock returns to the page", focused(t) == again.id, "${focused(t)}")
+    // Someone who uses the mouse.
+    t.click_page(again, 380.0, 170.0)
+    t.idle(1500)
+    t.shot("tour-9a-mouse")
+    let title = if t.page("heron.html") is .Some(v) { t.text(v, "document.querySelector('h1')?.innerText") } else { "no page" }
+    t.check("a clicked link shows its page", title == "The heron", title)
+    let tip = t.tip()
+    t.check("in place of the pond, and the dock says how to put it beside", tip.contains("direction"), tip)
+    t.key(0x09)
+    t.key(0x0D)
+    t.check("Skip this goes on to the next task", t.until_step("Move"), t.step())
+    t.shot("tour-9b-skipped")
+    t.resize(920, 620)
+    t.shot("tour-9c-small")
+    let out = t.sticks_out(tour.TASK_LABEL)
+    t.check("the dock fits the smallest window", t.fits_window(tour.TASK_LABEL) && out == "", "${show_rect(t.place(tour.TASK_LABEL))} $out")
+    t.resize(1280, 820)
+
+    // Closing a practice page leaves a way back.
+    glub.focus(t.a, if t.page("practice.glub") is .Some(v) { v.id } else { glub.SHELL })
+    t.idle(300)
+    t.hold([VK_ALT], 0x57)
+    t.idle(900)
+    t.shot("tour-9d-stranded")
+    t.check("closing a practice page offers to bring it back", t.has_control(tour.BRING_BACK), t.words_of(tour.TASK_LABEL))
+    let _ = t.press_on(tour.BRING_BACK)
+    t.idle(1500)
+    t.check("and does", t.pages().len() == 2 && t.step() == "Move", "${t.pages().len()} ${t.step()}")
+}
+
+fn Test.end_it_early(mut t: Test) needs { std.Unsafe, win.Win, Os } {
+    // A real site opened during the tour goes home with the user.
+    let _ = t.open("/keys?found")
+    let _ = t.press_on(tour.END_TOUR)
+    let _ = t.expect_page("/keys?mine")
+    t.idle(1200)
+    t.shot("tour-10-home")
+    t.check("End tour brings the user's page back, and the site found on the way", !t.is_away("/keys?found") && t.is_away("practice.glub") && t.step() == "none", t.step())
+    t.idle(1200)
+    let w = t.saved("workspace-v1.json")
+    t.check("both are saved", w.contains("/keys?mine") && w.contains("/keys?found") && !w.contains("practice.glub"), "${w.len()}")
+
+    // --- skipping every task ---
+    t.tour_from_help()
+    let _ = t.expect_page(PRACTICE)
+    for _ in 0..4u64 {
+        t.key(0x09)
+        t.idle(300)
+        t.key(0x0D)
+        t.idle(900)
+    }
+    t.shot("tour-11-all-skipped")
+    t.check("skipping every task still ends on the key list", t.until_card(.TourEnd), "${t.scene_line()} ${t.words()}")
+    t.key(0x1B)
+    let _ = t.expect_page("/keys?mine")
+
+    // --- closing the window in the middle of the tour ---
+    t.tour_from_help()
+    let _ = t.expect_page(PRACTICE)
+    t.idle(1200)
+    let _ = t.close()
+    let _ = t.restart()
+    let _ = t.expect_page("/keys?mine")
+    t.check("closing during the tour loses nothing, and nobody is welcomed twice", !t.is_away("/keys?found") && t.is_away("practice.glub") && t.panel() != .Welcome, t.scene_line())
+}

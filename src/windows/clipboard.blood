@@ -1,0 +1,35 @@
+/// Text on Windows' clipboard.
+namespace clipboard
+
+/// 13: UTF-16 text.
+const TEXT: u32 = 13
+
+pub fn write(hwnd: u64, text: str) -> bool needs { std.Unsafe, win.Win } {
+    if win.Win.open_clipboard(hwnd) == 0 { return false }
+    defer done()
+    if win.Win.empty_clipboard() == 0 { return false }
+    let units = win.wide(text)
+    let memory = win.Win.global_alloc(2, units.len() * 2)
+    if memory == 0 { return false }
+    let to = std.ffi.MutPtr.from_raw<u16>(win.Win.global_lock(memory))
+    for i in 0..units.len() { to.write_at(i, units[i]) }
+    let _ = win.Win.global_unlock(memory)
+    // The memory is the clipboard's from here on.
+    win.Win.set_clipboard(TEXT, memory) != 0
+}
+/// "" when there is no text on it.
+pub fn read(hwnd: u64) -> str needs { std.Unsafe, win.Win } {
+    if win.Win.open_clipboard(hwnd) == 0 { return "" }
+    defer done()
+    text_in(win.Win.get_clipboard(TEXT))
+}
+/// The text in memory that another program lends.
+pub fn text_in(memory: u64) -> str needs { std.Unsafe, win.Win } {
+    if memory == 0 { return "" }
+    let at = win.Win.global_lock(memory)
+    if at == 0 { return "" }
+    let text = win.text_at(at)
+    let _ = win.Win.global_unlock(memory)
+    text
+}
+fn done() needs { win.Win } { let _ = win.Win.close_clipboard() }

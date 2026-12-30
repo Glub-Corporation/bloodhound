@@ -1,0 +1,48 @@
+namespace trail
+
+fn kinds(rows: Vec<StashRow>) -> str {
+    let out = ""
+    for r in rows {
+        out.push(match r { .Page(_) => "p", .Group { .. } => "g", .Link { .. } => "l" })
+    }
+    out
+}
+test "stashed pages are listed newest first" {
+    let s = with_pages(["older.test"])
+    let _ = s.open_tile("newer.test", .Right)
+    s.stashed = [
+        Stashed { id: "older", page: "trail-1", from: "area-1", at: 10 }
+        Stashed { id: "gone", page: "missing", from: "area-1", at: 15 }
+        Stashed { id: "newer", page: "trail-2", from: "area-1", at: 20 }
+    ]
+    let cards = s.stash_cards()
+    assert(cards.len() == 2 && cards[1].id == "older")
+    assert(cards[0] == StashCard { id: "newer", page: "trail-2", title: "newer.test", url: "https://newer.test", favicon: "", at: 20 })
+}
+test "the Stash has pages, then groups, with the links of the open group" {
+    let s = with_import()
+    let _ = s.stash_pane(s.tiles.active.clone(), "stash-1", 1)
+    assert(kinds(s.stash_rows("")) == "pgg")
+    let rows = s.stash_rows(shelf_of(s).groups[0].id)
+    assert(kinds(rows) == "pgllg")
+    assert(rows[0].id() == "stash-1" && rows[1].id() == "group-2" && rows[2].id() == "bookmark-3")
+    if rows[1] is .Group { count, is_open, .. } { assert(count == 2 && is_open) } else { assert(false) }
+}
+test "only part of a long group is shown" {
+    let s = new_state()
+    let links = Vec.from_fn(1000) { i => link("P$i", "") }
+    let _ = s.import_bookmarks(Plan { source: "Chrome", at: 5, groups: [group("Long", links), group("Last", [link("Z", "")])], areas: [] })
+    let rows = s.stash_rows(shelf_of(s).groups[0].id)
+    assert(rows.len() == 1002)
+    for at in [0u64, 1, 500, 1000, 1001] {
+        let t = trim_rows(rows, rows[at].id())
+        assert(t.rows.len() < 60 && t.rows.contains(rows[at]) && t.rows.contains(rows[1001]))
+        assert(t.above + t.below + t.rows.len() == rows.len())
+    }
+    let none = trim_rows(rows, "")
+    assert(none.above == 0 && none.rows.len() == 53)
+    let middle = trim_rows(rows, rows[500].id())
+    assert(middle.above == 474 && middle.below == 475 && middle.rows[1] == rows[475])
+    let closed = s.stash_rows("")
+    assert(trim_rows(closed, "") == ShownRows { above: 0, below: 0, rows: closed.clone() })
+}

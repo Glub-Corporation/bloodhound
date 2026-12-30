@@ -1,0 +1,573 @@
+/// The picture of the history map. It draws only what is in view, however many pages there are.
+namespace history_view
+
+const HINTS: Vec<[str; 2]> = [["F", "Find"], ["J K", "Other routes or Workspaces"], ["H L", "Parent or first child"],
+    ["Space", "Show or hide route"], ["Enter", "Open page"], ["Esc | Ctrl+H", "Close"]]
+const SEARCH_HINTS: Vec<[str; 2]> = [["↑ ↓", "Other matches"], ["Enter", "Open page"], ["Esc", "Stop searching"]]
+
+pub fn draw(mut v: ui.View<face.Msg>, s: face.State) {
+    let l = s.look
+    let h: view history_panel.State = s.history
+    let high = history_panel.panel_high(s)
+    let p = kit.Panel { title: "Browsing history", icon: "icon:history", w: .Fixed { pt: history_panel.panel_wide(s) }, min_h: high,
+        max_h: high, airy: true }
+    kit.backdrop(mut v, "history", l, .Close) { mut v =>
+        let head = kit.open_headed(mut v, "panel", p, l)
+        if h.is_searching {
+            let count = h.found.len()
+            let status = if h.query == "" { "Type to search" } else if count == 0 { "No matches" } else { "${h.found_at + 1}/$count" }
+            v.spacer("over-search", .Fixed { pt: 0.0 }, .Fixed { pt: 5.6 })
+            kit.search_line(mut v, "search", history_panel.SEARCH, "Search pages, websites, or Workspaces", h.query, l,
+                { move text => .History(.Search(text)) }, status, kit.LARGE, .None, 10.4, [9.2, 7.6])
+        }
+        let all = kit.end_header(mut v, move head, l)
+        if h.map.columns.is_empty() { none(mut v, l) } else {
+            path(mut v, s)
+            map(mut v, s)
+        }
+        kit.key_hints(mut v, if h.is_searching { SEARCH_HINTS } else { HINTS }, l)
+        v.end(move all)
+    }
+}
+fn none(mut v: ui.View<face.Msg>, l: theme.Look) {
+    let box = v.style(ui.Style { bg: .Some(kit.over(l.canvas, l.panel, 0.52)), border: .Some(kit.border_strong(l)), border_w: 1.0,
+        radius: kit.RADIUS_LG })
+    let name = v.style(kit.words(l.text, 20.0, 28.0, ui.FACE_SEMIBOLD))
+    let quiet = v.style(kit.words(l.muted, kit.NORMAL, 19.5))
+    v.col("none", ui.Box { h: .Fill, gap: 10.4, align: .Center, justify: .Center }) { mut v =>
+        v.row("mark", ui.Box { w: .Fixed { pt: 76.0 }, h: .Fixed { pt: 76.0 }, align: .Center, justify: .Center, style: box }) { mut v =>
+            kit.symbol(mut v, "icon", "icon:history", 24.0, l.accent)
+        }
+        v.decorative()
+        v.text("title", "No browsing history yet.", name)
+        v.text("about", "Routes will appear here as you browse and branch.", quiet)
+    }
+}
+
+/// The steps from the Workspace to the chosen station.
+fn path(mut v: ui.View<face.Msg>, s: face.State) {
+    let l = s.look
+    let m: view history_layout.Map = s.history.map
+    let ground = theme.mix(kit.panel_top(l), l.deep, 0.7)
+    let back = v.style(ui.Style { bg: .Some(kit.color(ground)), clip_children: true })
+    let quiet = kit.words(l.muted, kit.SMALL, 18.0)
+    let bold = kit.words(l.text, kit.SMALL, 18.0, ui.FACE_BOLD)
+    let quiet_id = v.style(quiet)
+    let bold_id = v.style(bold)
+    let between = v.style(kit.words(theme.mix(ground, l.accent, 0.46), kit.SMALL, 18.0))
+    let room = history_panel.panel_wide(s)
+    v.row("path", ui.Box { h: .Fixed { pt: history_panel.PATH - 1.0 }, gap: 7.2, align: .Center, style: back,
+        pad: ui.Insets { left: 19.2, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+        let used = 0.0f32
+        for i in 0..m.depth + 1 {
+            // Following links makes paths of thousands, and what does not fit cannot be seen.
+            if used > room { break }
+            let title = title_of(s, m.path(i))
+            let is_last = i == m.depth
+            if i > 0 {
+                v.row_at("between", i, ui.Box { w: .Hug }) { mut v => v.text("arrow", "›", between) }
+                v.decorative()
+            }
+            // As wide as its words, so that a long one stays on its line.
+            let wide = v.measure_text(title, if is_last { bold.font } else { quiet.font }) + 0.5
+            let box = ui.Box { w: .Fixed { pt: wide }, min_w: wide }
+            v.row_at("step", i, box) { mut v => v.text("title", title, if is_last { bold_id } else { quiet_id }) }
+            used += 19.0 + wide
+        }
+    }
+    v.describe_label("History breadcrumb")
+    kit.line(mut v, "under-path", l)
+}
+fn title_of(s: face.State, id: str) -> str {
+    if s.trail.areas.get_view_str(history_layout.area_of(id)) is .Some(a) { return moves.display_title(a.icon, a.title) }
+    if s.trail.page(id) is .Some(n) { n.title.clone() } else { "" }
+}
+
+// ---------- the map ----------
+
+/// A column as it is at this moment. While the map moves it is between two places. `from` and `end` are the stations in
+/// view, and `parent` is the one all of them came from.
+@derive(Copy)
+struct Lane { x: f32, middle: f32, at: f32 = 0.0, apart: f32 = 0.0, from: u64 = 0, end: u64 = 0, parent: Option<Spot> = .None }
+/// Where a station is in the view, and how wide it is beside its marker.
+@derive(Copy)
+struct Spot { x: f32, y: f32, wide: f32 }
+fn Lane.y(a: Lane, i: u64) -> f32 { a.middle + history_layout.offset(i, a.at, a.apart) }
+
+const MOVE: motion.Token = motion.REFLOW
+
+fn map(mut v: ui.View<face.Msg>, s: face.State) {
+    let l = s.look
+    let h: view history_panel.State = s.history
+    let f = history_panel.frame(s)
+    let back = v.style(ui.Style { clip_children: true, ..kit.body_style(l) })
+    v.row("map", ui.Box { h: .Fixed { pt: f.high } }) { mut v =>
+        let g = v.open_stack("view", ui.Box { w: .Fixed { pt: f.wide }, h: .Fixed { pt: f.high }, style: back })
+        // Under the mouse the map follows at once.
+        let is_held = h.grip.is_some()
+        let x = v.spring("x-${h.opened_at}-$is_held", h.x, MOVE)
+        let y = v.spring("y-${h.opened_at}-$is_held", h.y, MOVE)
+        let lanes = if is_held { lanes_of(mut v, s, f, h.x, h.y) } else { lanes_of(mut v, s, f, x, y) }
+        dots(mut v, l, f)
+        routes(mut v, s, f, lanes)
+        for i in 0..lanes.len() { for n in lanes[i].from..lanes[i].end { station(mut v, s, lanes[i], i, n) } }
+        v.end(move g)
+        v.on_input_masked(ui.InputMask.of(.Wheel), { move e => wheel(e) })
+        v.describe_label("History transit map")
+        if f.has_bar { scroll_bar(mut v, s, true, f.high) }
+    }
+    v.row("across", ui.Box { h: .Fixed { pt: history_panel.BAR } }) { mut v =>
+        scroll_bar(mut v, s, false, f.wide)
+        if f.has_bar {
+            let corner = v.style(ui.Style { bg: .Some(kit.color(track(l))) })
+            v.rect("corner", ui.Box { w: .Fixed { pt: history_panel.BAR }, h: .Fill, style: corner })
+        }
+    }
+}
+fn wheel(e: ui.InputEvent) -> ui.Reply<face.Msg> {
+    if e.kind is .Wheel { dx, dy, precise } {
+        // With Shift the wheel goes sideways, as everywhere on Windows.
+        let is_side = e.mods.shift && dx == 0.0
+        return .Send(.History(.Scroll { x: if is_side { dy } else { dx }, y: if is_side { 0.0 } else { dy } }))
+    }
+    .Pass
+}
+
+fn lanes_of(mut v: ui.View<face.Msg>, s: face.State, f: history_panel.Frame, scroll_x: f32, scroll_y: f32) -> Vec<Lane> {
+    let m: view history_layout.Map = s.history.map
+    // Whole points, so that words and lines stay sharp.
+    let x = std.f32.round(scroll_x)
+    let middle = m.height() / 2.0 - std.f32.round(scroll_y)
+    let out: Vec<Lane> = []
+    // One more at the left than what is in view, because the routes begin there.
+    let first = std.num.max((x - 760.0) / history_layout.COLUMN - 2.0, 0.0).to_u64()
+    for i in 0..m.columns.len() {
+        let c: view history_layout.Column = m.columns[i]
+        let a = Lane { x: history_layout.column_x(i) - x, middle }
+        if i < first || a.x > f.wide + history_layout.COLUMN { out.push(a); continue }
+        a.at = v.spring("at-${c.from}", c.at.to_f32(), MOVE)
+        a.apart = v.spring("apart-${c.from}", if c.is_apart { 1.0 } else { 0.0 }, MOVE)
+        if i > first {
+            let before = out[i - 1]
+            a.parent = .Some(Spot { x: before.x, y: before.y(m.columns[i - 1].at), wide: body_wide(mut v, s, m.path(i - 1)) })
+        }
+        if a.x < f.wide + 20.0 && a.x > -320.0 {
+            // One more above and below, so that a station that comes in has faded in already.
+            let reach = history_layout.ROW + history_layout.APART + 40.0
+            let low = (-reach - middle) / history_layout.ROW + a.at
+            let high = (f.high + reach - middle) / history_layout.ROW + a.at
+            a.from = std.num.min(std.num.max(low, 0.0).to_u64(), c.count)
+            a.end = std.num.min(std.num.max(high, 0.0).to_u64() + 1, c.count)
+        }
+        out.push(a)
+    }
+    out
+}
+
+/// The quiet dots under the map. They stay while it scrolls.
+fn dots(mut v: ui.View<face.Msg>, l: theme.Look, f: history_panel.Frame) {
+    // One line of dashes for each row of dots.
+    let s = ui.canvas.StrokeStyle { width: 2.0, ink: kit.over(kit.floor(l), l.accent, 0.11), dash_period: 32.0, dash_duty: 0.0625,
+        caps: ui.CAP_DASH }
+    let end = std.f32.ceil(f.wide / 32.0) * 32.0
+    let rows = std.f32.ceil(f.high / 32.0).to_u64() + 1
+    v.canvas("dots", ui.Size { w: f.wide, h: f.high }) { mut c, _ => for i in 0..rows {
+        let y = i.to_f32() * 32.0
+        c.line(ui.canvas.Pt.new(-1.0, y), ui.canvas.Pt.new(end - 1.0, y), s)
+    } }
+    v.decorative()
+}
+
+// ---------- routes ----------
+
+@derive(Copy)
+struct Route { x0: f32, y0: f32, x1: f32, y1: f32, is_active: bool }
+/// A canvas draws 256 strokes, and one route can take 32.
+const ROUTES: u64 = 8
+
+fn routes(mut v: ui.View<face.Msg>, s: face.State, f: history_panel.Frame, lanes: Vec<Lane>) {
+    let l = s.look
+    let m: view history_layout.Map = s.history.map
+    let all: Vec<Route> = []
+    for i in 1..lanes.len() {
+        let .Some(from) = lanes[i].parent else { continue }
+        let c: view history_layout.Column = m.columns[i]
+        if from.x > f.wide || lanes[i].x < -20.0 { continue }
+        for n in ends(lanes[i].at, c.count) {
+            let is_level = n == c.at
+            let is_marked = i == m.depth && is_level || m.link(m.child(c.from, n)).is_new
+            let x1 = lanes[i].x - if is_marked { 8.0 } else { 6.0 }
+            let x0 = std.num.min(x1 - 28.0, from.x + 30.0 + from.wide)
+            all.push(Route { x0, y0: from.y, x1, y1: lanes[i].y(n), is_active: is_level && i <= m.depth })
+        }
+    }
+    let shade = theme.mix(kit.floor(l), l.shade, 0.68 * l.depth.to_f64())
+    let dark = ui.canvas.StrokeStyle { width: 6.0, ink: kit.color(shade) }
+    let quiet = ui.canvas.StrokeStyle { width: 2.2, ink: kit.over(shade, l.link, 0.44), caps: ui.CAP_ROUND }
+    let bright = ui.canvas.StrokeStyle { width: 3.2, ink: kit.color(l.accent), caps: ui.CAP_ROUND }
+    let glow = kit.color(l.accent, thin(kit.floor(l), l.accent, 0.018))
+    let high = f.high
+    let at: u64 = 0
+    while at < all.len() {
+        let end = std.num.min(at + ROUTES, all.len())
+        v.canvas("routes-${at / ROUTES}", ui.Size { w: f.wide, h: high }) { mut c, _ => for i in at..end {
+            curve(mut c, all[i], high, dark)
+            if all[i].is_active {
+                for g in 0..4u64 { curve(mut c, all[i], high, ui.canvas.StrokeStyle { width: 11.0 - g.to_f32() * 2.0,
+                    ink: glow, caps: ui.CAP_ROUND }) }
+            }
+            curve(mut c, all[i], high, if all[i].is_active { bright } else { quiet })
+        } }
+        v.decorative()
+        at = end
+    }
+    for i in 1..lanes.len() {
+        let .Some(from) = lanes[i].parent else { continue }
+        for n in lanes[i].from..lanes[i].end {
+            let count = m.link(m.child(m.columns[i].from, n)).count
+            if count > 1 { times(mut v, l, "times-$i-$n", count, (from.x + lanes[i].x) / 2.0, (from.y + lanes[i].y(n)) / 2.0 - 8.0, f) }
+        }
+    }
+}
+/// The routes to draw in a column. All of them cross the view where they begin, but beyond the first forty they are
+/// closer together than they are wide, so that a few of them look the same as all.
+fn ends(at: f32, count: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    if count == 0 { return out }
+    let middle = std.num.min(std.f32.round(std.num.max(at, 0.0)).to_u64(), count - 1)
+    let above = far(middle)
+    for i in 0..above.len() { out.push(middle - above[above.len() - 1 - i]) }
+    out.push(middle)
+    for n in far(count - 1 - middle) { out.push(middle + n) }
+    out
+}
+/// Numbers from 1 to `most`, further and further apart.
+fn far(most: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let n: u64 = 1
+    while n <= most {
+        out.push(n)
+        n += if n < 40 { 1 } else { n / 20 }
+    }
+    out
+}
+/// A route, from the side of one station to the marker of the next. It is level at both ends.
+fn curve(mut c: ui.canvas.Ctx, r: Route, high: f32, s: ui.canvas.StrokeStyle) {
+    if r.y0 == r.y1 {
+        c.line(ui.canvas.Pt.new(r.x0, r.y0), ui.canvas.Pt.new(r.x1, r.y1), s)
+        return
+    }
+    let reach = std.num.max(28.0, r.x1 - r.x0) * 0.46
+    // Only what shows is drawn: a long way off the numbers get too large for a line to be exact.
+    let is_down = r.y1 >= r.y0
+    if std.num.max(r.y0, r.y1) < -20.0 || std.num.min(r.y0, r.y1) > high + 20.0 { return }
+    let t0 = along(r, if is_down { -20.0 } else { high + 20.0 }, 0.0)
+    let t1 = along(r, if is_down { high + 20.0 } else { -20.0 }, 1.0)
+    let xs = piece([r.x0, r.x0 + reach, r.x1 - reach, r.x1], t0, t1)
+    let ys = piece([r.y0, r.y0, r.y1, r.y1], t0, t1)
+    c.cubic_bezier(ui.canvas.Pt.new(xs[0], ys[0]), ui.canvas.Pt.new(xs[1], ys[1]), ui.canvas.Pt.new(xs[2], ys[2]),
+        ui.canvas.Pt.new(xs[3], ys[3]), s)
+}
+/// How far along a route is at this height, from 0 to 1. `flat` is the answer when it is level.
+fn along(r: Route, y: f32, flat: f32) -> f32 {
+    if r.y1 == r.y0 { return flat }
+    let share = (y - r.y0) / (r.y1 - r.y0)
+    if share <= 0.0 { return 0.0 }
+    if share >= 1.0 { return 1.0 }
+    let low = 0.0f32
+    let top = 1.0f32
+    for _ in 0..24u64 {
+        let t = (low + top) / 2.0
+        if t * t * (3.0 - 2.0 * t) < share { low = t } else { top = t }
+    }
+    (low + top) / 2.0
+}
+/// The part from `a` to `b` of a curve with four points, along one axis.
+fn piece(p: [f32; 4], a: f32, b: f32) -> [f32; 4] {
+    if a == 0.0 && b == 1.0 { return p }
+    [point(p, a, a, a), point(p, a, a, b), point(p, a, b, b), point(p, b, b, b)]
+}
+fn point(p: [f32; 4], a: f32, b: f32, c: f32) -> f32 {
+    let x = p[0] + (p[1] - p[0]) * a
+    let y = p[1] + (p[2] - p[1]) * a
+    let z = p[2] + (p[3] - p[2]) * a
+    let one = x + (y - x) * b
+    let two = y + (z - y) * b
+    one + (two - one) * c
+}
+/// How often a route was taken, over its middle.
+fn times(mut v: ui.View<face.Msg>, l: theme.Look, id: str, count: u64, x: f32, base: f32, f: history_panel.Frame) {
+    if x < -40.0 || x > f.wide + 40.0 || base < -20.0 || base > f.high + 20.0 { return }
+    let text = "×$count"
+    let font = ui.Font.sized(10.0, kit.FACE_KEYS)
+    let wide = v.measure_text(text, font) + 1.0
+    let deep = kit.over(kit.floor(l), l.deep, 0.96)
+    let g = open_at(mut v, id, x + wide / 2.0, base + 4.0, wide, 15.0)
+    for d in [[-2.0f32, 0.0f32], [2.0, 0.0], [0.0, -2.0], [0.0, 2.0], [-1.4, -1.4], [1.4, -1.4], [-1.4, 1.4], [1.4, 1.4]] {
+        let _ = v.paint_text(text, ui.PaintText { at: ui.Rect.new(d[0], d[1], wide, 15.0), color: deep, font })
+    }
+    let _ = v.paint_text(text, ui.PaintText { at: ui.Rect.new(0.0, 0.0, wide, 15.0), color: kit.color(l.link), font })
+    let Placed { place, inside } = move g
+    v.end(move inside)
+    v.end(move place)
+    v.decorative()
+}
+
+/// Something of this size whose lower right corner is at `right` and `low` in the view. It may begin left of the view
+/// or above it, which a place counted from the upper left corner could not.
+struct Placed { place: ui.Group, inside: ui.Group }
+fn open_at(mut v: ui.View<face.Msg>, id: str, right: f32, low: f32, wide: f32, high: f32) -> Placed {
+    let place = v.open_col(id, ui.Box { w: .Fixed { pt: right }, h: .Fixed { pt: low }, align: .End, justify: .End })
+    let inside = v.open_row("in", ui.Box { w: .Fixed { pt: wide }, h: .Fixed { pt: high }, align: .Center })
+    Placed { place, inside }
+}
+
+// ---------- stations ----------
+
+const MARKER: f32 = 12.0
+/// Between the marker and what stands beside it.
+const BESIDE: f32 = 11.52
+const PICTURE: ui.Size = ui.Size { w: 96.0, h: 54.0 }
+const LARGE: ui.Size = ui.Size { w: 224.0, h: 126.0 }
+const MOST: f32 = 276.0
+/// Three lines. Whole, so that the picture above them is sharp.
+const WORDS: f32 = 50.0
+const TITLE: f32 = 12.8
+
+struct Words { title: str, site: str, small: str }
+fn words_of(s: face.State, id: str) -> Words {
+    let m: view history_layout.Map = s.history.map
+    let is_area = history_layout.area_of(id) != ""
+    let site = "Workspace"
+    let small = plural(m.children(id), "route")
+    if !is_area {
+        site = history_layout.host(if s.trail.page(id) is .Some(n) { n.url.clone() } else { "" })
+        small = "No recorded visit"
+        if s.visits.summaries.get_cloned_str(id) is .Some(x) {
+            small = history_layout.when(x.last, s.now)
+            if x.count > 1 { small = "$small · ${x.count} visits" }
+        }
+    }
+    if m.folded.get_cloned_str(id) is .Some(n) { small = "$small · ${plural(n, "page")}" }
+    Words { title: title_of(s, id), site, small }
+}
+fn plural(n: u64, what: str) -> str { "$n $what${if n == 1 { "" } else { "s" }}" }
+/// What a screen reader says for a station.
+pub fn name_of(s: face.State, id: str) -> str {
+    let m: view history_layout.Map = s.history.map
+    let folds = if m.children(id) == 0 { "" } else if m.folded.contains_str(id) { ", collapsed" } else { ", expanded" }
+    let area = history_layout.area_of(id)
+    if area != "" {
+        let title = if s.trail.areas.get_view_str(area) is .Some(a) { a.title.clone() } else { "" }
+        return "$title$folds, Workspace, ${plural(m.children(id), "route")}"
+    }
+    let .Some(x) = s.visits.summaries.get_cloned_str(id) else { return "${title_of(s, id)}$folds, no recorded visit" }
+    "${title_of(s, id)}$folds, last visited ${history_layout.when_in_full(x.last)}"
+}
+/// How wide a station is beside its marker.
+fn body_wide(mut v: ui.View<face.Msg>, s: face.State, id: str) -> f32 {
+    let is_area = history_layout.area_of(id) != ""
+    if id == s.history.map.chosen && !is_area { return LARGE.w }
+    let beside = if is_area { 0.0 } else { PICTURE.w + 10.0 }
+    std.f32.ceil(std.num.min(beside + label_wide(mut v, words_of(s, id)), MOST))
+}
+fn label_wide(mut v: ui.View<face.Msg>, w: Words) -> f32 {
+    let title = v.measure_text(w.title, ui.Font.sized(TITLE, ui.FACE_SEMIBOLD))
+    let site = v.measure_text(w.site, ui.Font.sized(kit.TINY, ui.FACE_REGULAR))
+    let small = v.measure_text(w.small, ui.Font.sized(10.0, kit.FACE_CODE))
+    std.num.max(title, std.num.max(site, small))
+}
+
+@derive(Copy)
+struct Look { is_area: bool, is_chosen: bool, is_large: bool, is_on_route: bool, is_found: bool, is_near: bool = false }
+
+fn station(mut v: ui.View<face.Msg>, s: face.State, a: Lane, column: u64, n: u64) {
+    let l = s.look
+    let m: view history_layout.Map = s.history.map
+    let c: view history_layout.Column = m.columns[column]
+    let id = m.child(c.from, n)
+    let is_area = history_layout.area_of(id) != ""
+    let is_chosen = id == m.chosen
+    let name = "station-$id"
+    let k = Look { is_area, is_chosen, is_large: is_chosen && !is_area, is_on_route: column <= m.depth && n == c.at,
+        is_found: s.history.is_searching && s.history.found.contains(id)
+        is_near: v.hover_within(v.scope_id().child(name).child("in")) }
+    let w = words_of(s, id)
+    let most = if k.is_large { LARGE.w } else if is_area { MOST } else { MOST - PICTURE.w - 10.0 }
+    let label = std.num.min(std.f32.ceil(label_wide(mut v, w)) + 1.0, most)
+    let body = if k.is_large { LARGE.w } else if is_area { label } else { PICTURE.w + 10.0 + label }
+    let high = if k.is_large { LARGE.h + 8.0 + WORDS } else { PICTURE.h }
+    let wide = MARKER + BESIDE + body
+    let Placed { place, inside } = open_at(mut v, name, a.x - MARKER / 2.0 + wide, a.y(n) + high / 2.0, wide, high)
+    let fresh = v.style(ui.Style { fade_enter: s.now - c.since < 400 })
+    let all = v.open_row("all", ui.Box { h: .Fill, align: .Center, style: fresh })
+    marker(mut v, l, k, m.link(id).is_new, m.folded.contains_str(id))
+    // Not "beside": that is what the ground around a dialog is known by.
+    v.spacer("apart", .Fixed { pt: BESIDE }, .Fixed { pt: 1.0 })
+    if k.is_large {
+        v.col("body", ui.Box { w: .Fixed { pt: LARGE.w }, gap: 8.0 }) { mut v =>
+            picture(mut v, s, id, k)
+            label_of(mut v, l, w, most, k)
+        }
+    } else {
+        v.row("body", ui.Box { w: .Fixed { pt: body }, gap: 10.0, align: .Center }) { mut v =>
+            if !is_area { picture(mut v, s, id, k) }
+            label_of(mut v, l, w, most, k)
+        }
+    }
+    v.end(move all)
+    v.end(move inside)
+    // Only presses: with everything it would keep the wheel from the map.
+    v.on_input_masked(ui.InputMask.of(.Down), { move e => press(e, id) })
+    v.describe_label(name_of(s, id))
+    v.describe(if is_chosen { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
+    v.end(move place)
+}
+fn press(e: ui.InputEvent, id: str) -> ui.Reply<face.Msg> {
+    if e.kind is .Down { button, clicks } {
+        if button == .Left { return .Send(.History(if clicks == 2 { .Open(id.clone()) } else { .Choose(id.clone()) })) }
+    }
+    .Pass
+}
+
+fn marker(mut v: ui.View<face.Msg>, l: theme.Look, k: Look, is_new: bool, is_folded: bool) {
+    let edge = if k.is_found { if k.is_chosen { l.text } else { l.mark } } else if k.is_chosen { l.second }
+        else if k.is_on_route { l.accent } else { l.link }
+    let fill = if !k.is_chosen { l.canvas } else if k.is_found { l.mark } else { l.accent }
+    let is_diamond = is_new || is_folded
+    let scale: f32 = if !is_diamond { if k.is_chosen { 1.28 } else { 1.0 } } else if k.is_chosen { 1.12 }
+        else if is_new { 0.88 } else { 1.0 }
+    let size = MARKER * scale
+    let ground = kit.floor(l)
+    v.stack("marker", ui.Box { w: .Fixed { pt: MARKER }, h: .Fixed { pt: MARKER } }) { mut v =>
+        let round = ui.Rect.new((MARKER - size) / 2.0, (MARKER - size) / 2.0, size, size)
+        if k.is_chosen || k.is_found {
+            let share = if k.is_found && k.is_chosen { 0.03 } else { 0.02 }
+            let tint = if k.is_found { l.mark } else { l.accent }
+            let ink = kit.color(tint, thin(ground, tint, share))
+            for i in 1..7u64 { ring(mut v, round, i.to_f32() * if k.is_found { 2.3 } else { 1.6 }, ink) }
+        }
+        if k.is_found { ring(mut v, round, 3.0 * scale, kit.over(ground, l.mark, if k.is_chosen { 0.3 } else { 0.2 })) }
+            else if k.is_area && !k.is_chosen { ring(mut v, round, 3.0, kit.over(ground, l.accent, 0.12)) }
+        if is_diamond {
+            v.canvas("diamond", ui.Size { w: MARKER, h: MARKER }) { mut c, _ =>
+                diamond(mut c, size, kit.color(edge))
+                diamond(mut c, size - 4.0 * scale, kit.color(fill))
+            }
+        } else {
+            let _ = v.paint_rect(ui.PaintRect { at: round, fill: kit.color(fill), radius: size / 2.0, border_w: 2.0 * scale,
+                border_color: kit.color(edge) })
+        }
+    }
+    v.decorative()
+}
+/// How solid a color must be over another to look as if `share` of it was mixed in. The screen adds up light, which makes
+/// a bright glow on a dark ground much stronger than the number says.
+fn thin(ground: u32, tint: u32, share: f64) -> f32 {
+    let a = theme.luminance(ground)
+    let b = theme.luminance(tint)
+    if std.num.max(a - b, b - a) < 0.01 { return share.to_f32() }
+    ((theme.luminance(theme.mix(ground, tint, share)) - a) / (b - a)).to_f32()
+}
+fn ring(mut v: ui.View<face.Msg>, r: ui.Rect, out: f32, ink: ui.Color) {
+    let at = ui.Rect.new(r.x - out, r.y - out, r.w + out * 2.0, r.h + out * 2.0)
+    let _ = v.paint_rect(ui.PaintRect { at, fill: ink, radius: at.w / 2.0 })
+}
+/// A square on its corner: a stroke as thick as it is long. `size` is a side.
+fn diamond(mut c: ui.canvas.Ctx, size: f32, ink: ui.Color) {
+    let half = size * 0.3536
+    let middle = MARKER / 2.0
+    c.line(ui.canvas.Pt.new(middle - half, middle - half), ui.canvas.Pt.new(middle + half, middle + half),
+        ui.canvas.StrokeStyle { width: size, ink })
+}
+
+/// The picture of a page, else the icon of its site, else a globe.
+fn picture(mut v: ui.View<face.Msg>, s: face.State, id: str, k: Look) {
+    let l = s.look
+    let ground = kit.floor(l)
+    let size = if k.is_large { LARGE } else { PICTURE }
+    let radius: f32 = if k.is_large { 8.0 } else { 5.0 }
+    let small: f32 = if k.is_large { 32.0 } else { 18.0 }
+    let edge = if k.is_found { kit.color(l.mark) } else if k.is_large || k.is_near { kit.color(l.accent) }
+        else if k.is_on_route { kit.over(ground, l.accent, 0.55) } else { kit.over(ground, l.second, 0.16) }
+    let box = v.style(ui.Style { bg: .Some(kit.color(l.panel)), border: .Some(edge), border_w: 1.0, radius, clip_children: true })
+    let (preview, favicon): (str, str) = if s.trail.page(id) is .Some(n) { (n.preview.clone(), n.favicon.clone()) }
+        else { ("", "") }
+    let shown = s.picture(preview)
+    let icon = if preview == "" { s.picture(favicon) } else { ui.ImageId.none() }
+    v.stack("picture", ui.Box { w: .Fixed { pt: size.w }, h: .Fixed { pt: size.h } }) { mut v =>
+        if k.is_large {
+            // A wider box behind it, for the ring around it and its shadow.
+            let ring = v.style(ui.Style { bg: .Some(kit.over(ground, l.accent, 0.24)), radius: radius + 2.0, shadow_blur: 28.0,
+                shadow_dy: 10.0, shadow_alpha: 0.5 * l.depth })
+            v.row("behind", ui.Box { w: .Fixed { pt: size.w }, h: .Fixed { pt: size.h }, align: .Center, justify: .Center }) { mut v =>
+                v.rect("ring", ui.Box { w: .Fixed { pt: size.w + 4.0 }, h: .Fixed { pt: size.h + 4.0 }, style: ring })
+            }
+        }
+        v.row("frame", ui.Box { w: .Fixed { pt: size.w }, h: .Fixed { pt: size.h }, align: .Center, justify: .Center, style: box }) { mut v =>
+            if !shown.is_none() {
+                let round = v.style(ui.Style { radius: radius - 1.0 })
+                v.image_styled("page", ui.Size { w: size.w - 2.0, h: size.h - 2.0 }, shown, round)
+            } else if !icon.is_none() { v.image("site", ui.Size { w: small, h: small }, icon) } else if preview == "" {
+                kit.symbol(mut v, "none", "icon:earth", small, theme.mix(l.panel, l.link, 0.6))
+            }
+        }
+    }
+    v.decorative()
+}
+
+fn label_of(mut v: ui.View<face.Msg>, l: theme.Look, w: Words, room: f32, k: Look) {
+    let ink = if k.is_chosen { l.text } else if k.is_found { l.mark } else if k.is_near { l.text } else { l.second }
+    let title = kit.words(ink, TITLE, 16.0, ui.FACE_SEMIBOLD)
+    let site = kit.words(l.muted, kit.TINY, 16.0)
+    let small = kit.words(theme.mix(kit.floor(l), l.link, 0.68), 10.0, 16.4, kit.FACE_CODE)
+    let one = kit.cut(mut v, w.title, title.font, room)
+    let two = kit.cut(mut v, w.site, site.font, room)
+    let three = kit.cut(mut v, w.small, small.font, room)
+    let title_id = v.style(title)
+    let site_id = v.style(site)
+    let small_id = v.style(small)
+    v.col("label", ui.Box { w: .Hug, gap: 0.8 }) { mut v =>
+        v.text("title", one, title_id)
+        v.text("site", two, site_id)
+        v.text("visits", three, small_id)
+    }
+}
+
+// ---------- scroll bars ----------
+
+fn track(l: theme.Look) -> u32 { theme.mix(kit.floor(l), l.shade, 0.34 * l.depth.to_f64()) }
+fn scroll_bar(mut v: ui.View<face.Msg>, s: face.State, is_down: bool, long: f32) {
+    let l = s.look
+    let b = history_panel.bar(s, is_down)
+    let back = v.style(ui.Style { bg: .Some(kit.color(track(l))) })
+    let ink = kit.over(track(l), l.accent, 0.34)
+    let size = if is_down { ui.Size { w: history_panel.BAR, h: long } } else { ui.Size { w: long, h: history_panel.BAR } }
+    v.stack(if is_down { "down" } else { "side" }, ui.Box { w: .Fixed { pt: size.w }, h: .Fixed { pt: size.h }, style: back }) { mut v =>
+        let thumb = if is_down { ui.Rect.new(2.0, b.at + 1.0, 6.0, b.thumb - 2.0) }
+            else { ui.Rect.new(b.at + 1.0, 2.0, b.thumb - 2.0, 6.0) }
+        let _ = v.paint_rect(ui.PaintRect { at: thumb, fill: ink, radius: 3.0 })
+        v.canvas("arrows", size) { mut c, _ =>
+            arrow(mut c, is_down, 2.5, 7.0, ink)
+            arrow(mut c, is_down, long - 2.5, long - 7.0, ink)
+        }
+    }
+    v.on_drag { e =>
+        let at = if is_down { e.start_y - e.rect.y } else { e.start_x - e.rect.x }
+        let by = if is_down { e.y - e.start_y } else { e.x - e.start_x }
+        match e.kind {
+            .Start => .Some(.History(.Grip { is_down, at }))
+            .Move => .Some(.History(.Drag { is_down, by }))
+            _ => .Some(.History(.Drop))
+        }
+    }
+    v.decorative()
+}
+/// A small triangle with its point at `tip` along the bar.
+fn arrow(mut c: ui.canvas.Ctx, is_down: bool, tip: f32, foot: f32, ink: ui.Color) {
+    if is_down {
+        c.tri_solid(ui.canvas.Pt.new(5.0, tip), ui.canvas.Pt.new(1.8, foot), ui.canvas.Pt.new(8.2, foot), ink, 0)
+    } else {
+        c.tri_solid(ui.canvas.Pt.new(tip, 5.0), ui.canvas.Pt.new(foot, 1.8), ui.canvas.Pt.new(foot, 8.2), ink, 0)
+    }
+}

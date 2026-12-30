@@ -1,0 +1,384 @@
+/// What a site may use: camera, microphone, location and so on. The engine asks, Glub shows the question,
+/// and nothing is allowed until the user says so. Remembered choices live in the engine's profile.
+namespace permissions
+
+/// One site cannot fill the screen with questions.
+const MAX_WAITING: u64 = 8
+const SPARE_FOR: u64 = 10_000
+/// Wakes the message loop to close the spare page.
+const TIMER: u64 = 3
+const ALLOW: u64 = 1
+const DENY: u64 = 2
+
+/// What Glub can ask about, by the engine's number for it.
+fn permission_of(number: u64) -> Option<site.Permission> {
+    for p in site.REMEMBERED { if number_of(p) == number { return .Some(p) } }
+    if number == number_of(.Files) { .Some(.Files) } else { .None }
+}
+fn number_of(p: site.Permission) -> u64 {
+    match p {
+        .Microphone => 1
+        .Camera => 2
+        .Location => 3
+        .Notifications => 4
+        .Clipboard => 6
+        .Downloads => 7
+        .Files => 8
+        .Fonts => 10
+        .Midi => 11
+        .Windows => 12
+    }
+}
+
+pub struct Request {
+    id: u32
+    view: u32
+    /// The frame that asks, or 0 for the page itself.
+    frame: u32
+    /// The site that asks, and the site of the page it is in when that is another one.
+    origin: str
+    inside: str
+    kind: site.Permission
+    private: bool
+    can_remember: bool
+    /// The engine's objects, ours to let go.
+    args: u64
+    deferral: u64
+}
+fn shown(r: Request) -> site.Request {
+    site.Request { id: r.id.to_u64(), origin: r.origin.clone(), inside: r.inside.clone(), permission: r.kind, is_private: r.private, can_remember: r.can_remember }
+}
+/// One answer is enough for all of these.
+fn is_same(a: Request, b: Request) -> bool { a.view == b.view && a.origin == b.origin && a.kind == b.kind }
+
+/// An answer counts for as long as a page stays open. A site that was told "not now" cannot keep asking, and one
+/// that may use the camera is not asked about again each time.
+struct Answer { view: u32, origin: str, kind: site.Permission, allow: bool }
+/// Where a frame is now, and where it is going.
+struct Frame { at: str, going: str }
+/// A question about the profile that waits for a page of it.
+pub enum Wanted {
+    List
+    Set { origin: str, permission: site.Permission, decision: site.Decision }
+}
+@derive(Copy)
+struct Spare { view: u32, since: u64 }
+
+pub struct State {
+    waiting: Vec<Request>
+    next: u32
+    answers: Vec<Answer>
+    frames: Map<u32, Frame>
+    /// The questions on the screen.
+    shown: Vec<site.Request>
+    spare: Option<Spare>
+    wanting: Vec<Wanted>
+}
+pub fn new_state() -> State { State { waiting: [], next: 0, answers: [], frames: Map.new(), shown: [], spare: .None, wanting: [] } }
+
+fn number(a: glub.App) -> u32 {
+    glub.edit(a) { mut c =>
+        c.permissions.next += 1
+        c.permissions.next
+    }
+}
+
+/// `remember` must be false in private mode: otherwise the engine writes the answer to its profile.
+fn settle(args: u64, allow: bool, remember: bool) -> i32 needs { std.Unsafe, win.Win } {
+    let hr = com.call1(args, slot.ASKARGS_SET_STATE, if allow { ALLOW } else { DENY })
+    if hr < 0 { return hr }
+    view.set_on(args, slot.ASKARGS3_ID, slot.ASKARGS3_SET_SAVES_IN_PROFILE, if remember { 1 } else { 0 })
+}
+fn finish(r: Request, allow: bool, remember: bool) needs { std.Unsafe, win.Win } {
+    let _ = settle(r.args, allow, remember && r.can_remember)
+    let _ = com.call(r.deferral, slot.DEFER_COMPLETE)
+    com.release(r.deferral)
+    com.release(r.args)
+}
+
+/// Follow what a page and its frames ask for.
+pub fn watch(a: glub.App, v: view.View) needs { std.Unsafe, win.Win } fails { com.Refused } {
+    com.ok(com.on(a, v.wv, slot.WV_ADD_PERMISSION_REQUESTED, slot.ID_PERMISSION_REQUESTED_EVENT_HANDLER, .Frame { on: .Asked, view: v.id, frame: 0 }))?
+    let wv4 = com.query(v.wv, slot.WV4_ID)
+    let _ = com.on(a, wv4, slot.WV4_ADD_FRAME_CREATED, slot.ID_FRAME_CREATED_EVENT_HANDLER, .Frame { on: .Came, view: v.id, frame: 0 })
+    com.release(wv4)
+}
+/// A question from a frame has to go when the frame does, and has to name the frame's own site.
+fn watch_frame(a: glub.App, view: u32, o: u64) needs { std.Unsafe, win.Win } {
+    let id = number(a)
+    glub.edit(a) { mut c => c.permissions.frames.insert(id, Frame { at: "", going: "" }) }
+    let _ = com.on(a, o, slot.FRAME_ADD_DESTROYED, slot.ID_FRAME_DESTROYED_EVENT_HANDLER, .Frame { on: .Gone, view, frame: id })
+    listen(a, o, slot.FRAME2_ID, slot.FRAME2_ADD_NAVIGATION_STARTING, slot.ID_FRAME_NAVIGATION_STARTING_EVENT_HANDLER, .Frame { on: .Going, view, frame: id })
+    listen(a, o, slot.FRAME2_ID, slot.FRAME2_ADD_CONTENT_LOADING, slot.ID_FRAME_CONTENT_LOADING_EVENT_HANDLER, .Frame { on: .Arrived, view, frame: id })
+    listen(a, o, slot.FRAME3_ID, slot.FRAME3_ADD_PERMISSION_REQUESTED, slot.ID_FRAME_PERMISSION_REQUESTED_EVENT_HANDLER, .Frame { on: .Asked, view, frame: id })
+    listen(a, o, slot.FRAME7_ID, slot.FRAME7_ADD_FRAME_CREATED, slot.ID_FRAME_CHILD_FRAME_CREATED_EVENT_HANDLER, .Frame { on: .Came, view, frame: id })
+}
+fn listen(a: glub.App, o: u64, newer: com.Id, add: u64, handler: com.Id, move then: glub.Then) needs { std.Unsafe, win.Win } {
+    let n = com.query(o, newer)
+    let _ = com.on(a, n, add, handler, move then)
+    com.release(n)
+}
+
+@derive(Copy, Eq)
+pub enum On { Asked, Came, Gone, Going, Arrived }
+pub fn on_event(a: glub.App, on: On, view: u32, frame: u32, args: u64) -> i32 needs { std.Unsafe, win.Win } {
+    match on {
+        .Came => {
+            let o = com.object(args, slot.FRAMEARGS_FRAME)
+            watch_frame(a, view, o)
+            com.release(o)
+            0
+        }
+        .Gone => {
+            glub.edit(a) { mut c => { let _ = c.permissions.frames.remove(frame) } }
+            refuse(a, .FrameOf(frame))
+            0
+        }
+        .Going => {
+            let to = com.text(args, slot.NAVARGS_URI)
+            glub.edit(a) { mut c => if c.permissions.frames.lookup(frame) is .Some(f) { c.permissions.frames.insert(frame, Frame { at: f.at.clone(), going: to.clone() }) } }
+            0
+        }
+        .Arrived => {
+            glub.edit(a) { mut c => if c.permissions.frames.lookup(frame) is .Some(f) { c.permissions.frames.insert(frame, Frame { at: f.going.clone(), going: f.going.clone() }) } }
+            refuse(a, .FrameOf(frame))
+            0
+        }
+        .Asked => {
+            // Otherwise the page's own event asks the same question again.
+            if frame != 0 {
+                let hr = view_set_handled(args)
+                if hr < 0 { return hr }
+            }
+            ask(a, view, frame, args)
+        }
+    }
+}
+fn view_set_handled(args: u64) -> i32 needs { std.Unsafe, win.Win } { view.set_on(args, slot.ASKARGS2_ID, slot.ASKARGS2_SET_HANDLED, 1) }
+
+fn ask(a: glub.App, id: u32, frame: u32, args: u64) -> i32 needs { std.Unsafe, win.Win } {
+    let number_asked = com.number(args, slot.ASKARGS_PERMISSION_KIND).to_u32().to_u64()
+    // The engine has its own quiet rules for these two, and asking about them would only be noise: whether a page
+    // may start playing by itself, and other sensors.
+    if number_asked == 9 || number_asked == 5 { return 0 }
+    // From here on every way out that is not a clear yes is a no.
+    let hr = settle(args, false, false)
+    if hr < 0 { return hr }
+    let .Some(kind) = permission_of(number_asked) else { return 0 }
+    let .Some(v) = view.find(a, id) else { return 0 }
+    if glub.is_closing(a) { return 0 }
+    let .Some(top) = origin(page.url(v)) else { return 0 }
+    // A frame without an address of its own, such as a sandboxed one, has no site to name.
+    let asked = com.text(args, slot.ASKARGS_URI)
+    let at = glub.peek(a) { c => if c.permissions.frames.lookup(frame) is .Some(f) { f.at.clone() } else { "" } }
+    let .Some(from) = origin(if at.is_empty() || at == "about:blank" || at == "about:srcdoc" { asked.clone() } else { at }) else { return 0 }
+
+    let answered = glub.peek(a) { c =>
+        let said: Option<bool> = .None
+        for w in c.permissions.answers { if w.view == id && w.origin == from && w.kind == kind { said = .Some(w.allow) } }
+        said
+    }
+    if answered is .Some(allow) { return settle(args, allow, false) }
+    let many = glub.peek(a) { c =>
+        let n: u64 = 0
+        for r in c.permissions.waiting { if r.view == id { n += 1 } }
+        n
+    }
+    if many >= MAX_WAITING { return 0 }
+    let deferral = com.object(args, slot.ASKARGS_GET_DEFERRAL)
+    if deferral == 0 { return com.FAILED }
+    com.add_ref(args)
+    let inside = if from == top { "" } else { top }
+    let private = view.private_of(a, id).is_some()
+    // The engine remembers for the page's site, so an answer to a guest inside it must not be kept.
+    let can_remember = kind != .Files && !private && inside == ""
+    let r = Request { id: number(a), view: id, frame, origin: from, inside, kind, private, can_remember, args, deferral }
+    glub.edit(a) { mut c => c.permissions.waiting.push(r.clone()) }
+    sync(a)
+    0
+}
+
+/// Show the questions of the pages on screen. The others wait until their page is.
+pub fn sync(a: glub.App) needs { std.Unsafe, win.Win } {
+    let waiting = glub.peek(a) { c => c.permissions.waiting.clone() }
+    let now: Vec<site.Request> = []
+    for n in 0..waiting.len() {
+        let r = waiting[n].clone()
+        let asked_before = false
+        for o in 0..n { if is_same(waiting[o], r) { asked_before = true } }
+        if view.is_visible(a, r.view) && !asked_before { now.push(shown(r)) }
+    }
+    let same = glub.peek(a) { c => c.permissions.shown == now }
+    if same { return }
+    glub.edit(a) { mut c => c.permissions.shown = now.clone() }
+    glub.tell(a, .Requests(now))
+}
+/// Alt+P belongs to Glub only while there is a question to answer.
+pub fn is_asking(a: glub.App) -> bool { glub.peek(a) { c => !c.permissions.shown.is_empty() } }
+
+pub fn answer(a: glub.App, id: u64, said: site.Answer) needs { std.Unsafe, win.Win } {
+    let found: Option<Request> = .None
+    let waiting = glub.peek(a) { c => c.permissions.waiting.clone() }
+    for r in waiting { if r.id.to_u64() == id { found = .Some(r.clone()) } }
+    let .Some(r) = found else { return }
+    let allow = said == .Once || said == .Always
+    let remember = said == .Always || said == .Never
+    glub.edit(a) { mut c =>
+        c.permissions.answers.retain({ w => !(w.view == r.view && w.origin == r.origin && w.kind == r.kind) })
+        c.permissions.answers.push(Answer { view: r.view, origin: r.origin.clone(), kind: r.kind, allow })
+    }
+    // The same question may have been asked twice in a row.
+    let same = pull(a, .SameAs(r.clone()))
+    for o in same { if o.id != r.id { finish(o, allow, false) } }
+    finish(r, allow, remember)
+    sync(a)
+    if remember { glub.tell(a, .PermissionsChanged) }
+}
+
+/// Which questions go.
+pub enum Which { All, PageOf(u32), FrameOf(u32), SameAs(Request) }
+fn is_in(r: Request, which: Which) -> bool {
+    match which {
+        .All => true
+        .PageOf(id) => r.view == id
+        .FrameOf(id) => r.frame == id
+        .SameAs(o) => is_same(r, o)
+    }
+}
+/// Take these off the list.
+fn pull(a: glub.App, which: Which) -> Vec<Request> {
+    let all = glub.edit(a) { mut c => std.mem.replace(mut c.permissions.waiting, []) }
+    let out: Vec<Request> = []
+    for r in all { if is_in(r, which) { out.push(r.clone()) } else { glub.edit(a) { mut c => c.permissions.waiting.push(r.clone()) } } }
+    out
+}
+fn refuse(a: glub.App, which: Which) needs { std.Unsafe, win.Win } {
+    for r in pull(a, which) { finish(r, false, false) }
+    sync(a)
+}
+/// The page is gone or shows something else, so its questions and answers are over.
+pub fn page_gone(a: glub.App, id: u32) needs { std.Unsafe, win.Win } {
+    glub.edit(a) { mut c => c.permissions.answers.retain({ w => w.view != id }) }
+    refuse(a, .PageOf(id))
+}
+pub fn refuse_all(a: glub.App) needs { std.Unsafe, win.Win } { refuse(a, .All) }
+
+// ---------- remembered choices ----------
+
+/// Tells every remembered choice.
+pub fn remembered(a: glub.App) needs { std.Unsafe, win.Win } { with_profile(a, .List) }
+/// Changes or forgets (`Ask`) a remembered choice.
+pub fn remember(a: glub.App, origin: str, permission: site.Permission, decision: site.Decision) needs { std.Unsafe, win.Win } {
+    // The new choice counts from now on, also for pages that were already told something else.
+    glub.edit(a) { mut c => c.permissions.answers.retain({ w => w.origin != origin || w.kind != permission }) }
+    with_profile(a, .Set { origin: origin.clone(), permission, decision })
+}
+
+/// Remembered choices belong to the profile of normal pages, and only a page of it leads there.
+fn with_profile(a: glub.App, wanted: Wanted) needs { std.Unsafe, win.Win } {
+    glub.edit(a) { mut c => c.permissions.wanting.push(wanted.clone()) }
+    find_profile(a)
+}
+/// Answer what waits for a profile. Also called whenever a page has just come to be: Glub asks about
+/// its first page before that page exists. On the start page none is coming, so one is opened out of sight.
+pub fn find_profile(a: glub.App) needs { std.Unsafe, win.Win } {
+    let nothing = glub.peek(a) { c => c.permissions.wanting.is_empty() }
+    if nothing { return }
+    if privacy.any_page(a) is .Some(v) {
+        let wanting = glub.edit(a) { mut c => std.mem.replace(mut c.permissions.wanting, []) }
+        for w in wanting {
+            let profile = privacy.profile_of(v.wv)
+            let profile4 = com.query(profile, slot.PROFILE4_ID)
+            com.release(profile)
+            look(a, profile4, w)
+            com.release(profile4)
+        }
+        return
+    }
+    let none_coming = glub.peek(a) { c => c.pending.is_empty() }
+    if none_coming { glub.create_view(a, glub.next_popup(a), .None, .Spare) }
+}
+/// Whoever asked gets an answer through the callback, also when the engine refuses: it lets go of it then.
+fn look(a: glub.App, profile4: u64, w: Wanted) needs { std.Unsafe, win.Win } {
+    match w {
+        .List => {
+            let done = com.handler(a, slot.ID_GET_NON_DEFAULT_PERMISSION_SETTINGS_COMPLETED_HANDLER, .Listed)
+            let _ = com.call1(profile4, slot.PROFILE4_GET_NON_DEFAULT_PERMISSION_SETTINGS, done)
+            com.release(done)
+        }
+        .Set { origin, permission, decision } => {
+            let done = com.handler(a, slot.ID_SET_PERMISSION_STATE_COMPLETED_HANDLER, .Ended(.PermissionSet { origin: origin.clone(), permission }))
+            let text = com.lend(origin)
+            let state = match decision { .Ask => 0, .Allow => ALLOW, .Block => DENY }
+            let _ = com.call4(profile4, slot.PROFILE4_SET_PERMISSION_STATE, number_of(permission), text, state, done)
+            win.Win.free(text)
+            com.release(done)
+        }
+    }
+}
+pub fn on_set(a: glub.App, origin: str, permission: site.Permission, ok: bool) {
+    glub.tell(a, .PermissionSet { origin: origin.clone(), permission, ok })
+    glub.tell(a, .PermissionsChanged)
+}
+/// `list` is the engine's, or 0.
+pub fn on_listed(a: glub.App, list: u64) needs { std.Unsafe, win.Win } {
+    let out: Vec<site.Remembered> = []
+    let n = com.number(list, slot.ASKEDLIST_COUNT).to_u32()
+    for i in 0..n.to_u64() {
+        let to = win.Win.alloc(8)
+        win.store(to, 0, 0)
+        let _ = com.call2(list, slot.ASKEDLIST_GET_VALUE_AT_INDEX, i, to)
+        let s = win.load(to, 0)
+        win.Win.free(to)
+        if describe(s) is .Some(r) { out.push(r) }
+        com.release(s)
+    }
+    glub.tell(a, .Remembered(out))
+}
+fn describe(s: u64) -> Option<site.Remembered> needs { std.Unsafe, win.Win } {
+    let .Some(permission) = permission_of(com.number(s, slot.ASKED_PERMISSION_KIND).to_u32().to_u64()) else { return .None }
+    let .Some(origin) = origin(com.text(s, slot.ASKED_PERMISSION_ORIGIN)) else { return .None }
+    let state = com.number(s, slot.ASKED_PERMISSION_STATE).to_u32().to_u64()
+    if permission == .Files || state != ALLOW && state != DENY { return .None }
+    .Some(site.Remembered { origin, permission, is_allowed: state == ALLOW })
+}
+
+/// The unseen page that was only opened to reach the profile is there.
+pub fn on_spare(a: glub.App, id: u32) needs { win.Win } {
+    let since = win.Win.now()
+    glub.edit(a) { mut c => c.permissions.spare = .Some(Spare { view: id, since }) }
+    let _ = win.Win.set_timer(a.hwnd, TIMER, 1000, 0)
+}
+pub fn tidy_up(a: glub.App) needs { std.Unsafe, win.Win } {
+    let spare = glub.peek(a) { c => c.permissions.spare }
+    let .Some(s) = spare else { return }
+    if win.Win.now() - s.since <= SPARE_FOR { return }
+    glub.edit(a) { mut c => c.permissions.spare = .None }
+    let _ = win.Win.kill_timer(a.hwnd, TIMER)
+    if view.find(a, s.view) is .Some(v) { glub.close_view(a, v) }
+}
+
+/// Release the engine's objects before the process ends.
+pub fn let_go(a: glub.App) needs { std.Unsafe, win.Win } {
+    for r in pull(a, .All) {
+        com.release(r.deferral)
+        com.release(r.args)
+    }
+}
+
+/// "https://name:port" of a web address, without a port that goes without saying.
+pub fn origin(url: str) -> Option<str> {
+    let at = try url.find("://")
+    let .Some(colon) = at.ok() else { return .None }
+    let scheme = std.text.ascii_lower_str(url[0..colon].clone())
+    if scheme != "http" && scheme != "https" { return .None }
+    let start = colon + 3
+    let end = start
+    while end < url.len() && url.byte(end) != '/' && url.byte(end) != '\\' && url.byte(end) != '?' && url.byte(end) != '#' { end += 1 }
+    for i in start..end { if url.byte(i) == '@' { start = i + 1 } }
+    let named = url[start..end].clone()
+    let host = std.text.lower(named)
+    let usual = if scheme == "https" { ":443" } else { ":80" }
+    if host.ends_with(usual) { host = host[0..host.len() - usual.len()].clone() }
+    if host.is_empty() { .None } else { .Some("$scheme://$host") }
+}

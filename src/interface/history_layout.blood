@@ -1,0 +1,264 @@
+/// The history as a map of routes: which stations it shows, where they are, and which one is chosen.
+///
+/// A station is a page or a Workspace. The map has a column for every step from the Workspaces to the chosen station,
+/// each with that step's neighbors, and one more with the pages it led to. A column knows where its middle station is
+/// and how many it has, so nothing here grows with the pages that are out of sight.
+namespace history_layout
+
+pub const COLUMN: f32 = 360.0
+pub const ROW: f32 = 78.0
+/// More room above and below the chosen page, whose picture is larger.
+pub const APART: f32 = 58.0
+const SIDE: f32 = 760.0
+const EDGE: f32 = 96.0
+const WORKSPACE: str = "workspace:"
+
+@derive(Eq)
+pub struct Column {
+    /// The station all of it came from, or "" for the Workspaces.
+    from: str
+    /// The one that is level with it: a step to the chosen station, the chosen one, or the first page it led to.
+    at: u64 = 0
+    count: u64 = 0
+    is_apart: bool = false
+    /// When it came. Its stations fade in then, and not when they are scrolled to.
+    since: i64 = 0
+}
+/// How often a page was opened from the one before it, and whether that ever opened a tile of its own.
+@derive(Copy, Eq)
+pub struct Link { count: u64 = 0, is_new: bool = false }
+@derive(Copy, Eq)
+struct Stamp { pages: u64 = 0, next: u64 = 0, areas: u64 = 0, visits: u64 = 0, last: i64 = 0 }
+
+pub struct Map {
+    model: history_map.Model = history_map.Model {}
+    links: std.Map<str, Link> = std.Map.new()
+    columns: Vec<Column> = []
+    /// The chosen station, or "" when there is none, and the column it is in.
+    chosen: str = ""
+    depth: u64 = 0
+    /// The stations whose pages are hidden, with how many that are.
+    folded: std.Map<str, u64> = std.Map.new()
+    /// The largest number of stations a column can have.
+    most: u64 = 1
+    stamp: Stamp = Stamp {}
+}
+
+pub fn workspace(area: str) -> str { "$WORKSPACE$area" }
+/// The Workspace this station stands for, or "" for a page.
+pub fn area_of(id: str) -> str { if id.starts_with(WORKSPACE) { id[WORKSPACE.len()..].clone() } else { "" } }
+
+fn stamp_of(s: trail.State, v: visits.State) -> Stamp {
+    // A full list of visits stays as long as it is, but its last one is another.
+    let count = v.events.len()
+    let last = if count == 0 { 0 } else { v.events[count - 1].at }
+    Stamp { pages: s.nodes.len(), next: s.next_node.to_u64(), areas: s.area_ids.len(), visits: count, last }
+}
+/// The map with the page in use chosen.
+pub fn open(s: trail.State, v: visits.State, now: i64) -> Map {
+    let m = Map {}
+    m.read(s, v, now)
+    m
+}
+/// Reads everything again if pages or visits have come or gone. False when nothing did.
+pub fn Map.refresh(mut m: Map, s: trail.State, v: visits.State, now: i64) -> bool {
+    if stamp_of(s, v) == m.stamp { return false }
+    m.read(s, v, now)
+    true
+}
+fn Map.read(mut m: Map, s: trail.State, v: visits.State, now: i64) {
+    m.stamp = stamp_of(s, v)
+    m.model = history_map.build(s)
+    m.most = std.num.max(m.model.groups.len(), 1)
+    for g in m.model.groups { m.most = std.num.max(m.most, g.pages.len()) }
+    for e in m.model.entries.values_view() { m.most = std.num.max(m.most, e.children.len()) }
+    m.links = std.Map.new()
+    for i in 0..v.events.len() {
+        let e: view visits.Visit = v.events[i]
+        if e.from == "" || e.page == "" || e.from == e.page { continue }
+        let .Some(entry) = m.model.entries.get_view_str(e.page) else { continue }
+        if entry.parent != e.from { continue }
+        let old = m.link(e.page)
+        m.links.insert(e.page.clone(), Link { count: old.count + 1, is_new: old.is_new || e.how == .Branch || e.how == .Popup })
+    }
+    let folded = [id.clone() for id in m.folded.keys_view()]
+    m.folded = std.Map.new()
+    for id in folded { if m.children(id) > 0 { m.folded.insert(id.clone(), m.below(id)) } }
+    if m.chosen == "" || !m.has(m.chosen) {
+        m.chosen = if m.model.entries.contains_str(s.active) { s.active.clone() } else if m.model.groups.is_empty() { "" }
+            else { workspace(m.model.groups[0].area) }
+    }
+    m.lay(now)
+}
+
+// What is in it.
+
+fn Map.has(m: Map, id: str) -> bool {
+    if m.model.entries.contains_str(id) { return true }
+    let area = area_of(id)
+    area != "" && m.model.groups.any({ g => g.area == area })
+}
+fn Map.group(m: Map, area: str) -> Option<view history_map.Group> {
+    for i in 0..m.model.groups.len() { if m.model.groups[i].area == area { return .Some(m.model.groups[i]) } }
+    .None
+}
+/// How many pages this station led to. For "" how many Workspaces there are.
+pub fn Map.children(m: Map, id: str) -> u64 {
+    if id == "" { return m.model.groups.len() }
+    if m.model.entries.get_view_str(id) is .Some(e) { return e.children.len() }
+    if m.group(area_of(id)) is .Some(g) { g.pages.len() } else { 0 }
+}
+/// One of them.
+pub fn Map.child(m: Map, id: str, i: u64) -> str {
+    if i >= m.children(id) { return "" }
+    if id == "" { return workspace(m.model.groups[i].area) }
+    if m.model.entries.get_view_str(id) is .Some(e) { return e.children[i].clone() }
+    if m.group(area_of(id)) is .Some(g) { g.pages[i].clone() } else { "" }
+}
+fn Map.place_of(m: Map, from: str, id: str) -> u64 {
+    if from == "" { return m.model.groups.find_index({ g => g.area == area_of(id) }) ?? 0 }
+    if m.model.entries.get_view_str(from) is .Some(e) { return e.children.find_index({ c => c == id }) ?? 0 }
+    if m.group(area_of(from)) is .Some(g) { g.pages.find_index({ c => c == id }) ?? 0 } else { 0 }
+}
+/// The station before this one, or "" for a Workspace.
+pub fn Map.before(m: Map, id: str) -> str {
+    let .Some(e) = m.model.entries.get_view_str(id) else { return "" }
+    if e.parent == "" { workspace(e.area) } else { e.parent.clone() }
+}
+/// How it was opened from the page before it.
+pub fn Map.link(m: Map, id: str) -> Link { m.links.get_cloned_str(id) ?? Link {} }
+/// How many pages came of this one, over all steps.
+fn Map.below(m: Map, id: str) -> u64 {
+    let n: u64 = 0
+    let left: Vec<str> = [id.clone()]
+    while left.len() > 0 {
+        let next = left.pop() ?? break
+        for i in 0..m.children(next) {
+            left.push(m.child(next, i))
+            n += 1
+        }
+    }
+    n
+}
+/// The stations from the Workspace to the chosen one.
+pub fn Map.path(m: Map, i: u64) -> str { m.child(m.columns[i].from, m.columns[i].at) }
+
+// Where it is.
+
+fn Map.lay(mut m: Map, now: i64) {
+    let path: Vec<str> = []
+    let id = m.chosen.clone()
+    while id != "" {
+        let before = m.before(id)
+        path.push(id)
+        id = before
+    }
+    path.reverse()
+    let columns: Vec<Column> = []
+    for i in 0..path.len() {
+        let from = if i == 0 { "" } else { path[i - 1].clone() }
+        let is_apart = i + 1 == path.len() && area_of(path[i]) == ""
+        columns.push(Column { at: m.place_of(from, path[i]), count: m.children(from), from, is_apart })
+    }
+    if path.len() > 0 && !m.folded.contains_str(m.chosen) && m.children(m.chosen) > 0 {
+        columns.push(Column { from: m.chosen.clone(), count: m.children(m.chosen) })
+    }
+    for i in 0..columns.len() {
+        columns[i].since = if i < m.columns.len() && m.columns[i].from == columns[i].from { m.columns[i].since } else { now }
+    }
+    m.columns = columns
+    m.depth = if path.is_empty() { 0 } else { path.len() - 1 }
+}
+pub fn Map.width(m: Map) -> f32 {
+    let more = if m.columns.is_empty() { 0 } else { m.columns.len() - 1 }
+    std.num.max(1120.0, SIDE * 2.0 + more.to_f32() * COLUMN + 260.0)
+}
+/// The same whatever is chosen, so that the map does not jump.
+pub fn Map.height(m: Map) -> f32 { std.num.max(680.0, ((m.most - 1).to_f32() * ROW + APART + EDGE) * 2.0) }
+pub fn column_x(i: u64) -> f32 { SIDE + i.to_f32() * COLUMN }
+/// How far a station is below the middle of the map. `at` is the station in the middle, and `apart` is how much of the
+/// larger picture is there, from 0 to 1. While the map moves both are between two numbers.
+pub fn offset(i: u64, at: f32, apart: f32) -> f32 {
+    let away = i.to_f32() - at
+    away * ROW + std.num.max(-1.0, std.num.min(1.0, away)) * APART * apart
+}
+
+// Going through it.
+
+pub fn Map.choose(mut m: Map, id: str, now: i64) {
+    if !m.has(id) { return }
+    m.chosen = id.clone()
+    m.lay(now)
+}
+/// To the one below, or above. It stops at the ends.
+pub fn Map.step(mut m: Map, is_down: bool, now: i64) {
+    if m.columns.is_empty() { return }
+    let c = m.columns[m.depth].clone()
+    if is_down && c.at + 1 < c.count { m.choose(m.child(c.from, c.at + 1), now) }
+    if !is_down && c.at > 0 { m.choose(m.child(c.from, c.at - 1), now) }
+}
+pub fn Map.go_back(mut m: Map, now: i64) {
+    let before = m.before(m.chosen)
+    if before != "" { m.choose(before, now) }
+}
+/// To the first page it led to. Hidden ones are only shown.
+pub fn Map.go_on(mut m: Map, now: i64) {
+    if m.children(m.chosen) == 0 { return }
+    if m.folded.contains_str(m.chosen) { m.fold(now) } else { m.choose(m.child(m.chosen, 0), now) }
+}
+/// Hides what the chosen station led to, or shows it again.
+pub fn Map.fold(mut m: Map, now: i64) {
+    if m.chosen == "" || m.children(m.chosen) == 0 { return }
+    if m.folded.shift_remove(m.chosen).is_none() { m.folded.insert(m.chosen.clone(), m.below(m.chosen)) }
+    m.lay(now)
+}
+/// The first page of every branch with these words in its name, its address or the name of its Workspace.
+pub fn Map.find(m: Map, s: trail.State, query: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let needle = address.trim(query).lower()
+    if needle == "" { return out }
+    for g in m.model.groups {
+        let title = if s.areas.get_view_str(g.area) is .Some(a) { a.title.clone() } else { "" }
+        for id in g.pages {
+            let .Some(n) = s.page(id) else { continue }
+            if "${n.title} ${n.url} ${host(n.url)} $title".lower().contains(needle) { out.push(id.clone()) }
+        }
+    }
+    out
+}
+
+// What is written at a station.
+
+pub fn host(url: str) -> str {
+    let name = if (try std.url.parse(url)) is .Ok(u) {
+        address.without_www(u.host)
+    } else {
+        let rest = if url.starts_with("https://") { url[8..].clone() }
+            else if url.starts_with("http://") { url[7..].clone() } else { url.clone() }
+        rest[0..rest.find("/") ?? rest.len()].clone()
+    }
+    if name == "" { "New page" } else { name }
+}
+/// The date and time on the clock of this PC.
+fn clock(at: i64) -> std.time.DateTime {
+    let t = std.time.Timestamp { ns: at * 1_000_000 }
+    std.time.at_offset(t, (try std.sys.win_zone_offset(t)).ok() ?? 0)
+}
+fn time(t: std.time.DateTime) -> str {
+    let hour = t.time.hour.to_u64() % 12
+    let minute = t.time.minute.to_u64()
+    "${if hour == 0 { 12 } else { hour }}:${if minute < 10 { "0" } else { "" }}$minute ${if t.time.hour < 12 { "AM" } else { "PM" }}"
+}
+/// "Today 4:37 PM", for example.
+pub fn when(at: i64, now: i64) -> str {
+    let t = clock(at)
+    let today = clock(now).date
+    if t.date == today { return "Today ${time(t)}" }
+    if t.date == std.time.add_days(today, -1) { return "Yesterday ${time(t)}" }
+    "${std.time.month_short(t.date.month)} ${t.date.day.to_u64()} ${time(t)}"
+}
+/// "Jul 19, 2026, 4:37 PM", for example.
+pub fn when_in_full(at: i64) -> str {
+    let t = clock(at)
+    "${std.time.month_short(t.date.month)} ${t.date.day.to_u64()}, ${t.date.year}, ${time(t)}"
+}

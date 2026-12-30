@@ -1,0 +1,180 @@
+/// Moving and sizing the window with the keyboard. The window itself moves, until it is kept or put back.
+namespace placing
+
+/// How far one press goes, at 100% scaling. A side of the monitor closer than half of that attracts the window.
+const STEP: i32 = 40
+
+@derive(Copy, Eq)
+pub enum Edge { First, Last }
+/// Along one axis: from where to where the window is, or the monitor.
+@derive(Copy, Eq)
+pub struct Span { first: i32, last: i32 }
+
+@derive(Copy)
+pub struct Placing {
+    rect: win.Rect
+    placement: win.Placement
+    zoomed: bool
+    /// The edges that sizing moves, across and down. They stay the same until the window is moved: a key held
+    /// down would otherwise grow the window to the side of the monitor and then shrink it from the other edge.
+    across: Option<Edge>
+    down: Option<Edge>
+}
+
+fn distance(a: i32, b: i32) -> i32 { if a > b { a - b } else { b - a } }
+fn attracted(s: Span, within: Span, reach: i32) -> Span {
+    let size = s.last - s.first
+    if distance(s.first, within.first) < reach { return Span { first: within.first, last: within.first + size } }
+    if distance(within.last, s.last) < reach { return Span { first: within.last - size, last: within.last } }
+    s
+}
+pub fn moved(s: Span, within: Span, by: i32) -> Span {
+    let size = std.num.min(s.last - s.first, within.last - within.first)
+    let start = std.num.clamp(s.first + by, within.first, within.last - size)
+    attracted(Span { first: start, last: start + size }, within, distance(by, 0) / 2)
+}
+/// The last edge, unless that one is at the side of the monitor and the first one is not. Between two sides it is
+/// the edge that can go that way.
+pub fn edge(s: Span, within: Span, by: i32) -> Edge {
+    let at_last = s.last >= within.last
+    if at_last && (s.first > within.first || by > 0) { .First } else { .Last }
+}
+pub fn sized(s: Span, within: Span, smallest: i32, by: i32, edge: Edge) -> Span {
+    let now = moved(s, within, 0)
+    let least = std.num.min(smallest, now.last - now.first)
+    let reach = distance(by, 0) / 2
+    match edge {
+        .First => {
+            let to = std.num.clamp(now.first + by, within.first, now.last - least)
+            Span { first: if distance(to, within.first) < reach { within.first } else { to }, last: now.last }
+        }
+        .Last => {
+            let to = std.num.clamp(now.last + by, now.first + least, within.last)
+            Span { first: now.first, last: if distance(to, within.last) < reach { within.last } else { to } }
+        }
+    }
+}
+fn middle(s: Span, within: Span) -> Span {
+    let size = s.last - s.first
+    let first = within.first + (within.last - within.first - size) / 2
+    Span { first, last: first + size }
+}
+
+fn across_of(r: win.Rect) -> Span { Span { first: r.left, last: r.right } }
+fn down_of(r: win.Rect) -> Span { Span { first: r.top, last: r.bottom } }
+fn rect_from(x: Span, y: Span) -> win.Rect { win.Rect { left: x.first, top: y.first, right: x.last, bottom: y.last } }
+
+/// 0x14: it keeps its place among the other windows, and does not come forward.
+pub fn put(window: u64, r: win.Rect) needs { win.Win } { let _ = win.Win.set_window_pos(window, 0, r.left, r.top, r.right - r.left, r.bottom - r.top, 0x14) }
+/// Whether Windows plays its film when the window is restored or maximized. One that jumps should not.
+pub fn film(window: u64, on: bool) needs { win.Win } {
+    let off: u32 = if on { 0 } else { 1 }
+    let _ = win.Win.window_attribute(window, 3, [off], 4)
+}
+
+/// Returns how large the window is then, or None when there was nothing to do.
+pub fn act(a: glub.App, what: placement.Step) -> Option<[i64; 2]> needs { win.Win } {
+    let hwnd = a.hwnd
+    let zoomed = win.Win.is_zoomed(hwnd) != 0
+    if what == .Start {
+        let placement = window.blank_placement()
+        if win.Win.get_placement(hwnd, mut placement) == 0 { return .None }
+        let rect = window.rect_of(hwnd)
+        keep(a, .Some(Placing { rect, placement, zoomed, across: .None, down: .None }))
+        return .Some(size(hwnd))
+    }
+    let .Some(p) = glub.peek(a) { c => c.placing } else { return .None }
+    let .Some(monitor) = monitors.of(hwnd) else { return .None }
+    let work = monitor.work
+    let step = STEP * monitor.dpi / 96
+    match what {
+        .Look => return .Some(size(hwnd))
+        .Size(way) => {
+            let by = signed(step, way)
+            // A maximized window becomes one of the same size, and gets smaller from there.
+            let now = if zoomed { work } else { window.rect_of(hwnd) }
+            let x = across_of(now)
+            let y = down_of(now)
+            let least = smallest(hwnd)
+            if is_across(way) {
+                let which = p.across ?? edge(x, across_of(work), by)
+                p.across = .Some(which)
+                x = sized(x, across_of(work), least.x, by, which)
+            } else {
+                let which = p.down ?? edge(y, down_of(work), by)
+                p.down = .Some(which)
+                y = sized(y, down_of(work), least.y, by, which)
+            }
+            let r = rect_from(x, y)
+            if zoomed {
+                film(hwnd, false)
+                let _ = win.Win.show_window(hwnd, 9)
+                put(hwnd, r)
+                film(hwnd, true)
+            } else if r != now { put(hwnd, r) }
+        }
+        .Move(_) | .Center => {
+            p.across = .None
+            p.down = .None
+            if zoomed {
+                film(hwnd, false)
+                let _ = win.Win.show_window(hwnd, 9)
+                film(hwnd, true)
+            }
+            let now = window.rect_of(hwnd)
+            let x = moved(across_of(now), across_of(work), 0)
+            let y = moved(down_of(now), down_of(work), 0)
+            if what is .Move(way) {
+                let by = signed(step, way)
+                if is_across(way) { x = moved(x, across_of(work), by) } else { y = moved(y, down_of(work), by) }
+            } else {
+                x = middle(x, across_of(work))
+                y = middle(y, down_of(work))
+            }
+            let r = rect_from(x, y)
+            if r != now { put(hwnd, r) }
+        }
+        .Fill => {
+            p.across = .None
+            p.down = .None
+            let _ = win.Win.show_window(hwnd, if zoomed { 9 } else { 3 })
+        }
+        .Undo => {
+            keep(a, .None)
+            // Its monitor can have been unplugged in the meantime.
+            if win.Win.monitor_at(p.rect, 0) == 0 { return .Some(size(hwnd)) }
+            // 4: shown, without coming forward.
+            let normal = win.Placement { show: 4, flags: 0, ..p.placement }
+            film(hwnd, false)
+            // On another scaling, the first call only brings it there: Windows then proposes a size of its own.
+            for _ in 0..2u64 { let _ = win.Win.set_placement(hwnd, normal) }
+            if p.zoomed { let _ = win.Win.show_window(hwnd, 3) } else { put(hwnd, p.rect) }
+            film(hwnd, true)
+            return .Some(size(hwnd))
+        }
+        .Keep | .Start => {
+            keep(a, .None)
+            return .Some(size(hwnd))
+        }
+    }
+    keep(a, .Some(p))
+    .Some(size(hwnd))
+}
+fn is_across(way: trail.Way) -> bool { way == .Left || way == .Right }
+fn signed(step: i32, way: trail.Way) -> i32 { if way == .Left || way == .Up { -step } else { step } }
+fn keep(a: glub.App, p: Option<Placing>) { glub.edit(a) { mut c => c.placing = p } }
+
+/// As large as it looks, so without the scaling.
+fn size(hwnd: u64) -> [i64; 2] needs { win.Win } {
+    let r = window.rect_of(hwnd)
+    let dpi = std.num.max(win.Win.window_dpi(hwnd), 96).to_i32()
+    [((r.right - r.left) * 96 / dpi).to_i64(), ((r.bottom - r.top) * 96 / dpi).to_i64()]
+}
+
+/// Never larger than the monitor: an upright one with large text is narrower than 920.
+pub fn smallest(hwnd: u64) -> win.Point needs { win.Win } {
+    let dpi = win.Win.window_dpi(hwnd).to_i32()
+    let least = win.Point { x: 920 * dpi / 96, y: 620 * dpi / 96 }
+    if monitors.of(hwnd) is .Some(m) { least = win.Point { x: std.num.min(least.x, m.work.right - m.work.left), y: std.num.min(least.y, m.work.bottom - m.work.top) } }
+    least
+}

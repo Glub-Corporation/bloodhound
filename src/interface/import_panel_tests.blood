@@ -1,0 +1,245 @@
+namespace import_panel.tests
+
+fn link(title: str) -> trail.PlannedPage { trail.PlannedPage { title: title.clone(), url: "https://${title.lower()}.test/" } }
+fn folder(title: str, links: Vec<trail.PlannedPage>, folders: Vec<import_model.Raw>) -> import_model.Raw {
+    import_model.Raw { title: title.clone(), links: links.clone(), folders: folders.clone() }
+}
+/// Mail, Recipes with Bread in it, Trip and 60 of News, and one that is no web page.
+fn bookmarks_of() -> import_model.Found {
+    let news = [link("News$i") for i in 0..60u64]
+    let script = trail.PlannedPage { title: "Script", url: "javascript:alert(1)" }
+    let bar = folder("Bookmarks bar", [link("Mail"), script], [
+        folder("Recipes", [link("Soup"), link("Cake")], [folder("Bread", [link("Rye")], [])])
+        folder("Trip", [link("Map"), link("Hotel")], [])
+        folder("News", news, [])
+    ])
+    import_model.Found { folders: [import_model.Raw { is_container: true, ..bar }] }
+}
+const CHROME: str = "Chrome/Default"
+const EDGE: str = "Edge/Profile 2"
+fn sources() -> ask.Heard {
+    .BookmarkSources([
+        import_panel.Source { id: CHROME, browser: "Chrome", profile: "Default", changed_on: "Dec 29, 2026" }
+        import_panel.Source { id: EDGE, browser: "Edge", profile: "Profile 2", changed_on: "" }
+    ])
+}
+fn from(source: str, found: import_model.Found) -> ask.Heard { .Bookmarks { source: source.clone(), found: found.clone() } }
+fn file(name: str, text: str) -> ask.Heard { .BookmarkFile(import_model.File { name: name.clone(), text: text.clone() }) }
+struct Look { w: ui.Scene<face.Msg>, s: face.State }
+fn start(has_sources: bool = true) -> Look {
+    let s = face.new_state()
+    s.is_ready = true
+    s.now = 1_000_000
+    s.panel = .Import
+    import_panel.open(mut s)
+    let w = ui.Scene.open<face.Msg>(2048, 1280.0, 820.0)
+    w.prefer(.Instant)
+    let l = Look { w, s }
+    l.step()
+    if has_sources { import_panel.heard(mut l.s, sources()) }
+    l.step()
+    l
+}
+fn Look.step(mut l: Look) {
+    let shell = ui.FakeShell {}
+    for _ in 0..3u64 {
+        l.w.invalidate()
+        let _ = l.w.step_with(l.s, mut shell, ui.OutlineText {}, face.draw)
+        kit.follow(mut l.w, mut l.s.look)
+        for i in dialog_keys.settle(mut l.w, mut l.s) { l.w.input_with(mut l.s, i, face.draw, face.on) }
+    }
+}
+/// Later messages come in the next turn.
+fn Look.wait(mut l: Look) {
+    let all = std.mem.replace(mut l.s.later, [])
+    for x in move all { ui.dispatch_with(mut l.w, mut l.s, move x.msg, face.draw, face.on) }
+}
+fn Look.turn(mut l: Look, k: commands.Key) -> bool {
+    let t = dialog_keys.press(mut l.w, mut l.s, k)
+    for i in t.then { l.w.input_with(mut l.s, i, face.draw, face.on) }
+    l.wait()
+    l.step()
+    t.is_used
+}
+fn Look.hit(mut l: Look, name: str) -> bool { l.turn(commands.Key { name: name.clone() }) }
+fn Look.answer(mut l: Look, move h: ask.Heard) {
+    import_panel.heard(mut l.s, h)
+    l.wait()
+    l.step()
+}
+fn Look.says(l: Look, text: str) -> bool {
+    let bytes = l.w.slab.v.decl.bytes.view_of()
+    std.text.from_utf8_lossy(bytes).contains(text)
+}
+fn Look.rows(l: Look) -> str { std.text.join(["${r.folder.title} ${r.folder.count}" for r in l.s.importing.rows()], ", ") }
+fn Look.at(l: Look) -> str {
+    if l.s.importing.folder(l.s.importing.selected) is .Some(f) { f.title.clone() } else { "" }
+}
+fn Look.asked(l: Look, what: ask.Ask) -> u64 {
+    let n: u64 = 0
+    for d in l.s.todo { if d is .Ask(q) && q == what { n += 1 } }
+    n
+}
+fn chosen() -> Look {
+    let l = start()
+    let _ = l.hit("Enter")
+    l.answer(from(CHROME, bookmarks_of()))
+    l
+}
+fn choice_of(l: Look, title: str) -> import_model.Choice {
+    for f in l.s.importing.tree.folders { if f.title == title { return import_model.choice(f, l.s.importing.chosen) } }
+    .None
+}
+
+test "nothing is read before a browser is picked" {
+    let l = start(false)
+    assert l.s.focused == "A bookmarks file .html, from any browser"
+    l.answer(sources())
+    assert l.s.focused == "Chrome Changed Dec 29, 2026"
+    assert l.hit("ArrowDown") && l.s.focused == "Edge · Profile 2"
+    assert l.hit("j") && l.s.focused == "A bookmarks file .html, from any browser"
+    assert l.hit("Escape") && l.asked(.Bookmarks(CHROME)) == 0
+}
+test "the folders come with counts, and nothing changes until Enter" {
+    let l = chosen()
+    assert l.s.focused == import_panel.TREE && l.asked(.Bookmarks(CHROME)) == 1
+    assert l.rows() == "Bookmarks bar 1, Recipes 3, Trip 2, News 60"
+    assert l.says("Bookmarks bar, 1 bookmark") && l.says("Recipes, 3 bookmarks")
+    assert l.says("66 bookmarks in 4 Stash groups") && l.says("1 skipped: not web pages.")
+    assert l.hit("End") && l.hit(" ") && choice_of(l, "News") == .None
+    assert l.hit("k") && l.hit("k") && l.at() == "Recipes"
+    assert l.hit("ArrowRight") && l.hit("ArrowRight") && l.at() == "Bread"
+    assert l.hit(" ") && choice_of(l, "Recipes") == .Some
+    assert l.hit("h") && l.at() == "Recipes"
+    assert l.hit("h") && l.rows() == "Bookmarks bar 1, Recipes 3, Trip 2, News 60"
+    assert l.says("5 bookmarks in 3 Stash groups")
+    assert l.hit("a") && l.says("66 bookmarks in 4 Stash groups")
+    assert l.hit("A") && l.says("Nothing new to bring in")
+    assert l.hit("Enter") && l.says("There is nothing new to bring in.") && l.s.importing.step == .Choose
+    assert l.hit("j") && !l.says("There is nothing new to bring in.")
+}
+test "a small folder can become a Workspace, and a large one cannot" {
+    let l = chosen()
+    assert l.hit("ArrowDown") && l.hit("ArrowDown") && l.hit("w")
+    assert l.says("Trip, 2 bookmarks, as a Workspace")
+    assert l.hit("End") && l.hit("w") && l.says("Only a folder of up to 4 pages can become a Workspace.")
+    assert l.hit("Enter") && l.s.importing.step == .Done
+    assert l.says("64 bookmarks in 3 Stash groups, and 1 new Workspace") && l.says("Bookmarks are here")
+    assert l.s.focused == import_panel.SHOW
+}
+test "one folder ends up in one place" {
+    let l = chosen()
+    assert l.hit("j") && l.hit("l") && l.hit("l") && l.hit("w") && l.says("Bread, 1 bookmark, as a Workspace")
+    assert l.hit("h") && l.hit("w")
+    assert l.says("Recipes, 3 bookmarks, as a Workspace") && !l.says("Bread, 1 bookmark, as a Workspace")
+    assert l.hit("j") && l.hit(" ") && l.hit("w") && !l.says("Recipes, 3 bookmarks, as a Workspace")
+    assert l.s.importing.chosen.contains(l.s.importing.selected)
+    assert l.hit("w") && !l.says("as a Workspace")
+}
+test "undoing goes back to the folders" {
+    let l = chosen()
+    assert l.hit(" ") && l.hit("Enter") && l.hit("u")
+    assert l.says("Taken back. Everything is as it was before.") && l.s.focused == import_panel.TREE
+    assert choice_of(l, "Bookmarks bar") == .All
+    assert l.hit("Backspace") && l.s.importing.step == .Source && l.asked(.BookmarkSources) == 2
+    assert !l.says("Taken back.")
+}
+test "a held key moves through the folders, and does not run through the steps" {
+    let l = chosen()
+    assert l.turn(commands.Key { name: "j", is_repeat: true }) && l.at() == "Recipes"
+    assert l.turn(commands.Key { name: "Enter", is_repeat: true }) && l.s.importing.step == .Choose
+    let _ = l.turn(commands.Key { name: " ", is_repeat: true })
+    assert choice_of(l, "Recipes") == .All
+    assert l.hit("Enter") && l.turn(commands.Key { name: "Enter", is_repeat: true }) && l.s.importing.step == .Done
+    assert !l.turn(commands.Key { name: "u", ctrl: true }) && l.s.importing.step == .Done
+}
+test "Tab goes from the folders to the buttons, and the letters of F are over all three" {
+    let l = chosen()
+    assert l.hit("Tab") && l.s.focused == "Back"
+    assert l.hit("j") && l.s.focused == "Bring in 66"
+    assert l.hit("Tab") && l.s.focused == import_panel.TREE && l.at() == "Bookmarks bar"
+    assert l.hit("f") && l.s.letters.names == ["A", "S", "D"]
+    assert l.hit("a") && l.s.focused == import_panel.TREE && choice_of(l, "News") == .All
+    assert l.hit("f") && l.hit("d") && l.s.importing.step == .Done
+}
+test "what is there already is left out" {
+    let l = chosen()
+    if l.s.importing.prepared is .Some(p) { let _ = l.s.trail.import_bookmarks(p.plan.clone()) }
+    import_panel.open(mut l.s)
+    l.step()
+    l.answer(sources())
+    assert l.hit("Enter")
+    l.answer(from(CHROME, bookmarks_of()))
+    assert l.says("Nothing new to bring in") && l.says("66 left out: here already or listed twice. 1 skipped: not web pages.")
+    // The button to bring them in is off.
+    assert l.hit("Tab") && l.s.focused == "Back" && l.hit("Tab") && l.s.focused == import_panel.TREE
+}
+test "what went wrong is said, and another one can be picked" {
+    let l = start()
+    assert l.hit("Enter") && l.says("Reading Chrome…")
+    // One at a time.
+    assert l.hit("j") && l.hit("Enter") && l.asked(.Bookmarks(CHROME)) == 1
+    l.answer(from(CHROME, import_model.Found { problem: "It may be damaged." }))
+    assert l.says("It may be damaged.") && !l.says("Reading")
+    assert l.hit("Enter") && !l.says("It may be damaged.")
+    // An answer that is not waited for any more.
+    l.answer(from(CHROME, bookmarks_of()))
+    assert l.s.importing.step == .Source
+    l.answer(from(EDGE, import_model.Found {}))
+    assert l.says("There are no bookmarks in Edge · Profile 2.")
+    assert l.hit("Enter")
+    l.answer(from(EDGE, import_model.Found { is_backup: true, is_partial: true, ..bookmarks_of() }))
+    assert l.says("The newest file is damaged. These are from Edge's own older copy.") && l.says("Part of these bookmarks could not be read.")
+    assert l.says("Bookmarks from Edge · Profile 2")
+}
+test "a file is read" {
+    let l = start(false)
+    l.answer(.BookmarkSources([]))
+    assert l.hit("Enter") && l.asked(.BookmarkFile) == 1
+    l.answer(.BookmarkFile(import_model.File { name: "huge.html", problem: "This file is too large for Glub to read." }))
+    assert l.says("This file is too large for Glub to read.")
+    l.answer(file("letter.html", "<p>Hello</p>"))
+    assert l.says("There are no bookmarks in letter.html.")
+    l.answer(file("a.html", "<DL><DT><H3>Fox</H3><DL><DT><A HREF=\"javascript:1\">Fox</A></DL></DL>"))
+    assert l.says("None of the bookmarks in a.html are web pages.")
+    let good = "<DL><DT><H3>Fox</H3><DL><DT><A HREF=\"https://fox.test\">Fox</A></DL></DL>"
+    l.answer(file("a.html", good))
+    assert l.says("Fox, 1 bookmark") && l.says("Bookmarks from a.html") && l.asked(.Bookmarks(CHROME)) == 0
+}
+test "an answer after it was closed changes nothing" {
+    let l = start()
+    assert l.hit("Enter")
+    l.s.panel = .None
+    l.answer(from(CHROME, bookmarks_of()))
+    assert l.s.importing.step == .Source && l.s.wanted.is_none()
+}
+test "a click on a folder chooses it, and one on its mark opens it" {
+    let l = chosen()
+    let row = (tree().child("row2"))
+    let r = l.w.rect_of(row) ?? ui.Rect.zero()
+    l.click(r.x + 200.0, r.y + 17.0)
+    assert l.at() == "Recipes" && choice_of(l, "Recipes") == .None && l.s.focused == import_panel.TREE
+    l.click(r.x + 18.0, r.y + 17.0)
+    assert l.rows() == "Bookmarks bar 1, Recipes 3, Bread 1, Trip 2, News 60" && choice_of(l, "Recipes") == .None
+    assert l.hit("j") && l.at() == "Bread"
+    // Beside the dialog nothing happens in this step: the choice would be lost.
+    l.click(5.0, 5.0)
+    assert l.s.importing.step == .Choose
+}
+fn tree() -> ui.Id {
+    ui.Id.root().child("glub").child("import").child("middle").child("panel").child("body").child("steps").child("area").child("tree").child("rows").child("area")
+}
+fn Look.click(mut l: Look, x: f32, y: f32) {
+    for i in [ui.Input.Move { x, y }, .Down { x, y }, .Up { x, y }] { l.w.input_with(mut l.s, i, face.draw, face.on) }
+    l.step()
+}
+test "in a long list only the folders near the selected one are drawn" {
+    let l = start()
+    assert l.hit("Enter")
+    let many = [folder("Folder $i", [link("Page$i")], []) for i in 0..200u64]
+    l.answer(from(CHROME, import_model.Found { folders: many }))
+    assert l.says("139 more below") && !l.says("more above") && l.says("200 bookmarks in 200 Stash groups")
+    assert l.hit("End") && l.says("139 more above") && !l.says("more below")
+    let r = l.w.rect_of(tree().child("row200")) ?? ui.Rect.zero()
+    assert r.y > 300.0 && r.y < 700.0
+}

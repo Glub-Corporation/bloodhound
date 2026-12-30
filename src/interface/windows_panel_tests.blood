@@ -1,0 +1,75 @@
+namespace windows_panel.tests
+
+fn has_commands(l: overview_scene.Look, bar: hints.Bar) -> bool {
+    for g in bar.groups {
+        if !l.has(g.label) { return false }
+        for c in g.commands { if !l.says(c.does) || !l.says(c.keys) && !c.keys.contains("|") { return false } }
+    }
+    l.has("${bar.title} commands")
+}
+
+test "Window Overview names its tiles and has only its own keys" {
+    let l = overview_scene.windows(overview_scene.state())
+    assert l.has("Active tile pane: Child B") && l.has("Tile pane: Child A")
+    assert l.selected() == ["Active tile pane: Child B"]
+    assert has_commands(l, hints.windows(false, true))
+    for other in ["Move", "Landmark", "Find", "Search", "Exit", "Browsing"] { assert !l.says(other) && !l.has(other) }
+    assert l.says("Current ·") && l.says("Child B")
+}
+test "the keys change while the layout is edited, and Site Controls hides them" {
+    let l = overview_scene.windows(overview_scene.state())
+    l.s.windows.is_editing = "area-1"
+    l.step()
+    assert has_commands(l, hints.windows(true, true)) && !l.has("WINDOWS commands")
+    l.s.windows.is_editing = ""
+    l.s.panel = .Site
+    l.step()
+    assert !l.has("WINDOWS commands") && !l.has("LAYOUT commands")
+}
+test "without tiles there is only the way to the Workspaces" {
+    let l = overview_scene.windows(overview_scene.state())
+    l.s.tiles = []
+    l.step()
+    assert l.says("Workspaces") && !l.says("Navigate")
+}
+test "a click selects a tile and leaves the overview open" {
+    let l = overview_scene.windows(overview_scene.state())
+    let other = l.s.tiles[0].pane.clone()
+    assert l.press("Tile pane: Child A")
+    assert l.s.windows.pane == other && l.s.trail.tiles.active == other
+    assert l.s.overview == .Tiles && l.s.save_at.is_some()
+    l.s.tiles[0].is_active = true
+    l.s.tiles[1].is_active = false
+    l.step()
+    assert l.selected() == ["Active tile pane: Child A"]
+}
+test "a tile without sound says so" {
+    let s = overview_scene.state()
+    let _ = muted.toggle(mut s.muted, overview_scene.page_of(s, "Child A"))
+    let l = overview_scene.windows(move s)
+    assert l.names().filter({ n => n == "Muted" }).len() == 1
+}
+test "a page is inside its frame, and shrinks with it" {
+    let t = face.Tile { pane: "a", page: "b", x: 100.0, y: 41.0, w: 500.0, h: 600.0 }
+    let whole = windows_panel.inside(t, 1.0)
+    assert whole.x == 107.0 && whole.y == 48.0 && whole.w == 486.0 && whole.h == 586.0
+    let half = windows_panel.inside(t, 0.5)
+    assert half.x == 103.5 && half.w == 493.0
+    // Smaller than its own frame it is empty, not turned inside out.
+    assert windows_panel.inside(face.Tile { w: 4.0, h: 4.0, ..t }, 1.0).w == 0.0
+}
+test "the tiles leave room for the keys in every window" {
+    assert (windows_panel.scale(1280.0, 820.0) - (820.0 - 152.0) / 820.0).abs() < 0.001
+    assert (windows_panel.scale(400.0, 2000.0) - 0.8).abs() < 0.001
+    assert windows_panel.scale(40.0, 90.0) == 0.05
+}
+test "in a narrow window the keys take more lines and stay in it" {
+    for wide in [1280.0f32, 1000.0, 700.0, 560.0] {
+        let s = overview_scene.state()
+        s.wide = wide
+        let l = overview_scene.windows(move s)
+        let r = l.place("WINDOWS commands")
+        assert r.x >= -0.5 && r.x + r.w <= wide + 0.5 && r.y + r.h <= 820.5
+        assert l.says("Focus")
+    }
+}

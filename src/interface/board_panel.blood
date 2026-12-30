@@ -1,0 +1,464 @@
+/// All Workspaces, and the Stash beside them.
+namespace board_panel
+
+pub struct State {
+    /// The selected Workspace.
+    chosen: str = ""
+    /// The keys go to the Stash and not to the Workspaces.
+    is_on_stash: bool = false
+    is_folded: bool = false
+    /// The selected row of the Stash, and its open group.
+    stash: str = ""
+    group: str = ""
+    /// A stashed page that waits for the Workspace it goes to.
+    placing: str = ""
+    /// What is typed for a name, and the Workspace that gets it. "" is a new one.
+    name: str = ""
+    renaming: str = ""
+    /// A bookmark or stashed page to put into the new Workspace.
+    stash_to_open: str = ""
+    /// What a question is about: a Workspace, or something in the Stash.
+    deleting: str = ""
+    deleting_stash: str = ""
+}
+@derive(Eq)
+pub enum Msg {
+    Open(str)
+    Stashed(str)
+    Group(str)
+    Fold
+    Typed(str)
+    NameDone
+    DeleteArea
+    DeleteStash
+}
+
+/// Gives the keyboard to the field of a name, or to the safe answer of a question. Without one of them it is a fresh
+/// board, with the Workspace in use selected.
+pub fn open(mut s: face.State) {
+    match s.panel {
+        .Name => s.focus(NAME)
+        .Question => {
+            let safe = question(s).safe.clone()
+            s.focus(safe)
+        }
+        _ => s.board = State { chosen: s.trail.active_area.clone(), is_folded: s.board.is_folded }
+    }
+}
+/// A tile or a stashed page waits for the Workspace it goes to.
+fn is_placing(s: face.State) -> bool { s.windows.moving.is_some() || s.board.placing != "" }
+pub fn on(mut s: face.State, move m: Msg) {
+    match move m {
+        .Open(area) => {
+            s.board.chosen = area.clone()
+            s.board.is_on_stash = false
+            if is_placing(s) { desk.place_in(mut s, area) } else { desk.open_workspace(mut s, area) }
+        }
+        .Stashed(id) => if !is_placing(s) { desk.pick_stash(mut s, id) }
+        .Group(id) => if !is_placing(s) { desk.toggle_group(mut s, id) }
+        .Fold => desk.fold_stash(mut s)
+        .Typed(text) => { s.board.name = text }
+        .NameDone => if s.board.name.trim() != "" { desk.name_done(mut s) }
+        .DeleteArea => desk.delete_area(mut s)
+        .DeleteStash => desk.delete_stash(mut s)
+    }
+}
+/// The keys of the board itself are commands, which `desk` runs.
+pub fn key(mut s: face.State, k: commands.Key) -> bool {
+    if s.panel is .Name && k.name == "Enter" && s.is_typing {
+        on(mut s, .NameDone)
+        return true
+    }
+    false
+}
+
+// ---------- all Workspaces ----------
+
+const CARD_HIGH: f32 = 368.0
+/// Where everything is in a window of this size.
+struct Plan {
+    /// From the left edge, and from the upper one.
+    x: f32
+    y: f32
+    /// Below the board, for the keys.
+    low: f32
+    rail: f32
+    rail_high: f32
+    is_stacked: bool
+    /// Where the cards start, how wide each is, and what is between them.
+    cards_x: f32
+    card: f32
+    gap: f32
+    columns: u64
+}
+fn plan_of(s: face.State, count: u64, beside: f32) -> Plan {
+    let wide = s.wide - beside
+    let edge = std.num.clamp(s.wide * 0.024, 16.0, 40.0)
+    let inner = std.num.min(wide - edge * 2.0, 1536.0)
+    let x = (wide - inner) / 2.0
+    let low: f32 = if s.wide <= 896.0 { 132.0 } else { 112.0 }
+    let is_stacked = s.wide < 768.0
+    let rail: f32 = if is_stacked { inner } else if s.board.is_folded { 56.0 } else { 288.0 }
+    let left = if is_stacked { 0.0 } else { rail + edge }
+    let room = inner - left
+    let gap = std.num.clamp(s.wide * 0.02, 17.6, 28.0)
+    let columns: u64 = if s.wide >= 1280.0 { 3 } else if s.wide >= 768.0 { 2 } else { 1 }
+    let card = (room - gap * (columns - 1).to_f32()) / columns.to_f32()
+    let shift: f32 = 0.0
+    if count == 1 {
+        // The only one is wider, and in the middle.
+        card = std.num.max(std.num.min(room, 576.0), 352.0)
+        shift = std.num.max((room - card) / 2.0, 0.0)
+        columns = 1
+    }
+    let rows = (count + columns - 1) / columns
+    let high = rows.to_f32() * (CARD_HIGH + gap) - gap
+    let rail_high = if is_stacked { 224.0 } else {
+        std.num.min(std.num.max(std.num.max(high, s.high - s.strip - edge - low), 368.0), std.num.max(s.high - 144.0, 368.0))
+    }
+    Plan { x, y: edge, low: low + s.strip, rail, rail_high, is_stacked, cards_x: left + shift, card, gap, columns }
+}
+
+pub fn draw(mut v: ui.View<face.Msg>, s: face.State) {
+    let cards = board.cards(s.trail, s.visits)
+    v.stack("workspaces", ui.Box.fill()) { mut v =>
+        ground(mut v, s)
+        // So that a press beside a card does not reach the pages below.
+        v.on_click(.Nothing)
+        let area = kit.area_of(s.look.seen, v.scope_id().child("board").child("area"))
+        let p = plan_of(s, cards.len(), if area.most > 0.5 { kit.BAR_ROOM } else { 0.0 })
+        kit.scroll(mut v, "board", s.look, ui.Insets { left: p.x, top: p.y, right: 0.0, bottom: p.low }, 0.0,
+            .Fill) { mut v =>
+            v.row("in", ui.Box { w: .Hug, h: .Hug }) { mut v =>
+                if p.is_stacked {
+                    v.col("one", ui.Box { w: .Hug, gap: p.y }) { mut v =>
+                        rail(mut v, s, p)
+                        grid(mut v, s, cards, p, area.at - p.rail_high - p.y)
+                    }
+                } else {
+                    rail(mut v, s, p)
+                    v.spacer("between", .Fixed { pt: p.cards_x - p.rail }, .Fixed { pt: 0.0 })
+                    grid(mut v, s, cards, p, area.at)
+                }
+            }
+        }
+        windows_panel.draw_bar(mut v, s, bar(s), kit.color(s.look.canvas))
+    }
+}
+fn bar(s: face.State) -> hints.Bar {
+    if is_placing(s) || !s.board.is_on_stash { return hints.workspaces(is_placing(s), .Workspace) }
+    let is_group = s.trail.stash_rows("").any({ r => r is .Group { .. } && r.id() == s.board.stash })
+    hints.workspaces(false, if is_group { .StashGroup } else { .Stashed })
+}
+
+const CELL: f32 = 64.0
+fn ground_at(s: face.State, reach: f32, x: f32, y: f32) -> ui.Color {
+    let l = s.look
+    let down = y / s.high
+    let base = if down < 0.24 { theme.mix(l.deep, l.canvas, (down / 0.24).to_f64()) } else {
+        theme.mix(l.canvas, l.ground, ((down - 0.24) / 0.76).to_f64())
+    }
+    let (dx, dy) = (x - s.wide / 2.0, y + s.high * 0.2)
+    let near = 1.0 - std.f32.sqrt(dx * dx + dy * dy) / reach
+    kit.over(base, l.link, (std.num.max(near, 0.0) * 0.14).to_f64())
+}
+// What the board lies on: darker at the top, with a little light from above.
+fn ground(mut v: ui.View<face.Msg>, s: face.State) {
+    let l = s.look
+    let (wide, high) = (s.wide, s.high)
+    let reach = std.f32.sqrt(wide * wide / 4.0 + high * high * 1.44) * 0.48
+    // Below this there is only the shade from top to bottom, which one part can draw.
+    let split = std.num.clamp(reach - high * 0.2, high * 0.24, high)
+    let rows: u64 = 8
+    let columns = (wide / CELL).to_u64() + 1
+    let marks: Vec<ui.engine.TriInst> = []
+    for j in 0..rows {
+        let (y1, y2) = (split * j.to_f32() / rows.to_f32(), split * (j + 1).to_f32() / rows.to_f32())
+        for i in 0..columns {
+            let (x1, x2) = (wide * i.to_f32() / columns.to_f32(), wide * (i + 1).to_f32() / columns.to_f32())
+            let (a, b, c, d) = (ground_at(s, reach, x1, y1), ground_at(s, reach, x2, y1), ground_at(s, reach, x2, y2),
+                ground_at(s, reach, x1, y2))
+            marks.push(ui.engine.tri_inst(x1, y1, x2, y1, x2, y2, a, b, c, 1.0, ui.engine.NO_CLIP, 0))
+            marks.push(ui.engine.tri_inst(x1, y1, x2, y2, x1, y2, a, c, d, 1.0, ui.engine.NO_CLIP, 0))
+        }
+    }
+    let from = ground_at(s, reach, 0.0, split)
+    let all = v.style(ui.Style { bg: .Some(from) })
+    let low = v.style(ui.Style { bg: .Some(from), gradient: .Some(ui.Gradient { from, to: kit.color(l.ground),
+        vertical: true }) })
+    v.stack("ground", ui.Box { w: .Fill, h: .Fill, style: all }) { mut v =>
+        v.col("low", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: 0.0, top: split, right: 0.0,
+            bottom: 0.0 } }) { mut v =>
+            v.rect("in", ui.Box { w: .Fill, h: .Fill, style: low })
+        }
+        v.stack("top", ui.Box { w: .Fill, h: .Fixed { pt: split } }) { mut v => v.tris(marks) }
+    }
+}
+
+// `at` is how far the cards are scrolled. Only the ones in sight are drawn, and the selected one, which has to be found to
+// scroll to it.
+fn grid(mut v: ui.View<face.Msg>, s: face.State, cards: Vec<board.Card>, p: Plan, at: f32) {
+    if cards.is_empty() {
+        return none(mut v, "none", "icon:layout-dashboard", "Create your first Workspace.",
+            "Press N to name it, then start with a URL or search.", p.card * p.columns.to_f32() + p.gap * (p.columns - 1).to_f32(), s.wide, s.look)
+    }
+    let rows = (cards.len() + p.columns - 1) / p.columns
+    v.col("grid", ui.Box { w: .Hug, gap: p.gap }) { mut v =>
+        for r in 0..rows {
+            let top = r.to_f32() * (CARD_HIGH + p.gap)
+            let last = std.num.min((r + 1) * p.columns, cards.len())
+            let is_near = top + CARD_HIGH > at - 200.0 && top < at + s.high + 200.0
+            for i in r * p.columns..last { if cards[i].id == s.board.chosen { is_near = true } }
+            v.row_ix(r, ui.Box { w: .Hug, h: .Fixed { pt: CARD_HIGH }, gap: p.gap }) { mut v =>
+                if is_near { for i in r * p.columns..last { card(mut v, s, cards[i], p.card) } }
+            }
+        }
+    }
+}
+/// What stands in the middle of a place that has nothing in it.
+pub fn none(mut v: ui.View<face.Msg>, id: str, icon: str, title: str, about: str, wide: f32, window: f32, l: theme.Look) {
+    let mark = v.style(ui.Style { bg: .Some(kit.over(l.canvas, l.panel, 0.52)), radius: kit.RADIUS_LG })
+    let name = v.style(kit.words(l.text, title_size(window), title_size(window) * 1.5, ui.FACE_BOLD))
+    let small = kit.words(l.muted, kit.NORMAL, 19.5)
+    let lines = kit.lines_of(mut v, about, small.font, 294.4)
+    let quiet = v.style(small)
+    v.col(id, ui.Box { w: .Fixed { pt: wide }, min_h: 288.0, gap: 10.4, align: .Center, justify: .Center,
+        pad: ui.Insets.all(32.0) }) { mut v =>
+        if !icon.is_empty() {
+            v.stack("mark", ui.Box { w: .Fixed { pt: 76.0 }, h: .Fixed { pt: 76.0 }, style: mark }) { mut v =>
+                dashes(mut v, "edge", 76.0, kit.RADIUS_LG, kit.border_strong(l))
+                v.row("in", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                    kit.symbol(mut v, "icon", icon, 24.0, l.accent)
+                }
+            }
+            v.decorative()
+        }
+        v.text("title", title, name)
+        v.col("about", ui.Box { w: .Hug, align: .Center }) { mut v =>
+            for i in 0..lines.len() {
+                v.row_ix(i, ui.Box { w: .Hug }) { mut v => v.text("line", lines[i], quiet) }
+                v.decorative()
+            }
+        }
+        v.describe_label(about)
+    }
+}
+// A rounded line of short pieces.
+fn dashes(mut v: ui.View<face.Msg>, id: str, size: f32, radius: f32, ink: ui.Color) {
+    let s = ui.canvas.StrokeStyle { width: 1.0, ink }
+    v.canvas(id, ui.Size { w: size, h: size }) { mut c, _ =>
+        let x = radius
+        while x < size - radius {
+            let to = std.num.min(x + 3.0, size - radius)
+            c.line(ui.canvas.Pt.new(x, 0.5), ui.canvas.Pt.new(to, 0.5), s)
+            c.line(ui.canvas.Pt.new(x, size - 0.5), ui.canvas.Pt.new(to, size - 0.5), s)
+            c.line(ui.canvas.Pt.new(0.5, x), ui.canvas.Pt.new(0.5, to), s)
+            c.line(ui.canvas.Pt.new(size - 0.5, x), ui.canvas.Pt.new(size - 0.5, to), s)
+            x += 5.0
+        }
+        for i in 0..4u64 {
+            let cx = if i == 0 || i == 3 { radius } else { size - radius }
+            let cy = if i < 2 { radius } else { size - radius }
+            for n in 0..5u64 {
+                let from = (i.to_f32() + 2.0) * 1.5708 + n.to_f32() * 0.3142
+                c.arc(ui.canvas.Pt.new(cx, cy), radius - 0.5, from + 0.06, from + 0.24, s)
+            }
+        }
+    }
+}
+fn title_size(wide: f32) -> f32 { std.num.clamp(16.0 + wide * 0.0035, 18.0, 22.0) }
+
+// ---------- one Workspace ----------
+
+fn card(mut v: ui.View<face.Msg>, s: face.State, c: board.Card, wide: f32) {
+    let l = s.look
+    let is_current = c.id == s.trail.active_area
+    let is_chosen = c.id == s.board.chosen
+    let top = theme.mix(l.canvas, l.panel2, 0.92)
+    let low = theme.mix(l.canvas, l.panel, 0.96)
+    v.stack("area-${c.id}", ui.Box { w: .Fixed { pt: wide }, h: .Fixed { pt: CARD_HIGH } }) { mut v =>
+        kit.ring(mut v, l, kit.RADIUS_LG)
+        if is_chosen { kit.chosen(mut v, ui.Rect.new(0.0, 0.0, wide, CARD_HIGH), kit.RADIUS_MD, l, l.canvas) }
+        v.on_click(.Board(.Open(c.id.clone())))
+        let now = if is_current { "current Workspace, " } else { "" }
+        v.describe_label("${c.title}, $now${c.open} open pages, ${kit.count_of(c.trunks, "tab group")}")
+        v.describe(if is_chosen && !s.board.is_on_stash { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
+        // The one in use has a thick line along the top, which follows the corners.
+        let down: f32 = if is_current { 3.0 } else { 0.0 }
+        if is_current {
+            let line = v.style(ui.Style { bg: .Some(kit.color(l.link)), radius: kit.RADIUS_LG })
+            v.rect("current", ui.Box { w: .Fill, h: .Fixed { pt: kit.RADIUS_LG * 2.0 }, style: line })
+            v.decorative()
+        }
+        let edge = kit.border(l)
+        let round = kit.RADIUS_LG - down
+        let surface = v.style(ui.Style { bg: .Some(kit.color(top)), clip_children: true, border: .Some(edge), border_w: 1.0
+            radius: kit.RADIUS_LG, radii: .Some(ui.CornerRadii { tl: round, tr: round, br: kit.RADIUS_LG,
+                bl: kit.RADIUS_LG })
+            hover_border: .Some(if is_chosen { edge } else { kit.border_hover(l) }), inherit_hover: true
+            gradient: .Some(ui.Gradient { from: kit.color(top), to: kit.color(low), vertical: true })
+            shadow_blur: 24.0, shadow_dy: 8.0, shadow_alpha: 0.24 * l.depth })
+        v.col("place", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: 0.0, top: down, right: 0.0,
+            bottom: 0.0 } }) { mut v =>
+            v.col("in", ui.Box { w: .Fill, h: .Fill, style: surface, pad: ui.Insets.all(1.0) }) { mut v =>
+                let head = header_high(s.wide) - if is_current { 1.0 } else { 0.0 }
+                header(mut v, s, c, is_current, is_chosen, wide - 2.0, head, top)
+                v.col("plan", ui.Box { pad: ui.Insets.all(14.4) }) { mut v =>
+                    miniature(mut v, s, c, wide - 30.8, CARD_HIGH - down - 2.0 - head - 28.8, theme.mix(top, low, 0.5))
+                }
+            }
+        }
+    }
+}
+fn header_high(wide: f32) -> f32 { title_size(wide) * 1.45 + 26.6 }
+fn header(mut v: ui.View<face.Msg>, s: face.State, c: board.Card, is_current: bool, is_chosen: bool, wide: f32, high: f32,
+    under: u32) {
+    let l = s.look
+    let base = if is_chosen { theme.mix(under, l.panel2, 0.68) } else { theme.mix(under, l.panel, 0.5) }
+    let (share, reach): (f64, f32) = if is_chosen { (0.18, 0.72) } else { (0.08, 0.55) }
+    let back = v.style(ui.Style { bg: .Some(kit.color(base)) })
+    let glow = v.style(ui.Style { bg: .Some(kit.color(base)),
+        gradient: .Some(ui.Gradient { from: kit.over(base, l.accent, share), to: kit.color(base), vertical: false }) })
+    v.stack("header", ui.Box { h: .Fixed { pt: high }, style: back }) { mut v =>
+        v.rect("glow", ui.Box { w: .Fixed { pt: wide * reach }, h: .Fill, style: glow })
+        v.col("words", ui.Box { h: .Fill }) { mut v =>
+            let font = ui.Font.sized(title_size(s.wide), ui.FACE_BOLD)
+            let marks: f32 = 0.0
+            if is_current { marks += kit.state_width(mut v, "Current", .Current) + 8.0 }
+            if c.open > 0 { marks += kit.state_width(mut v, "${c.open} open", .Open) + 8.0 }
+            if c.landmarks > 0 { marks += kit.state_width(mut v, kit.count_of(c.landmarks, "landmark"), .Landmark) + 8.0 }
+            marks = std.num.max(marks - 8.0, 0.0)
+            let full = v.measure_text(c.title, font)
+            let room = wide - 32.0 - 12.8
+            // Both give way when they do not fit beside each other.
+            let name_room = if full + marks > room { room * full / (full + marks) } else { room - marks }
+            let title = kit.cut(mut v, c.title, font, name_room)
+            let ink = v.style(ui.Style { font, color: .Some(kit.color(l.text)) })
+            v.row("in", ui.Box { h: .Fill, align: .Center, gap: 12.8, pad: ui.Insets { left: 16.0, top: 1.6, right: 0.0,
+                bottom: 0.0 } }) { mut v =>
+                v.row("name", ui.Box { w: .Fixed { pt: name_room } }) { mut v => v.text("t", title, ink) }
+                v.row("marks", ui.Box { w: .Fixed { pt: marks }, gap: 8.0 }) { mut v =>
+                    if is_current { kit.state(mut v, "current", "Current", .Current, l, base) }
+                    if c.open > 0 { kit.state(mut v, "open", "${c.open} open", .Open, l, base) }
+                    if c.landmarks > 0 { kit.state(mut v, "landmarks", kit.count_of(c.landmarks, "landmark"), .Landmark, l,
+                        base) }
+                }
+            }
+            let line = v.style(ui.Style { bg: .Some(kit.over(base, l.second, 0.14)) })
+            v.rect("line", ui.Box { h: .Fixed { pt: 1.0 }, style: line })
+        }
+    }
+}
+
+// The tiles of a Workspace, as small as they fit.
+fn miniature(mut v: ui.View<face.Msg>, s: face.State, c: board.Card, wide: f32, high: f32, under: u32) {
+    let l = s.look
+    let none = trail.Layout {}
+    let tiles = board.miniature(if s.trail.tiles_of(c.id) is .Some(x) { x.to_owned() } else { none })
+    let from = theme.mix(under, l.canvas, 0.88)
+    let to = theme.mix(under, l.panel, 0.72)
+    let box = v.style(ui.Style { bg: .Some(kit.color(from)), gradient: .Some(ui.Gradient { from: kit.color(from),
+        to: kit.color(to), vertical: true })
+        border: .Some(kit.over(under, l.second, 0.16)), border_w: 1.0, radius: kit.RADIUS_SM, clip_children: true })
+    v.stack("tiles", ui.Box { w: .Fixed { pt: wide }, h: .Fixed { pt: high }, style: box }) { mut v =>
+        if tiles.is_empty() {
+            squares(mut v, "squares", wide, high, kit.through(l.second, 0.035, theme.mix(from, to, 0.5)))
+            let words = v.style(kit.words(l.muted, kit.SMALL, 17.4))
+            v.row("empty", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                v.text("t", "Empty saved layout", words)
+            }
+        }
+        for i in 0..tiles.len() {
+            let r = tiles[i].rect
+            let at = ui.Rect.new(1.0 + r.x.to_f32() * (wide - 2.0), 1.0 + r.y.to_f32() * (high - 2.0),
+                r.width.to_f32() * (wide - 2.0),
+                r.height.to_f32() * (high - 2.0))
+            kit.placed(mut v, "tile-$i", at) { mut v => small_tile(mut v, s, tiles[i].page, i < 3, at.w, at.h) }
+        }
+        let tag = v.style(ui.Style { bg: .Some(kit.through(l.canvas, 0.76, l.panel2)), radius: kit.RADIUS_XS })
+        v.row("saved", ui.Box { w: .Fill, h: .Fill, align: .End, justify: .End, pad: ui.Insets { left: 0.0, top: 0.0,
+            right: 8.2, bottom: 7.4 } }) { mut v =>
+            v.row("in", ui.Box { w: .Hug, h: .Fixed { pt: 19.6 }, align: .Center, style: tag,
+                pad: ui.Insets { left: 5.44, top: 0.0, right: 4.84, bottom: 0.0 } }) { mut v =>
+                kit.caps(mut v, "t", "Saved layout", kit.color(l.muted), 10.0, 0.45, ui.FACE_BOLD, 14.0)
+            }
+        }
+    }
+    v.describe_image("${c.title} saved tile layout")
+}
+fn squares(mut v: ui.View<face.Msg>, id: str, wide: f32, high: f32, ink: ui.Color) {
+    let s = ui.canvas.StrokeStyle { width: 1.0, ink }
+    v.canvas(id, ui.Size { w: wide, h: high }) { mut c, _ =>
+        let x: f32 = 1.5
+        while x < wide {
+            c.line(ui.canvas.Pt.new(x, 1.0), ui.canvas.Pt.new(x, high - 1.0), s)
+            x += 16.0
+        }
+        let y: f32 = 1.5
+        while y < high {
+            c.line(ui.canvas.Pt.new(1.0, y), ui.canvas.Pt.new(wide - 1.0, y), s)
+            y += 16.0
+        }
+    }
+    v.decorative()
+}
+fn small_tile(mut v: ui.View<face.Msg>, s: face.State, page: str, has_picture: bool, wide: f32, high: f32) {
+    let l = s.look
+    let node = s.trail.page(page)
+    let (title, favicon, preview): (str, str, str) = if node is .Some(n) { (n.title.clone(), n.favicon.clone(),
+        n.preview.clone()) } else { ("", "", "") }
+    // A tile that is open has a green line around it.
+    kit.outline(mut v, ui.Rect.new(0.0, 0.0, wide, high), 1.0, 1.0, 4.5, kit.color(l.good))
+    let box = v.style(ui.Style { bg: .Some(kit.color(l.panel2)), border: .Some(kit.color(l.canvas)), border_w: 2.0,
+        radius: 4.5, clip_children: true })
+    v.stack("in", ui.Box { w: .Fill, h: .Fill, style: box }) { mut v =>
+        if has_picture && preview != "" {
+            let picture = s.picture(preview)
+            if !picture.is_none() { cover(mut v, "picture", picture, page_picture.shape_of(preview), wide, high) }
+            return
+        }
+        if favicon == "" { stripes(mut v, "stripes", wide, high, kit.over(l.panel2, l.second, 0.025)) }
+        v.row("middle", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            if favicon != "" {
+                let round = v.style(ui.Style { radius: 4.0 })
+                let picture = s.picture(favicon)
+                if !picture.is_none() { v.image_styled("site", ui.Size { w: 22.4, h: 22.4 }, picture, round) }
+            } else {
+                let ink = v.style(ui.Style { font: ui.Font.sized(title_size(s.wide), ui.FACE_BOLD),
+                    color: .Some(kit.color(l.muted)) })
+                v.text("letter", letter_of(title), ink)
+            }
+        }
+    }
+}
+fn letter_of(title: str) -> str {
+    for u in title.trim().chars() { return std.text.from_scalar(u).upper() }
+    "?"
+}
+// Fills the tile with the picture and cuts off what is too much, a little darker than it is. `shape` is its width for a
+// height of 1.
+fn cover(mut v: ui.View<face.Msg>, id: str, picture: ui.ImageId, shape: f32, wide: f32, high: f32) {
+    // It is laid out to fit inside, and then made larger from its middle, because a part cannot be laid out past an edge.
+    let w = std.num.min(wide, high * shape)
+    let h = w / shape
+    let look = v.style(ui.Style { scale: std.num.max(wide / w, high / h) })
+    let dark = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0, 0.47)) })
+    v.row(id, ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+        v.image_styled("in", ui.Size { w, h }, picture, look)
+    }
+    v.rect("dark", ui.Box { w: .Fill, h: .Fill, style: dark })
+}
+// Faint lines from corner to corner, for a tile without a picture.
+fn stripes(mut v: ui.View<face.Msg>, id: str, wide: f32, high: f32, ink: ui.Color) {
+    let s = ui.canvas.StrokeStyle { width: 1.0, ink }
+    v.canvas(id, ui.Size { w: wide, h: high }) { mut c, _ =>
+        let at: f32 = 7.5 * 1.4142
+        while at < wide + high {
+            let (x1, y1): (f32, f32) = if at < high { (0.0, at) } else { (at - high, high) }
+            let (x2, y2): (f32, f32) = if at < wide { (at, 0.0) } else { (wide, at - wide) }
+            c.line(ui.canvas.Pt.new(x1, y1), ui.canvas.Pt.new(x2, y2), s)
+            at += 8.0 * 1.4142
+        }
+    }
+    v.decorative()
+}

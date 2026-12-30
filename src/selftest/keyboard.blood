@@ -1,0 +1,663 @@
+/// `keyboard`: letters on fields inside web components and frames, Escape, sound in Open page control,
+/// and every setting without a mouse.
+namespace glub.selftest
+
+const LETTERS: str = r##"document.querySelectorAll('[data-glub-hint]').length"##
+
+const ALL_LETTERS: str = r##"[...document.querySelectorAll('[data-glub-hint]')].map(e=>[e.dataset.glubHint,Math.round(parseFloat(e.style.left)),Math.round(parseFloat(e.style.top))].join(' '))"##
+/// The community, the title and the comments: never the invisible link in the corner.
+const LETTERS_AT_TITLES: str = r##"(()=>{const t=[...document.querySelectorAll('h3 b')].map(a=>a.getBoundingClientRect());return [document.querySelectorAll('[data-glub-hint]').length,t.map(r=>[...document.querySelectorAll('[data-glub-hint]')].filter(m=>{const b=m.getBoundingClientRect();return Math.abs(b.right-r.left)<6&&Math.abs((b.top+b.bottom-r.top-r.bottom)/2)<4}).length)]})()"##
+const SHOWN_CONTROLS: str = r##"['bar','tools','menu'].map(id=>Math.round(getComputedStyle(document.getElementById(id)).opacity)).join('')"##
+const F: u32 = 0x46
+const I: u32 = 0x49
+const ESC: u32 = 0x1B
+const ENTER: u32 = 0x0D
+
+fn Test.letters(t: Test, v: view.View, more_than: i64) -> i64 needs { std.Unsafe, win.Win, Os } {
+    let _ = t.wait(3000) { => (std.num.parse_i64(t.eval(v, LETTERS)) ?? 0) > more_than }
+    std.num.parse_i64(t.eval(v, LETTERS)) ?? -1
+}
+fn Test.no_letters(t: Test, v: view.View) -> bool needs { std.Unsafe, win.Win, Os } { t.wait(3000) { => t.eval(v, LETTERS) == "0" } }
+/// The letters in use, as the bar names them: "f Links". "" while there is no bar.
+fn Test.letters_bar(t: Test) -> str {
+    layer.peek(t.a) { l =>
+        let out = ""
+        if part_named(l.scene, "Letters on the page") is .Some(bar) {
+            let d = l.scene.slab.v.decl
+            for i in bar + 1..d.end[bar].to_u64() {
+                let words = words_in(l.scene, i, d.end[i].to_u64()).trim().clone()
+                // The one in use has a color of its own. The key between the two has one as well.
+                if d.style_of(i).bg is .Some(c) { if c.a > 0.0 && words.contains(" ") && out == "" { out = words } }
+            }
+        }
+        out
+    }
+}
+fn Test.tile_count(t: Test) -> u64 { t.state { s => s.tiles.filter({ x => x.pane != "" }).len() } }
+/// The address of the page that waits for the side its tile goes to.
+fn Test.waiting_url(t: Test) -> str { t.state { s => if s.trail.page(s.waiting) is .Some(n) { n.url.clone() } else { "" } } }
+fn Test.asks_side(t: Test) -> bool { t.has("Tile spawn direction") }
+
+/// f, and then the letter on the control with this name.
+fn Test.press_letter_of(t: Test, name: str) -> bool needs { std.Unsafe, win.Win, Os } {
+    t.key(F)
+    let all = t.controls()
+    let letter = t.state { s =>
+        let out = ""
+        for i in 0..s.letters.on.len() { if all[s.letters.on[i]].name.starts_with(name) && out == "" { out = s.letters.names[i].clone() } }
+        out
+    }
+    if !letter.is_empty() { t.key(letter.byte(0).to_u32()) }
+    letter.len() == 1
+}
+/// How many letters f has put on a dialog.
+fn Test.dialog_letters(t: Test) -> u64 { t.state { s => s.letters.names.len() } }
+
+// ---------- a dialog ----------
+
+/// The name of the dialog in front, along its top. "" while none is open.
+fn Test.dialog_title(t: Test) -> str {
+    if t.panel() == .None { return "" }
+    layer.peek(t.a) { l =>
+        let (from, end) = dialog_keys.part_on_top(l.scene, l.state)
+        let out = ""
+        for i in from..end { if out == "" { out = words_in(l.scene, i, i + 1).trim().clone() } }
+        out
+    }
+}
+/// What has the keyboard, and whether all of it can be seen.
+struct HasKeys { name: str, is_seen: bool }
+fn Test.has_keys(t: Test) -> HasKeys {
+    layer.peek(t.a) { l =>
+        let d = l.scene.slab.v.decl
+        let is_seen = false
+        if d.find(l.scene.focused()) is .Some(n) {
+            let r = l.scene.rect_of(d.id[n.to_u64()]) ?? ui.Rect.zero()
+            // The nearest part around it that scrolls, or the dialog.
+            let (dialog, _) = dialog_keys.part_on_top(l.scene, l.state)
+            let up = d.parent[n.to_u64()].to_u64()
+            while up > dialog && !(d.kind[up] is .Scroll) { up = d.parent[up].to_u64() }
+            let around = l.scene.rect_of(d.id[up]) ?? ui.Rect.zero()
+            is_seen = r.h > 0.0 && r.y >= around.y - 1.0 && r.y + r.h <= around.y + around.h + 1.0
+        }
+        HasKeys { name: l.state.focused.clone(), is_seen }
+    }
+}
+fn show_keys(k: HasKeys) -> str { "${k.name} ${k.is_seen}" }
+
+/// The keys along the bottom of the dialog in front, by their number in the picture.
+fn bottom_keys(l: layer.Layer) -> Option<u64> {
+    let (from, end) = dialog_keys.part_on_top(l.scene, l.state)
+    let d = l.scene.slab.v.decl
+    let out: Option<u64> = .None
+    for i in from + 1..end { if d.id[i] == d.id[d.parent[i].to_u64()].child("keys") && d.find(d.id[i].child("in")).is_some() { out = .Some(i) } }
+    out
+}
+fn show_color(c: Option<ui.Color>) -> str { if c is .Some(x) { "${x.r} ${x.g} ${x.b} ${x.a}" } else { "none" } }
+/// How the keys along the bottom of a dialog look: the room in the first, its letters and colors, and where they stand.
+fn Test.keycap(t: Test) -> str {
+    layer.peek(t.a) { l =>
+        let .Some(keys) = bottom_keys(l) else { return "none" }
+        let d = l.scene.slab.v.decl
+        let line = d.id[keys].child("in")
+        let hints = if d.find(line.index(0)).is_some() { line } else { line.child("line0") }
+        let cap = hints.index(0).child("key")
+        let letters = cap.child("text").child("t")
+        let .Some(c) = d.find(cap) else { return "none" }
+        let .Some(w) = d.find(letters) else { return "none" }
+        let last: u64 = 0
+        while d.find(hints.index(last + 1)).is_some() { last += 1 }
+        let box = l.scene.rect_of(cap) ?? ui.Rect.zero()
+        let text = l.scene.rect_of(letters) ?? ui.Rect.zero()
+        let bar = l.scene.rect_of(d.id[keys]) ?? ui.Rect.zero()
+        let end = l.scene.rect_of(hints.index(last)) ?? ui.Rect.zero()
+        let off = (box.x - bar.x) - (bar.x + bar.w - end.x - end.w)
+        let place = if std.f32.abs(off) < 1.5 { "center" } else { "off by $off" }
+        let look = d.style_of(c.to_u64())
+        let ink = d.style_of(w.to_u64())
+        // A short key is as wide as the narrowest one, so its room says nothing.
+        let room = if box.w > 26.0 { std.f32.round((text.x - box.x) * 2.0) / 2.0 } else { 8.0 }
+        "$room ${ink.font.size_pt} ${ink.font.face} ${show_color(ink.color)} ${show_color(look.bg)} ${show_color(look.border)} $place"
+    }
+}
+fn Test.until_keycap(t: Test) -> bool needs { std.Unsafe, win.Win, Os } { t.wait(8000) { => t.keycap() != "none" } }
+
+fn is_normal(t: Test) -> bool { mode_of(t) == .Normal }
+fn Test.back_to_normal(t: Test) needs { std.Unsafe, win.Win, Os } {
+    for _ in 0..3u64 { if !is_normal(t) { t.key(ESC) } }
+}
+fn Test.scroll_to(t: Test, v: view.View, y: u64) needs { std.Unsafe, win.Win, Os } { let _ = t.eval(v, "scrollTo({top:$y,behavior:'instant'})") }
+
+pub fn Test.keyboard(mut t: Test) needs { std.Unsafe, win.Win, Os } {
+    let _ = t.until_shell()
+    let _ = t.skip_welcome()
+    t.letters_only_where_they_lead()
+    t.letters_on_a_list()
+    t.letters_on_a_login()
+    t.escape_takes_one_step()
+    t.controls_that_wait_for_the_mouse()
+    t.dialogs_without_a_mouse()
+    t.dialogs_and_what_is_around_them()
+    t.sound_by_letter()
+}
+
+fn Test.letters_only_where_they_lead(mut t: Test) needs { std.Unsafe, win.Win, Os } {
+    let v = t.open("/keyboard/letters")
+    t.idle(500)
+    t.key(I)
+    let _ = t.letters(v, 1)
+    t.shot("keyboard-0-letters")
+    let all = t.eval(v, ALL_LETTERS)
+    t.check("i puts a letter on what can be pressed and leads to no page", all == "[\"A 123 201\",\"S 114 241\"]", all)
+    t.key(0x41)
+    let pressed = t.wait(2000) { => t.eval(v, "window.__tab") == "1" }
+    t.check("what only shows the pointer can be pressed", pressed, "")
+    t.check("and the letters and their bar are gone", t.no_letters(v) && t.letters_bar() == "", t.letters_bar())
+    t.key(F)
+    let _ = t.letters(v, 2)
+    let links = t.eval(v, ALL_LETTERS)
+    t.check("f puts one on every link that can be seen, at its words", links == "[\"A 53 101\",\"S 52 121\",\"D 328 101\"]", links)
+    t.shot("keyboard-0-links")
+    t.check("the bar names them", t.letters_bar() == "f Links", t.letters_bar())
+    // The letters stay at their links when the page scrolls, and go when it is clicked.
+    t.scroll_to(v, 30)
+    t.idle(400)
+    let after = t.eval(v, ALL_LETTERS)
+    t.check("the letters move with the page", after != links && after.starts_with("[\"A "), after)
+    t.scroll_to(v, 0)
+    t.idle(300)
+    t.key(0x09)
+    let other = t.wait(2000) { => t.letters_bar() == "i Buttons and fields" && t.eval(v, LETTERS) == "2" }
+    t.shot("keyboard-0-tab")
+    t.check("Tab changes to the buttons", other, seen([t.letters_bar(), t.eval(v, LETTERS)]))
+    t.key(0x09)
+    let back = t.wait(2000) { => t.letters_bar() == "f Links" && t.eval(v, LETTERS) == "3" }
+    t.check("and back to the links", back, seen([t.letters_bar(), t.eval(v, LETTERS)]))
+    t.click_page(v, 500.0, 400.0)
+    let ended = t.wait(3000) { => is_normal(t) && t.letters_bar() == "" }
+    t.check("a click on the page ends it", ended, t.letters_bar())
+    // In the right tile, Enter opens the link there. Back and on again must not cross the left one.
+    t.key(ESC)
+    let right = t.open_right("/keyboard/letters?right")
+    t.idle(700)
+    let place = t.rect(right)
+    t.key(F)
+    let _ = t.letters(right, 2)
+    t.key(0x44)
+    t.key(ENTER)
+    let there = t.shows_at("/target?blank", place)
+    t.idle(500)
+    t.check("a link and Enter open it in this tile", there && t.tile_count() == 2 && is_normal(t), "${t.tile_count()}")
+    let link = t.expect_page("/target?blank")
+    t.goes_there(0x48, "h goes back to the page with the link", right, "/keyboard/letters?right", place)
+    t.goes_there(0x4C, "l goes on to it again", link, "/target?blank", place)
+    t.hold([VK_ALT], 0x57)
+    t.idle(700)
+}
+fn Test.shows_at(t: Test, path: str, place: win.Rect) -> bool needs { std.Unsafe, win.Win, Os } {
+    t.wait(5000) { => if t.page(path) is .Some(p) { t.rect(p) == place } else { false } }
+}
+fn Test.goes_there(mut t: Test, vk: u32, name: str, v: view.View, path: str, place: win.Rect) needs { std.Unsafe, win.Win, Os } {
+    let strays: Vec<str> = []
+    t.key_down_up(vk)
+    let start = win.Win.now()
+    while win.Win.now() - start < 600 {
+        if view.is_visible(t.a, v.id) && t.rect(v) != place { strays.push(show_rect(t.rect(v))) }
+        let _ = t.turn()
+    }
+    let ok = t.shows_at(path, place)
+    t.check(name, ok && t.tile_count() == 2, "$ok ${t.tile_count()}")
+    t.check("and it is in its tile from the first moment", strays.is_empty(), seen(strays))
+}
+
+fn Test.letters_on_a_list(mut t: Test) needs { std.Unsafe, win.Win, Os } {
+    let v = t.open("/keyboard/mail")
+    t.idle(500)
+    t.key(F)
+    let links = t.letters(v, 12)
+    t.shot("keyboard-0-list-links")
+    t.check("each message of a list has one letter under f", links == 13, "$links")
+    t.key(0x53)
+    let opened = t.wait(2000) { => t.eval(v, "window.__opened") == "\"m1\"" }
+    t.check("and it opens that message, without a question about tiles", opened && is_normal(t), t.eval(v, "window.__opened"))
+    t.key(I)
+    let buttons = t.letters(v, 24)
+    t.shot("keyboard-0-list-buttons")
+    t.check("under i are only the buttons in its row, not the row or its cells", buttons == 25, "$buttons")
+    t.key(ESC)
+    let comments = t.open("/keyboard/comments")
+    t.idle(500)
+    t.key(F)
+    let n = t.letters(comments, 5)
+    t.idle(200)
+    t.shot("keyboard-0-comments")
+    t.check("a picture and a name with the same address share a letter, in each comment", n == 6, "$n")
+    t.key(ESC)
+    let posts = t.open("/keyboard/posts")
+    t.idle(500)
+    for at in [0u64, 12u64] {
+        t.scroll_to(posts, at)
+        t.key(F)
+        let _ = t.letters(posts, 5)
+        t.idle(200)
+        t.shot(if at == 0 { "keyboard-0-posts" } else { "keyboard-0-posts-scrolled" })
+        let places = t.eval(posts, LETTERS_AT_TITLES)
+        t.check("a post has its letter at the title, wherever the page is", places == "[6,[1,1]]", places)
+        t.key(ESC)
+    }
+}
+
+fn Test.letters_on_a_login(mut t: Test) needs { std.Unsafe, win.Win, Os } {
+    let v = t.open("/keyboard/login")
+    t.idle(500)
+    t.key(I)
+    // The button, two fields, and the field of the frame, which has its letter in its own document.
+    let n = t.letters(v, 2)
+    t.shot("keyboard-1-fields")
+    let tops = t.eval(v, "[...document.querySelectorAll('[data-glub-hint]')].map(e=>e.dataset.glubHint+Math.round(parseFloat(e.style.top)))")
+    t.check("i finds the button and the fields inside web components, each once", n == 3 && tops == "[\"A31\",\"S72\",\"D132\"]", "$n $tops")
+    t.key(0x53)
+    t.check("a letter puts the caret in such a field", mode_of(t) == .Insert && t.no_letters(v), "")
+    t.type_text("wren")
+    t.check("and it takes the typing", t.text(v, "window.__email") == "wren", t.eval(v, "window.__email"))
+    t.key(ESC)
+    t.key(I)
+    let _ = t.letters(v, 2)
+    t.key(F) // The fourth letter: the frame of another site.
+    let _ = t.wait(3000) { => mode_of(t) == .Insert }
+    t.type_text("frame")
+    let typed = t.wait(3000) { => t.text(v, "window.__frameVal") == "frame" }
+    t.check("so does a field in a frame of another site", typed, t.eval(v, "window.__frameVal"))
+    t.key(ESC)
+    t.key(F)
+    let links = t.letters(v, 1)
+    t.shot("keyboard-2-links")
+    t.check("f finds the links there", links == 2, "$links")
+    // A letter that nobody has is taken back.
+    t.key(0x51)
+    t.key(0x53)
+    let picked = t.wait(8000) { => t.asks_side() }
+    t.check("a wrong letter does not get in the way of the right one", picked && t.waiting_url().contains("signup"), "$picked ${t.waiting_url()}")
+    t.key(ESC)
+    // Closing a page that has only just been made has crashed the engine, within a few rounds.
+    for round in 0..15u64 {
+        t.key(F)
+        let _ = t.letters(v, 1)
+        t.key_down_up(0x41)
+        t.idle(round * 37 % 400)
+        t.key_down_up(ESC)
+        t.idle(round * 13 % 100)
+        t.key_down_up(ESC)
+        let _ = t.wait(2000) { => is_normal(t) }
+    }
+    t.key(ESC)
+    t.check("Escape at the direction forgets the link", !t.asks_side() && is_normal(t), t.scene_line())
+}
+
+fn Test.escape_takes_one_step(mut t: Test) needs { std.Unsafe, win.Win, Os } {
+    let .Some(first) = t.page("/keyboard/login") else {
+        t.check("the login page is still there", false, "")
+        return
+    }
+    t.key(F)
+    let _ = t.letters(first, 1)
+    t.key(ESC)
+    t.check("Escape takes the letters away", t.no_letters(first) && is_normal(t), "")
+    let v = t.open_right("/keyboard/login?second")
+    let small = t.rect(v)
+    t.hold([VK_ALT], ENTER)
+    let _ = t.wait(3000) { => width(t.rect(v)) > width(small) }
+    let wide = t.rect(v)
+    t.key(F)
+    let n = t.letters(v, 1)
+    t.key(ESC)
+    t.check("in full screen too, and full screen stays", n == 2 && t.no_letters(v) && t.rect(v) == wide && wide != small, "$n ${show_rect(small)} ${show_rect(t.rect(v))}")
+    t.key(ESC)
+    let left = t.wait(3000) { => t.rect(v) == small }
+    t.check("the next Escape leaves full screen", left, show_rect(t.rect(v)))
+}
+
+fn Test.controls_that_wait_for_the_mouse(mut t: Test) needs { std.Unsafe, win.Win, Os } {
+    let v = t.open("/keyboard/video")
+    let before = t.text(v, SHOWN_CONTROLS)
+    t.key(I)
+    let _ = t.letters(v, 2)
+    t.idle(400)
+    t.shot("keyboard-2-hidden-controls")
+    let during = t.text(v, SHOWN_CONTROLS)
+    t.idle(3000)
+    let later = t.text(v, SHOWN_CONTROLS)
+    t.check("i shows the controls that wait for the mouse, and nothing that is closed", before == "000" && during == "110" && later == "110", "$before $during $later")
+    t.key(ESC)
+    let away = t.wait(4000) { => t.text(v, SHOWN_CONTROLS) == "000" }
+    t.check("Escape puts them away again", away, t.text(v, SHOWN_CONTROLS))
+    t.key(I)
+    let _ = t.letters(v, 2)
+    t.key(0x53)
+    let pressed = t.wait(2000) { => t.text(v, "window.__pressed") == "Settings" }
+    t.check("and their letters press them", pressed, t.eval(v, "window.__pressed"))
+}
+
+fn Test.dialogs_without_a_mouse(mut t: Test) needs { std.Unsafe, win.Win, Os } {
+    let caps: Vec<str> = []
+    // --- settings ---
+    t.hold([VK_CONTROL], 0xBC)
+    let _ = t.until_on("Open themes")
+    t.idle(300)
+    t.shot("keyboard-3-settings")
+    caps.push(t.keycap())
+    let all: Vec<HasKeys> = [t.has_keys()]
+    let more = true
+    while more && all.len() < 41 {
+        t.key_down_up(0x28)
+        t.idle(60)
+        let now = t.has_keys()
+        more = now.name != all[all.len() - 1].name
+        if more { all.push(now) }
+    }
+    t.shot("keyboard-4-settings-end")
+    let hidden = all.any({ k => !k.is_seen || k.name == "" })
+    t.check("Down goes through every setting, and each comes into view", all.len() > 8 && !hidden, seen([show_keys(k) for k in all]))
+    let climbing = true
+    while climbing && !t.is_on_list() {
+        let was = t.on()
+        t.key_down_up(0x26)
+        t.idle(60)
+        climbing = t.on() != was
+    }
+    let before = t.value()
+    t.key(0x27)
+    let after = t.value()
+    t.key(0x25)
+    t.check("Left and Right change a list", before != "" && before != after && t.value() == before, "$before $after")
+    t.key(F)
+    t.shot("keyboard-5-settings-letters")
+    let n = t.dialog_letters()
+    t.key(ESC)
+    t.check("f puts letters on the settings, and Escape takes only those away", n > 2 && t.dialog_letters() == 0 && t.panel() == .Settings, "$n")
+    t.key(ESC)
+
+    // --- themes ---
+    t.hold([VK_CONTROL], 0xBC)
+    let _ = t.until_on("Open themes")
+    t.idle(300)
+    let opened = t.press_letter_of("Open themes") && t.wait(8000) { => t.dialog_title() == "Themes" }
+    t.idle(300)
+    t.shot("keyboard-6-themes")
+    caps.push(t.keycap())
+    t.check("a letter opens the themes", opened, t.dialog_title())
+    layer.put(t.a, .Input(.Focus { id: ui.Id.none() }))
+    let _ = t.until_on("")
+    t.key(0x27)
+    // The card with the keyboard is the one that is chosen, by its name.
+    let moved = t.state { s => if themes_panel.card_name(s, themes_panel.selected(s)) == s.focused { s.themes.selected.clone() } else { "" } }
+    t.check("the arrows work with the keyboard on no card", moved != "glub" && moved != "", moved)
+    t.key(F)
+    t.shot("keyboard-7-themes-letters")
+    t.key(ESC)
+    t.key(0x45)
+    let editing = t.wait(8000) { => t.dialog_title() == "Your theme" }
+    t.key(0x28)
+    t.shot("keyboard-8-theme-editor")
+    t.check("the editor opens with E, and Down goes on from its first field", editing && t.on() != "Name" && t.on() != "", t.on())
+    t.key(ESC)
+    t.key(ESC)
+    t.check("Escape leaves the editor, then the themes", t.dialog_title() == "" && is_normal(t), t.dialog_title())
+
+    // --- the list of keys ---
+    t.hold([VK_CONTROL], 0xBF)
+    let _ = t.until_panel(.Help)
+    t.idle(300)
+    t.shot("keyboard-9-help")
+    caps.push(t.keycap())
+    let fits = t.dialog_fits()
+    t.key(0x09)
+    t.check("nothing in the list of keys is marked as chosen", t.panel() == .Help && t.on() == "", t.on())
+    t.check("the list of keys fits without scrolling", fits, "")
+    t.key(ESC)
+    t.keycap_of("history", VK_SHIFT, 0x48, mut caps)
+    t.keycap_of("downloads", VK_SHIFT, 0x44, mut caps)
+    t.keycap_of("page-control", VK_SHIFT, 0x54, mut caps)
+    t.keycap_of("address", VK_CONTROL, 0x4C, mut caps)
+    // Site Controls and its question are reached from the overview.
+    t.hold([VK_SHIFT], 0x57)
+    t.idle(700)
+    t.hold([VK_CONTROL], 0xBF)
+    let _ = t.until_panel(.Help)
+    t.idle(300)
+    t.shot("keyboard-9-help-overview")
+    t.check("nothing covers the list of keys in the overview", t.is_in_front(.Help), "")
+    t.key(ESC)
+    let _ = t.until_panel(.None)
+    t.key(I)
+    let _ = t.until_panel(.Site) && t.until_keycap()
+    t.idle(500)
+    t.shot("keyboard-keys-site-controls")
+    caps.push(t.keycap())
+    t.key(0x28)
+    t.check("Down moves in Site Controls", t.panel() == .Site && t.on() != "", t.on())
+    t.key(ESC)
+    t.key(ESC)
+    t.key(ESC)
+    let one = caps[0].clone()
+    let differs = caps.any({ c => c != one || c == "none" })
+    t.check("the keys along the bottom look the same in every dialog", !differs, seen(caps))
+}
+fn Test.keycap_of(t: Test, name: str, with: u64, vk: u32, mut caps: Vec<str>) needs { std.Unsafe, win.Win, Os } {
+    t.hold([with], vk)
+    let _ = t.until_keycap()
+    t.idle(300)
+    t.shot("keyboard-keys-$name")
+    caps.push(t.keycap())
+    t.key(ESC)
+    let _ = t.wait(2000) { => is_normal(t) }
+}
+
+/// The number in the picture of what lies on top of everything else at a place.
+fn seen_at(l: layer.Layer, x: f32, y: f32) -> u64 {
+    let d = l.scene.slab.v.decl
+    let found: u64 = 0
+    let is_high = false
+    // What floats lies over the rest, and otherwise the later one over the earlier one.
+    let floats: Vec<bool> = []
+    for i in 0..d.len() {
+        let look = d.style_of(i)
+        let up = d.parent[i]
+        floats.push(look.overlay || (up != ui.NO_NODE && floats[up.to_u64()]))
+        let is_drawn = d.text_len[i] > 0 || (if look.bg is .Some(c) { c.a > 0.0 } else { false })
+        let r = l.scene.rect_of(d.id[i]) ?? ui.Rect.zero()
+        if !is_drawn || x < r.x || y < r.y || x >= r.x + r.w || y >= r.y + r.h || (is_high && !floats[i]) { continue }
+        found = i
+        is_high = floats[i]
+    }
+    found
+}
+/// Whether the dialog at the front really is: nothing over the keys along its bottom, or the bottom of
+/// the window. What lets the mouse through counts as well, since it can still be seen.
+fn Test.is_in_front(t: Test, dialog: face.Panel) -> bool {
+    if t.panel() != dialog { return false }
+    layer.peek(t.a) { l =>
+        let .Some(keys) = bottom_keys(l) else { return false }
+        let d = l.scene.slab.v.decl
+        let r = l.scene.rect_of(d.id[keys]) ?? ui.Rect.zero()
+        let on_keys = seen_at(l, r.x + r.w / 2.0, r.y + r.h / 2.0)
+        let (from, end) = dialog_keys.part_on_top(l.scene, l.state)
+        let below = seen_at(l, l.state.wide / 2.0, l.state.high - 30.0)
+        // What darkens the page is around the dialog.
+        let is_own = below < end && d.end[below].to_u64() > from
+        on_keys >= keys && on_keys < d.end[keys].to_u64() && is_own
+    }
+}
+/// Nothing in the dialog in front has to be scrolled to.
+fn Test.dialog_fits(t: Test) -> bool {
+    layer.peek(t.a) { l =>
+        let (from, end) = dialog_keys.part_on_top(l.scene, l.state)
+        let d = l.scene.slab.v.decl
+        let areas: u64 = 0
+        let fits = true
+        for i in from..end {
+            if !(d.kind[i] is .Scroll) { continue }
+            areas += 1
+            if l.scene.scroll_range_of(d.id[i]) is .Some(range) { if range.most > 1.0 { fits = false } }
+        }
+        areas > 0 && fits
+    }
+}
+/// A list with one choice has the keyboard.
+fn Test.is_on_list(t: Test) -> bool {
+    let name = t.on()
+    t.controls().any({ c => c.name == name && c.kind == .List })
+}
+/// How many rows of a list are marked as chosen, as a screen reader is told.
+fn Test.marked_rows(t: Test) -> u64 {
+    layer.peek(t.a) { l =>
+        let (from, end) = dialog_keys.part_on_top(l.scene, l.state)
+        let n: u64 = 0
+        for m in l.scene.slab.v.decl.marks { if m.node.to_u64() >= from && m.node.to_u64() < end && (m.flags & ui.SELECTED) != 0 { n += 1 } }
+        n
+    }
+}
+/// A press on what moves the window, let go at once, as Windows tells it.
+fn Test.click_beside(t: Test) needs { std.Unsafe, win.Win, Os } {
+    let at = win.Point { x: 30, y: 200 }
+    let _ = win.Win.to_screen(t.a.hwnd, mut at)
+    // The release waits in the queue: moving a window lasts until it comes.
+    let _ = win.Win.post(t.a.hwnd, 0xA1, 2, ((at.y.to_u32() & 0xffff).to_u64() << 16) | (at.x.to_u32() & 0xffff).to_u64())
+    let _ = win.Win.post(t.a.hwnd, 0x202, 0, (200 << 16) | 30)
+    t.idle(500)
+}
+
+fn Test.stays_in_front(mut t: Test, over: str, name: str, box: face.Panel, vk: u32) needs { std.Unsafe, win.Win, Os } {
+    t.hold([VK_CONTROL], vk)
+    let _ = t.until_panel(box)
+    t.idle(400)
+    t.shot("keyboard-over-$over-${name.replace(" ", "-")}")
+    t.check("nothing covers $name in the overview of $over", t.is_in_front(box), "")
+    for _ in 0..3u64 { if t.panel() == box { t.key(ESC) } }
+}
+fn Test.closes_with_its_key(mut t: Test, name: str, box: face.Panel, vk: u32) needs { std.Unsafe, win.Win, Os } {
+    t.hold([VK_CONTROL], vk)
+    let opened = t.until_panel(box)
+    t.hold([VK_CONTROL], vk)
+    t.idle(300)
+    t.check("the key that opens $name closes it", opened && t.panel() != box && is_normal(t), "$opened")
+    if t.panel() == box { t.key(ESC) }
+}
+
+fn Test.dialogs_and_what_is_around_them(mut t: Test) needs { std.Unsafe, win.Win, Os } {
+    // The overview is a layer of its own, and has its keys along the bottom too.
+    for views in 1..3u64 {
+        let over = if views == 1 { "windows" } else { "Workspaces" }
+        for _ in 0..views {
+            t.hold([VK_SHIFT], 0x57)
+            t.idle(700)
+        }
+        t.stays_in_front(over, "settings", .Settings, 0xBC)
+        t.stays_in_front(over, "history", .History, 0x48)
+        t.stays_in_front(over, "page control", .Control, 0x4B)
+        t.back_to_normal()
+    }
+    t.check("Escape leads back to the page", is_normal(t), "")
+
+    // --- the only Workspace, and one of two ---
+    for _ in 0..2u64 {
+        t.hold([VK_SHIFT], 0x57)
+        t.idle(700)
+    }
+    t.key(0x58)
+    let _ = t.until_panel(.Question)
+    t.idle(300)
+    t.shot("keyboard-12-last-workspace")
+    t.check("the only Workspace cannot be deleted, and Glub says why", t.panel() == .Question && t.controls().len() == 1, t.panel_words())
+    t.key(ENTER)
+    t.check("Enter takes the message away", t.panel() != .Question, "")
+    t.back_to_normal()
+
+    // --- the key that opened it closes it ---
+    t.closes_with_its_key("the list of keys", .Help, 0xBF)
+    t.closes_with_its_key("history", .History, 0x48)
+
+    // --- page control ---
+    t.hold([VK_SHIFT], 0x54)
+    let _ = t.until_panel(.Control)
+    t.key(0x4A)
+    t.check("J marks a page", t.panel() == .Control && t.marked_rows() == 1, "${t.marked_rows()}")
+    t.hold([VK_CONTROL], 0x4B)
+    let _ = t.until_on("Search open pages")
+    t.key(ESC)
+    t.key(ESC)
+    t.check("Ctrl+K in page control does not lock the keys", t.panel() != .Control && is_normal(t), "")
+    t.hold([VK_SHIFT], 0x54)
+    let _ = t.until_panel(.Control)
+    t.hold([VK_CONTROL], 0xBC)
+    let _ = t.until_panel(.Settings)
+    t.check("Settings takes the place of page control", t.panel() != .Control && t.is_in_front(.Settings), "")
+
+    // --- a click beside it ---
+    let before = window.rect_of(t.a.hwnd)
+    t.click_beside()
+    let after = window.rect_of(t.a.hwnd)
+    t.check("a click beside a dialog closes it, and the window stays put", t.panel() != .Settings && before == after && is_normal(t), "${show_rect(before)} ${show_rect(after)}")
+
+    // --- Tab stays in the address field's dialog ---
+    t.hold([VK_CONTROL], 0x4C)
+    let _ = t.until_panel(.Address) && t.until_typing()
+    t.key(0x09)
+    t.key(0x09)
+    t.shot("keyboard-13-address")
+    t.check("Tab stays in the dialog for the address", t.panel() == .Address && t.on() != "", t.on())
+    t.key(ESC)
+    t.check("and Escape still closes it", is_normal(t) && t.panel() == .None, "")
+}
+
+fn Test.is_playing(t: Test, v: view.View) -> bool needs { std.Unsafe, win.Win, Os } { t.is(v, "window.__player?.playing") }
+fn Test.song_is(t: Test, v: view.View, n: str) -> bool needs { std.Unsafe, win.Win, Os } { t.eval(v, "window.__player?.song") == n }
+
+/// The player in page control, which shows that a sound is paused or muted in capitals.
+fn Test.media_card(t: Test) -> str { t.words_of("Active media") }
+fn Test.sound_by_letter(mut t: Test) needs { std.Unsafe, win.Win, Os } {
+    let v = t.open("/keyboard/music")
+    let _ = t.wait(5000) { => t.song_is(v, "1") }
+    // The controls of the player get a letter as well, but starting it is a click in its frame.
+    t.click_page(v, 40.0, 145.0)
+    let _ = t.wait(1000) { => t.is_playing(v) }
+    for y in [110.0f64, 125.0f64, 135.0f64, 160.0f64] {
+        if !t.is_playing(v) {
+            t.click_page(v, 42.0, y)
+            let _ = t.wait(700) { => t.is_playing(v) }
+        }
+    }
+    t.check("the test page plays", t.is_playing(v), t.eval(v, "window.__player"))
+    t.hold([VK_SHIFT], 0x54)
+    let _ = t.wait(8000) { => t.media_card() != "" }
+    t.idle(400)
+    t.shot("keyboard-10-sound")
+    t.key(0x50)
+    let paused = t.wait(3000) { => !t.is_playing(v) }
+    t.idle(2500)
+    t.check("P pauses a player in a frame of another site", paused && t.media_card().contains("AUDIO PAUSED"), t.media_card())
+    t.shot("keyboard-11-paused")
+    t.key(0x50)
+    let again = t.wait(3000) { => t.is_playing(v) }
+    t.check("P plays it again", again && t.wait(8000) { => t.media_card().contains("AUDIO PLAYING") }, t.media_card())
+    t.key(0x4E)
+    t.key(0x4E)
+    let third = t.wait(3000) { => t.song_is(v, "3") }
+    t.key(0x42)
+    let second = t.wait(3000) { => t.song_is(v, "2") }
+    t.check("N and B go to the next and the previous", third && second, t.eval(v, "window.__player"))
+    t.key(0x4D)
+    t.check("M mutes it", t.wait(8000) { => t.media_card().contains("MUTED") }, t.media_card())
+    t.key(0x4D)
+    let _ = t.press_on("Pause media")
+    let by_mouse = t.wait(3000) { => !t.is_playing(v) }
+    t.check("the mouse pauses it too", by_mouse, t.eval(v, "window.__player"))
+    t.idle(400)
+    t.key(0x50)
+    let _ = t.wait(3000) { => t.is_playing(v) }
+    t.key(0x5A)
+    let stopped = t.wait(3000) { => !t.is_playing(v) && t.eval(v, "window.__player.at") == "0" }
+    t.check("Z stops it, back at the start", stopped, t.eval(v, "window.__player"))
+    t.key(ESC)
+    t.check("Escape goes back to the page", is_normal(t), "")
+}

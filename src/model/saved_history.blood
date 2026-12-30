@@ -1,0 +1,119 @@
+namespace saved
+
+pub fn write_history(s: visits.State) -> str {
+    let o = new_out(s.events.len() * 320 + 100)
+    o.int("version", visits.VERSION)
+    o.list("events")
+    for v in s.events {
+        o.item()
+        o.or_null("trailId", v.page)
+        o.or_null("areaId", v.area)
+        o.or_null("sourceTrailId", v.from)
+        o.text("url", v.url)
+        o.text("title", v.title)
+        o.or_null("favicon", v.favicon)
+        o.int("visitedAt", v.at)
+        o.text("transition", how_name(v.how))
+        o.text("id", v.id)
+        o.text("canonicalUrl", v.canonical)
+        if v.has_page_title { o.flag("hasPageTitle", true) }
+        o.end()
+    }
+    o.end_list()
+    o.object("summaries")
+    for i in 0..s.summaries.len() {
+        let x = s.summaries.values_view()[i]
+        o.object(s.summaries.keys_view()[i])
+        o.int("firstVisitedAt", x.first)
+        o.int("lastVisitedAt", x.last)
+        o.int("visitCount", x.count.to_i64())
+        o.end()
+    }
+    o.end()
+    o.end()
+    o.b.into_str() ?? ""
+}
+fn how_name(how: visits.How) -> str {
+    match how {
+        .Branch => "branch"
+        .InPlace => "in-place"
+        .Revisit => "revisit"
+        .Typed => "typed"
+        .Popup => "popup"
+        .Restore => "restore"
+        .Unknown => "unknown"
+    }
+}
+
+/// The history without the visits that cannot be read. The sums are counted again and not taken from the file.
+pub fn read_history(v: std.json.Value) -> visits.State {
+    let out = visits.State {}
+    let .Some(list) = v.get_view("events") else { return out }
+    if js.float(v, "version", 0.0) != visits.VERSION.to_f64() { return out }
+    let .List { items } = list else { return out }
+    for i in 0..items.len() { if read_visit(items.get(i)) is .Some(e) { out.events.push(e) } }
+    out.events.drop_front(out.events.len() - std.num.min(out.events.len(), visits.MAX))
+    out.summaries = visits.summarize(out.events)
+    out
+}
+fn read_visit(v: std.json.Value) -> Option<visits.Visit> {
+    let how: visits.How = match js.str(v, "transition") {
+        "branch" => .Branch
+        "in-place" => .InPlace
+        "revisit" => .Revisit
+        "typed" => .Typed
+        "popup" => .Popup
+        "restore" => .Restore
+        "unknown" => .Unknown
+        _ => { return .None }
+    }
+    .Some(visits.Visit {
+        id: js.text(v, "id") ?? return .None
+        page: read_or_null(v, "trailId") ?? return .None
+        area: read_or_null(v, "areaId") ?? return .None
+        from: read_or_null(v, "sourceTrailId") ?? return .None
+        url: js.text(v, "url") ?? return .None
+        canonical: js.text(v, "canonicalUrl") ?? return .None
+        title: js.text(v, "title") ?? return .None
+        has_page_title: js.is(v, "hasPageTitle", true)
+        favicon: read_or_null(v, "favicon") ?? return .None
+        at: read_number(v, "visitedAt") ?? return .None
+        how
+    })
+}
+
+/// Adds a visit that was just made. `v` needs no `id` and no `canonical`. True when the history has to be saved.
+pub fn record(mut s: visits.State, move v: visits.Visit) -> bool {
+    if !is_meaningful(v.url) { return false }
+    v.canonical = visits.canonical(v.url)
+    // Several tiles can open in the same millisecond, but not the same page twice.
+    v.id = "${v.at}-${v.page}"
+    let id = v.id.clone()
+    let before = s.events.len()
+    s.add(move v)
+    s.events.len() != before || (before == visits.MAX && s.events[before - 1].id == id)
+}
+/// Only websites. The address that a tile without a page once had is not one that somebody went to.
+fn is_meaningful(url: str) -> bool {
+    let t = url.lower()
+    if !t.starts_with("https://") && !t.starts_with("http://") { return false }
+    let site = address.without_www(t[if t.starts_with("https") { 8 } else { 7 }..].clone())
+    site != "example.com" && site != "example.com/"
+}
+
+/// Gives the last visit of a page its title. A visit is recorded before its page has said what it is called. This is
+/// not saved on its own: the whole history is one file, and the next visit writes it anyway.
+pub fn name_visit(mut s: visits.State, page: str, url: str, title: str) {
+    let i = s.events.len()
+    while i > 0 {
+        i -= 1
+        if s.events[i].page != page { continue }
+        if s.events[i].canonical == visits.canonical(url) {
+            s.events[i].title = title.clone()
+            s.events[i].has_page_title = true
+            // The suggestions look for it by this title from now on.
+            s.changed += 1
+        }
+        return
+    }
+}

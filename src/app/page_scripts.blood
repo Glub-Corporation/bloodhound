@@ -1,0 +1,307 @@
+/// What Glub does inside a web page: scrolling, the letters to click with, and the players of sound and video. The
+/// scripts are in `src/js`. Here is what to run when, and what the page answered.
+namespace page_scripts
+
+/// The files of `src/js`, which are in the exe.
+pub struct Files { scroll: str, next: str, deep: str, media: str, hints: str }
+
+/// One script for a page.
+@derive(Eq)
+pub struct Run {
+    code: str
+    /// In every frame, those of other sites too. The answer is then a list with what each of them returned.
+    in_frames: bool = false
+    /// In the page itself, also while its reader view covers it. Sound and video stay in the page then.
+    under_reader: bool = false
+}
+/// Frames answer within a few milliseconds. When one of them did not after this long it is stuck, and the caller goes on
+/// with `.None` for an answer.
+pub const FRAMES_LIMIT_MS: i64 = 2500
+
+/// The functions of a file are only there for one call, so nothing but the letters stays behind in the page.
+fn call(file: str, what: str) -> str { "(() => {\n$file\nreturn $what;\n})();" }
+
+/// How links behave in a page. `guest.js` reads it.
+@derive(Eq)
+pub struct Policy {
+    /// They open beside the page, and not in its place.
+    opens_beside: bool = true
+    /// The websites where they never do.
+    excluded: Vec<str> = []
+}
+pub fn Policy.call(p: Policy) -> str {
+    "__glubPolicy({\"branch\":${p.opens_beside},\"excluded\":${js.list([js.quote(x) for x in p.excluded])}})"
+}
+
+@derive(Copy, Eq)
+pub enum Scroll { Down, Up, Left, Right, HalfDown, HalfUp, PageDown, PageUp, ToTop, ToBottom, ToLeftEdge, ToRightEdge }
+/// How far each step goes is in the script, because it depends on the height of the page.
+pub fn Files.scroll(f: Files, way: Scroll) -> Run {
+    let action = match way {
+        .Down => "{mode: 'by', direction: 'down'}"
+        .Up => "{mode: 'by', direction: 'up'}"
+        .Left => "{mode: 'by', direction: 'left'}"
+        .Right => "{mode: 'by', direction: 'right'}"
+        .HalfDown => "{mode: 'by', direction: 'halfDown'}"
+        .HalfUp => "{mode: 'by', direction: 'halfUp'}"
+        .PageDown => "{mode: 'by', direction: 'pageDown'}"
+        .PageUp => "{mode: 'by', direction: 'pageUp'}"
+        .ToTop => "{mode: 'to', position: 'top'}"
+        .ToBottom => "{mode: 'to', position: 'bottom'}"
+        .ToLeftEdge => "{mode: 'to', position: 'left'}"
+        .ToRightEdge => "{mode: 'to', position: 'right'}"
+    }
+    Run { code: call(f.scroll, "scroll($action)") }
+}
+/// Presses "next" or "previous" on the page.
+pub fn Files.press_next(f: Files, forward: bool) -> Run {
+    let words = if forward { "['next', 'older', 'more', 'continue', '>']" } else { "['prev', 'previous', 'newer', 'back', '<']" }
+    Run { code: call(f.next, "pressNext($words)") }
+}
+fn Files.with_hints(f: Files, what: str) -> Run { Run { code: call("${f.deep}\n${f.hints}\nhints();", what), in_frames: true } }
+fn Files.with_media(f: Files, command: str, only: str) -> Run {
+    let frame = if only == "" { "null" } else { js.quote(only) }
+    Run { code: call("${f.deep}\n${f.media}", "controlMedia('$command', $frame)"), in_frames: true, under_reader: true }
+}
+
+// ---------- what takes more than one script ----------
+
+@derive(Copy, Eq)
+pub enum Target { Links, Buttons }
+fn target_name(t: Target) -> str { if t == .Links { "tile-spawn" } else { "action" } }
+@derive(Copy, Eq)
+pub enum Media { Next, Previous, Play, Pause, Stop }
+fn media_name(m: Media) -> str {
+    match m {
+        .Next => "next"
+        .Previous => "previous"
+        .Play => "play"
+        .Pause => "pause"
+        .Stop => "stop"
+    }
+}
+
+@derive(Eq)
+pub enum Ask {
+    ShowHints(Target)
+    PickHint { typed: str, target: Target }
+    /// Whether the letters went without a key, because the page was clicked or left.
+    AreHintsGone
+    ClearHints
+    Control(Media)
+    /// Whether the page has a player, and whether it plays.
+    ProbeMedia
+}
+@derive(Eq)
+pub enum Answer {
+    /// How many letters there are, and where the bar that names them covers the fewest.
+    Hints { count: u64, bar_on_top: bool }
+    Hit { href: str, is_editable: bool, tag: str }
+    /// No label starts with what was typed. `is_over`: the page has none any more, for example because it was clicked.
+    Miss { is_over: bool }
+    /// Labels start with what was typed, but none is only that. Or the page did not say.
+    Typing
+    Gone(bool)
+    Cleared
+    /// "advanced", "paused", "played", "stopped" or "unavailable". "" when the page did not say.
+    Media(str)
+    Players { has_media: bool, is_playing: bool }
+    /// The page did not answer at all.
+    Failed
+}
+pub enum Next { Run(Run), Done(Answer) }
+
+/// One thing that was asked of a page: its scripts, one after the other, and what comes out in the end.
+pub struct Task {
+    ask: Ask
+    priv step: u64 = 0
+    priv count: u64 = 0
+    /// What was picked, while the other frames still show their labels.
+    priv hit: Answer = .Typing
+    /// The script that runs now.
+    priv run: Run = Run { code: "" }
+}
+pub fn new_task(f: Files, ask: Ask) -> Task {
+    let run = match ask {
+        // Each frame draws its own labels, but no two of them may be the same. So they are counted first.
+        .ShowHints(t) => f.with_hints("window.GlubHints.prepare('${target_name(t)}')")
+        .PickHint { typed, target } => {
+            let q = js.quote(typed)
+            f.with_hints("window.GlubHints.pick($q, '${target_name(target)}') || window.GlubHints.missed($q)")
+        }
+        .AreHintsGone => Run { code: "!window.GlubHints || !window.GlubHints.isShowing()", in_frames: true }
+        .ClearHints => clearing()
+        // The player can be in a frame of another site. Everything may stop, but only one thing may start.
+        .Control(m) => if m == .Pause || m == .Stop { f.with_media(media_name(m), "") } else { f.with_media("rank", "") }
+        .ProbeMedia => f.with_media("probe", "")
+    }
+    Task { ask: ask.clone(), run }
+}
+fn clearing() -> Run { Run { code: "window.GlubHints && window.GlubHints.clear && window.GlubHints.clear();", in_frames: true } }
+/// The script to run now.
+pub fn Task.script(t: Task) -> Run { t.run.clone() }
+
+/// The page answered. `url` is where it is now. `.None`: the script failed, or a frame is stuck.
+pub fn Task.on_answer(mut t: Task, f: Files, said: Option<std.json.Value>, url: str) -> Next {
+    let all: Vec<std.json.Value> = []
+    if said is .Some(v) {
+        if t.run.in_frames { for i in 0..v.len() { all.push(v.at(i) ?? .Null) } } else { all.push(v.clone()) }
+    } else {
+        if !t.run.in_frames { return .Done(.Failed) }
+        // The page itself may still work without the frame that hangs.
+        t.run.in_frames = false
+        return .Run(t.run.clone())
+    }
+    let next = t.after(f, all, url)
+    if next is .Run(r) { t.run = r.clone() }
+    next
+}
+fn Task.after(mut t: Task, f: Files, all: Vec<std.json.Value>, url: str) -> Next {
+    t.step += 1
+    match t.ask {
+        .ShowHints(_) => {
+            if t.step == 2 { return .Done(.Hints { count: t.count, bar_on_top: any(all, "isBottomBusy") }) }
+            let first = first_labels(all, mut t.count)
+            if t.count == 0 { return .Done(.Hints { count: 0, bar_on_top: false }) }
+            // A frame without any letter draws too: it fades like the rest of the page.
+            .Run(f.with_hints("window.GlubHints.draw($first, ${t.count})"))
+        }
+        .PickHint { .. } => {
+            if t.step == 2 { return .Done(t.hit.clone()) }
+            let answer = read_pick(all, url)
+            if !(answer is .Hit { .. }) || all.len() == 1 { return .Done(answer) }
+            t.hit = answer
+            .Run(clearing())
+        }
+        .AreHintsGone => {
+            let is_gone = all.len() > 0
+            for v in all { if v.as_bool() != .Some(true) { is_gone = false } }
+            .Done(.Gone(is_gone))
+        }
+        .ClearHints => .Done(.Cleared)
+        .Control(m) => {
+            if t.step == 1 && m != .Pause && m != .Stop { return .Run(f.with_media(media_name(m), best_player(all))) }
+            .Done(.Media(read_status(all)))
+        }
+        .ProbeMedia => {
+            let is_known = false
+            for v in all { if v.get_view("hasMedia").is_some() && v.get_view("isPlaying").is_some() { is_known = true } }
+            .Done(if is_known { .Players { has_media: any(all, "hasMedia"), is_playing: any(all, "isPlaying") } } else { .Failed })
+        }
+    }
+}
+fn any(all: Vec<std.json.Value>, key: str) -> bool {
+    for v in all { if js.is(v, key, true) { return true } }
+    false
+}
+/// Where the labels of each frame start, as JSON. The page's own come first, so they are the short ones to reach.
+fn first_labels(all: Vec<std.json.Value>, mut count: u64) -> str {
+    let out: Vec<str> = []
+    for top in [true, false] {
+        for v in all {
+            let is_counted = if v.get_view("count") is .Some(n) { n.is_number() } else { false }
+            if !is_counted || js.is(v, "isTop", true) != top { continue }
+            out.push("${js.quote(js.str(v, "id"))}:$count")
+            count += js.num(v, "count")
+        }
+    }
+    "{${std.text.join(out, ",")}}"
+}
+fn read_pick(all: Vec<std.json.Value>, url: str) -> Answer {
+    let missed: u64 = 0
+    let over: u64 = 0
+    for v in all {
+        if js.is(v, "isMiss", true) {
+            missed += 1
+            if js.is(v, "isOver", true) { over += 1 }
+        } else if v.is_object() || v.is_array() {
+            let href = js.str(v, "href")
+            // Only a file on this PC may lead to another one. A website could otherwise have Glub open it.
+            if address.is_local_document(href) && !address.is_local_document(url) { href = "" }
+            return .Hit { href, is_editable: js.is(v, "isEditable", true), tag: js.str(v, "tagName") }
+        }
+    }
+    if all.is_empty() || missed < all.len() { .Typing } else { .Miss { is_over: over == all.len() } }
+}
+/// The frame with the player that is meant, or "".
+fn best_player(all: Vec<std.json.Value>) -> str {
+    let best = 0.0
+    let id = ""
+    for v in all {
+        let score = js.float(v, "score", 0.0)
+        if score > best {
+            best = score
+            id = js.str(v, "id")
+        }
+    }
+    id
+}
+fn read_status(all: Vec<std.json.Value>) -> str {
+    let out = ""
+    for v in all {
+        let status = js.str(v, "status")
+        if status != "" && status != "unavailable" { return status }
+        if status != "" { out = status }
+    }
+    out
+}
+
+/// What is asked about the letters of one page. Each waits its turn, so a fast letter finds the labels it was meant for.
+/// Players do not wait here: a `Task` of their own is enough.
+pub struct Turns { tasks: Vec<Task> = [] }
+/// The script to run now, or nothing while another one is still on its way.
+pub fn Turns.ask(mut q: Turns, f: Files, ask: Ask) -> Option<Run> {
+    q.tasks.push(new_task(f, ask))
+    if q.tasks.len() == 1 { .Some(q.tasks[0].script()) } else { .None }
+}
+/// What came out, if that was the last script of it, and the script to run now.
+pub struct Turn { done: Option<Done> = .None, run: Option<Run> = .None }
+@derive(Eq)
+pub struct Done { ask: Ask, answer: Answer }
+pub fn Turns.on_answer(mut q: Turns, f: Files, said: Option<std.json.Value>, url: str) -> Turn {
+    if q.tasks.is_empty() { return Turn {} }
+    match q.tasks[0].on_answer(f, said, url) {
+        .Run(r) => Turn { run: .Some(r.clone()) }
+        .Done(answer) => {
+            let ask = q.tasks[0].ask.clone()
+            let _ = try q.tasks.remove(0)
+            Turn { done: .Some(Done { ask, answer: answer.clone() }), run: if q.tasks.is_empty() { .None } else { .Some(q.tasks[0].script()) } }
+        }
+    }
+}
+
+/// A letter that leads nowhere is taken back, and what was typed after it still counts. `missed` is what the page had no
+/// label for, and `typed` what stands there by now. Nothing when there is no more to look up.
+pub fn without_miss(missed: str, typed: str) -> Option<str> {
+    if missed == "" || !typed.starts_with(missed) { return .None }
+    .Some("${missed[0..missed.floor_char_boundary(missed.len() - 1)]}${typed[missed.len()..]}")
+}
+
+// ---------- without a script ----------
+
+@derive(Copy, Eq)
+pub enum Zoom { In, Out, Reset }
+pub fn zoom(now: f64, way: Zoom) -> f64 {
+    if way == .Reset { return 1.0 }
+    let text = ""
+    std.text.push_f64(mut text, if way == .In { now + 0.1 } else { now - 0.1 }, 2)
+    std.f64.clamp(std.num.parse_f64(text) ?? 1.0, 0.3, 3.0)
+}
+
+/// The address one step up, without dropping the site. Nothing when it is not an address.
+pub fn address_above(url: str) -> Option<str> {
+    let u = std.url.parse(url) ?? return .None
+    let href = u.href()
+    let end = std.num.min(href.find("?") ?? href.len(), href.find("#") ?? href.len())
+    let start = u.scheme.len() + 1
+    let has_site = href[start..].starts_with("//")
+    // Such as `about:blank`. There is nothing above it.
+    if !has_site && !u.path.starts_with("/") { return .Some(href[0..end].clone()) }
+    if has_site { start = std.num.min(href.find_from("/", start + 2) ?? end, end) }
+    let out = href[0..start].clone()
+    out.push("/")
+    let path = href[start..end].clone()
+    let parts = [p.clone() for p in path.split("/") if p != ""]
+    for i in 1..parts.len() { out.push("${parts[i - 1]}/") }
+    .Some(out)
+}

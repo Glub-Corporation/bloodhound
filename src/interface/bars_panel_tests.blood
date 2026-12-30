@@ -1,0 +1,169 @@
+namespace bars_panel
+
+fn at_page() -> face.State {
+    let s = face.new_state()
+    s.is_ready = true
+    s.now = 10_000
+    let _ = s.trail.open_page("https://pond.example/")
+    let _ = s.trail.set_info(s.trail.active.clone(), "Pond", "")
+    let page = s.page()
+    let _ = s.pages.insert(page.clone(), face.Page { look: page_status.View { url: "" }, status: page_status.new_status(false, 0) })
+    s.tiles = [face.Tile { pane: "a", page, x: 0.0, y: 0.0, w: s.wide, h: s.high, is_active: true }]
+    s
+}
+fn tell(mut s: face.State, move e: page_events.Event) {
+    let now = s.now
+    let page = s.page()
+    let _ = s.pages.modify(page) { mut p =>
+        p.status.on(e, page_status.Tile { width: 800.0, height: 600.0, scale: 1.0 }, now)
+        p.matches.on(e, now)
+    }
+}
+fn paint(s: face.State, mut v: ui.View<face.Msg>) {
+    v.stack("glub", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        for i in 0..s.tiles.len() { v.stack_at("tile", i, ui.Box { w: .Fixed { pt: s.tiles[i].w }, h: .Fixed { pt: s.tiles[i].h } }) { mut v =>
+            draw_status(mut v, s, s.tiles[i])
+        } }
+        draw(mut v, s)
+        draw_corner(mut v, s)
+    }
+}
+fn scene(mut s: face.State) -> ui.Scene<face.Msg> {
+    let w = ui.Scene.open<face.Msg>(1024, s.wide, s.high)
+    w.prefer(.Instant)
+    step(mut w, mut s)
+    w
+}
+fn step(mut w: ui.Scene<face.Msg>, mut s: face.State) {
+    let shell = ui.FakeShell {}
+    for _ in 0..3u64 {
+        let _ = w.step_with(s, mut shell, ui.OutlineText {}, paint)
+        kit.follow(mut w, mut s.look)
+    }
+}
+/// The words on the screen, one line for each piece.
+fn shown(mut s: face.State) -> str {
+    let w = scene(mut s)
+    let out = ""
+    for i in 0..w.slab.v.decl.len() {
+        let at = w.slab.v.decl.text_at[i].to_u64()
+        let long = w.slab.v.decl.text_len[i].to_u64()
+        if long > 0 { out.push("${std.text.from_utf8_lossy(w.slab.v.decl.bytes.view_of()[at..at + long])}\n") }
+    }
+    out
+}
+
+test "the find bar keeps what is typed, and opens with it selected" {
+    let s = at_page()
+    s.context = .Find
+    open(mut s)
+    assert s.wanted == .Some("Find in page") && s.wants_all
+    let w = scene(mut s)
+    w.input_with(mut s, .Focus { id: screen_tests.named(w, "Find in page") }, paint, face.on)
+    w.input_with(mut s, .Commit { text: "glub" }, paint, face.on)
+    assert s.bars.query == "glub"
+    step(mut w, mut s)
+    w.input_with(mut s, kit.select_all(), paint, face.on)
+    w.input_with(mut s, .Commit { text: "x" }, paint, face.on)
+    assert s.bars.query == "x"
+}
+test "Enter looks for the next one, and Escape empties the bar" {
+    let s = at_page()
+    s.context = .Find
+    on(mut s, .Query("glub"))
+    assert key(mut s, commands.Key { name: "Enter" }) && s.bars.query == "glub"
+    assert key(mut s, commands.Key { name: "Enter", shift: true })
+    assert !key(mut s, commands.Key { name: "ArrowDown" })
+    assert key(mut s, commands.Key { name: "Escape" }) && s.bars.query == ""
+    s.context = .Normal
+    assert !key(mut s, commands.Key { name: "Escape" })
+}
+test "the bar counts the matches of what is in the field, and of nothing else" {
+    let s = at_page()
+    s.context = .Find
+    on(mut s, .Query("glub"))
+    assert !shown(mut s).contains(" of ")
+    tell(mut s, .Found { text: "glub", active: 3, matches: 12 })
+    assert shown(mut s).contains("3 of 12")
+    tell(mut s, .Found { text: "glub", active: -1, matches: 12 })
+    assert shown(mut s).contains("12 matches")
+    on(mut s, .Query("glubs"))
+    assert !shown(mut s).contains("matches")
+    on(mut s, .Query("glub"))
+    tell(mut s, .Found { text: "glub", active: -1, matches: 0 })
+    s.now += 249
+    assert !shown(mut s).contains("No matches")
+    s.now += 1
+    assert shown(mut s).contains("No matches")
+    tell(mut s, .Navigated("https://pond.example/2"))
+    assert !shown(mut s).contains("matches")
+}
+test "a slow page shows a line until it is ready" {
+    let s = at_page()
+    tell(mut s, .LoadStarted)
+    s.now += 300
+    let line = ui.Id.root().child("glub").child("tile").index(0).child("loading")
+    assert scene(mut s).rect_of(line).is_none()
+    s.now += 100
+    assert scene(mut s).rect_of(line).is_some()
+    tell(mut s, .LoadStopped)
+    assert scene(mut s).rect_of(line).is_none()
+}
+test "the address of a link shows on its tile, but not in the overview" {
+    let s = at_page()
+    tell(mut s, .Link { text: "https://one.example/a", x: 0, y: 0 })
+    assert !shown(mut s).contains("one.example")
+    s.now += 150
+    assert shown(mut s).contains("one.example\n/a")
+    s.overview = .Tiles
+    assert !shown(mut s).contains("one.example")
+}
+test "a muted page says so, but not in the overview" {
+    let s = at_page()
+    assert !shown(mut s).contains("Muted")
+    let _ = s.muted.ids.insert(s.page())
+    assert shown(mut s).contains("Muted")
+    s.overview = .Tiles
+    assert !shown(mut s).contains("Muted")
+}
+test "a site that is too long for its tile loses its start" {
+    let s = at_page()
+    s.tiles[0].w = 300.0
+    tell(mut s, .Link { text: "http://google.com.some.long.name.of.a.site.which.goes.on.evil.example/a/path", x: 0, y: 0 })
+    s.now += 150
+    let words = shown(mut s)
+    assert words.contains("evil.example") && !words.contains("google") && !words.contains("path") && !words.contains("http")
+}
+test "the prompt says what waits for a side" {
+    let s = at_page()
+    assert !shown(mut s).contains("Choose")
+    s.is_choosing_side = true
+    let words = shown(mut s)
+    assert words.contains("Choose search tile direction") && words.contains("Then enter a URL or search") && words.contains("Search here")
+    s.waiting = s.page()
+    words = shown(mut s)
+    assert words.contains("Choose tile direction") && words.contains("Pond") && words.contains("Open here")
+}
+test "only notices about links from other apps stand at the top" {
+    assert is_low(tour.END_NOTICE)
+    assert is_low("No article found on this page.") && is_low("This page is too long for the reader.")
+    assert is_low("Nothing is blocked right now. Ctrl+, opens Settings and says why.")
+    assert !is_low(moves.opened_links(["https://pond.example/"], true)) && !is_low(moves.opened_links(["https://a.example/", "https://b.example/"], false))
+    assert !is_low(moves.HELD_LINK) && !is_low(moves.REFUSED_LINK) && !is_low(moves.PRIVATE_LINK) && !is_low(moves.TOUR_LINK) && !is_low("")
+}
+test "what a key did does not cover the window while it is placed" {
+    let s = at_page()
+    s.show_key("Zoom in", "Ctrl +")
+    assert shown(mut s).contains("Zoom in")
+    s.panel = .Placing
+    assert !shown(mut s).contains("Zoom in")
+}
+test "the bar of the letters stands on the tile in use, and only once there are letters" {
+    let s = at_page()
+    s.context = .Hints
+    assert !shown(mut s).contains("Links")
+    s.hints.bar = .Some(.Top)
+    assert shown(mut s).contains("Buttons and fields")
+    s.context = .Normal
+    assert !shown(mut s).contains("Links")
+}

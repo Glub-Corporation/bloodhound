@@ -1,0 +1,92 @@
+/// The keys that are shown while something can be done with them.
+namespace hints
+
+@derive(Eq)
+pub struct Command { keys: str, does: str }
+@derive(Eq)
+pub struct Group { label: str, commands: Vec<Command> }
+/// The bar below an overview. A thin line stands between its groups.
+@derive(Eq)
+pub struct Bar { title: str, groups: Vec<Group> }
+
+/// Written as `Label: Keys=what they do, Keys=what they do`, to be able to read them as they look.
+fn group(text: str) -> Group {
+    let parts = text.split(": ")
+    let commands: Vec<Command> = []
+    for one in parts[1].split(", ") {
+        let sides = one.split("=")
+        commands.push(Command { keys: sides[0].clone(), does: sides[1].clone() })
+    }
+    Group { label: parts[0].clone(), commands }
+}
+fn bar(title: str, groups: [str]) -> Bar { Bar { title: title.clone(), groups: [group(g) for g in groups] } }
+
+/// Below the overview of tiles. Not while Site Controls is open, which shows its own keys.
+pub fn windows(is_editing: bool, has_tiles: bool) -> Bar {
+    if is_editing {
+        return bar("LAYOUT", [
+            "Select: HJKL=Tile"
+            "Arrange: Shift+HJKL=Swap"
+            "Size: Alt+HJKL=Resize"
+            "Reset: 0=Equal sizes"
+            "Done: E=Save layout, Esc=Save layout"
+        ])
+    }
+    if !has_tiles { return bar("WINDOWS", ["Explore: W=Workspaces"]) }
+    bar("WINDOWS", [
+        "Window: HJKL=Navigate, Enter=Focus, X=Close"
+        "Manage: M=Move tile, S=Stash, E=Edit layout, I=Site controls"
+        "Explore: W=Workspaces"
+    ])
+}
+
+/// What is selected in the view of all Workspaces.
+@derive(Copy, Eq)
+pub enum Selected { Workspace, Stashed, StashGroup }
+/// Below that view. `is_moving`: a tile is waiting for the Workspace it goes to.
+pub fn workspaces(is_moving: bool, selected: Selected) -> Bar {
+    if is_moving { return bar("MOVE TO WORKSPACE", ["Move: HJKL=Select Workspace", "Place: Enter=Move here", "Cancel: Esc=Windows"]) }
+    match selected {
+        .Workspace => bar("WORKSPACES", [
+            "Move: HJKL=Select"
+            "Open: Enter | +=View windows"
+            "Manage: S=Stash list, R=Rename, N=New, X=Delete, C=Toggle stash"
+        ])
+        .Stashed => bar("WORKSPACES", [
+            "Navigate: HJKL=Select"
+            "Stash: S=Workspaces, Enter=Grab tile"
+            "Manage: N=New Workspace, X=Delete, C=Toggle stash"
+        ])
+        .StashGroup => bar("WORKSPACES", [
+            "Navigate: HJKL=Select"
+            "Stash: S=Workspaces, Enter=Open or close group"
+            "Manage: X=Delete group, C=Toggle stash"
+        ])
+    }
+}
+
+// ---------- the letters on a page ----------
+
+/// Names the letters that are on the page, and the key for the other ones, with `BETWEEN` between them.
+@derive(Eq)
+pub struct Letters { key: str, name: str, is_current: bool }
+pub const BETWEEN: str = "Tab"
+pub fn letters(on: commands.Target) -> [Letters; 2] {
+    [
+        Letters { key: "f", name: "Links", is_current: on == .TileSpawn }
+        Letters { key: "i", name: "Buttons and fields", is_current: on == .Action }
+    ]
+}
+/// Where that bar goes, `w` by `h`: on the page that has the letters, which can be one tile of several, at the end where it
+/// covers less. It stays inside a window that is `window_w` wide.
+pub fn letters_place(tile: labels.Area, w: f32, h: f32, window_w: f32, is_on_top: bool) -> (f32, f32) {
+    let half = w / 2.0 + 8.0
+    let middle = std.num.min(std.num.max(half, tile.x + tile.w / 2.0), window_w - half)
+    (middle - w / 2.0, if is_on_top { tile.y + 16.0 } else { tile.y + tile.h - h - 16.0 })
+}
+
+// ---------- along the bottom of a dialog ----------
+
+/// Every dialog names its keys the same way: J K for down and up, H L for left and right, and a | between keys that do the
+/// same. The arrows work wherever those do. They are only named where letters are typed.
+pub fn naming(is_rename: bool) -> [[str; 2]; 2] { [["Enter", if is_rename { "Rename" } else { "Create" }], ["Esc", "Cancel"]] }

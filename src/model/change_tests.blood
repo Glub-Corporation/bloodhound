@@ -1,0 +1,499 @@
+namespace trail
+
+fn State.close_active_tile(mut s: State) { s.close_pane(s.tiles.active.clone(), false) }
+/// The pages opened one after the other in the same tile.
+fn with_pages(typed: Vec<str>) -> State {
+    let s = new_state()
+    for t in typed { let _ = s.open_page(t) }
+    s
+}
+/// A first page, and a second one that it led to in a tile on the right.
+fn two_tiles() -> State {
+    let s = with_pages(["root.test"])
+    let _ = child_tile(mut s, "trail-1", "https://right.test", .Right)
+    s
+}
+fn child_tile(mut s: State, parent: str, typed: str, way: Way) -> str {
+    let id = s.add_child(parent, typed)
+    s.place_page(id, way)
+    id
+}
+/// A folder as the first versions of Glub made them.
+fn add_folder(mut s: State, parent: str) -> str {
+    let active = if s.areas.get_view_str(s.active_area) is .Some(a) { a.active.clone() } else { "" }
+    let id = new_page(mut s, parent, "", "Folder")
+    let _ = s.nodes.modify(id) { mut n => n.is_folder = true }
+    let _ = s.areas.modify(s.active_area.clone()) { mut a => a.active = active.clone() }
+    if s.areas.get_view_str(s.active_area) is .Some(a) { s.roots = a.roots.clone() }
+    id
+}
+fn node_of(s: State, id: str) -> Node { s.nodes.get_cloned_str(id) ?? Node { id: "", title: "" } }
+fn area_named(s: State, id: str) -> Area { s.areas.get_cloned_str(id) ?? Area { id: "", title: "" } }
+fn columns_of(s: State) -> Vec<Vec<str>> { s.tiles.pages() }
+fn node_ids(s: State) -> Vec<str> { [id.clone() for id in s.nodes.keys_view()] }
+/// What has to be true of every state.
+fn is_sound(s: State) -> bool {
+    if area_named(s, s.active_area).roots != s.roots { return false }
+    for n in s.nodes.values_view() {
+        if n.is_active != (n.id == s.active) || (n.parent != "" && !node_of(s, n.parent).children.contains(n.id)) { return false }
+        for c in n.children { if node_of(s, c).parent != n.id { return false } }
+    }
+    s.active == s.tiles.active_page()
+}
+
+test "a new state has one empty Workspace" {
+    let s = new_state()
+    assert(s.area_ids == ["area-1"] && s.active_area == "area-1" && s.next_area == 2)
+    assert(area_named(s, "area-1") == Area { id: "area-1", title: "Default", created_at: 1 })
+    assert(s.roots.is_empty() && is_sound(s))
+}
+test "a page opens in the Workspace in use" {
+    let s = with_pages(["github.com"])
+    assert(s.add_area() == "area-2")
+    assert(s.open_page("browser.horse") == "trail-2")
+    assert(s.area_ids == ["area-1", "area-2"] && s.active_area == "area-2")
+    assert(area_named(s, "area-1").roots == ["trail-1"] && area_named(s, "area-2").roots == ["trail-2"])
+    assert(area_named(s, "area-2").title == "Area 2" && s.next_area == 3)
+    assert(s.roots == ["trail-2"] && node_of(s, "trail-2").url == "https://browser.horse" && is_sound(s))
+}
+test "a page is made from what was typed" {
+    let s = with_pages(["github.com"])
+    assert(s.active == "trail-1" && s.roots == ["trail-1"])
+    assert(node_of(s, "trail-1") == Node { id: "trail-1", title: "github.com", url: "https://github.com", is_active: true, created_at: 1 })
+    let _ = s.open_page("pond life")
+    assert(node_of(s, "trail-2").url == "https://www.google.com/search?q=pond%20life" && node_of(s, "trail-2").title == "pond life")
+    assert(s.roots == ["trail-2", "trail-1"] && columns_of(s) == [["trail-2"]])
+}
+test "the first page gets a first tile" {
+    let s = with_pages(["github.com"])
+    assert(s.tiles.order == ["tile-column-1"] && s.tiles.active == "tile-pane-1" && s.tiles.next == 2)
+    assert(s.tiles.page_in("tile-pane-1") == "trail-1")
+}
+test "folders are not opened, and pages are found behind them" {
+    let s = new_state()
+    let folder = add_folder(mut s, "")
+    let _ = s.open_page("github.com")
+    let _ = s.add_area()
+    let _ = add_folder(mut s, "")
+    s.set_active_page(folder)
+    assert(s.active == "" && s.active_area == "area-2")
+    s.set_active_area("area-1")
+    assert(s.active_area == "area-1" && s.active == "trail-2" && is_sound(s))
+    s.set_active_page(folder)
+    assert(s.active == "trail-2" && !node_of(s, folder).is_active)
+    s.set_active_area("area-2")
+    assert(s.active_area == "area-2" && s.active == "")
+    // A page inside a folder counts too, unless the folder is folded up.
+    let inside = s.add_child("trail-3", "inside.test")
+    s.set_active_area("area-1")
+    s.set_active_area("area-2")
+    assert(s.active == inside)
+    s.set_active_area("area-1")
+    let _ = s.nodes.modify("trail-3") { mut n => n.is_collapsed = true }
+    s.set_active_area("area-2")
+    assert(s.active == "")
+}
+test "a Workspace opens on the page it was left on" {
+    let s = with_pages(["github.com", "browser.horse"])
+    s.set_active_page("trail-1")
+    let _ = s.add_area()
+    let _ = s.open_page("example.com")
+    assert(area_named(s, "area-1").active == "trail-1" && area_named(s, "area-2").active == "trail-3")
+    s.set_active_area("area-1")
+    assert(s.active_area == "area-1" && s.active == "trail-1" && s.roots == ["trail-2", "trail-1"])
+    assert(node_of(s, "trail-1").is_active && !node_of(s, "trail-2").is_active && is_sound(s))
+}
+test "a page of another Workspace brings that Workspace" {
+    let s = with_pages(["github.com"])
+    let _ = s.add_area()
+    assert(s.active_area == "area-2" && s.active == "")
+    s.set_active_page("trail-1")
+    assert(s.active_area == "area-1" && s.active == "trail-1" && s.roots == ["trail-1"] && is_sound(s))
+}
+test "a page that led to another one brings its Workspace" {
+    let s = with_pages(["github.com"])
+    let _ = s.add_area()
+    assert(s.open_child("trail-1", "https://github.com/electron/electron") == "trail-2")
+    assert(s.active_area == "area-1" && s.roots == ["trail-1"] && s.active == "trail-2")
+    assert(node_of(s, "trail-1").children == ["trail-2"] && node_of(s, "trail-2").parent == "trail-1")
+    assert(area_named(s, "area-1").active == "trail-2" && is_sound(s))
+}
+test "each Workspace has its own tiles" {
+    let s = with_pages(["https://first.test"])
+    let _ = s.add_area()
+    let _ = s.open_page("https://second.test")
+    let _ = s.open_tile("https://third.test", .Right)
+    s.set_active_area("area-1")
+    assert(columns_of(s) == [["trail-1"]])
+    s.set_active_area("area-2")
+    assert(columns_of(s) == [["trail-2"], ["trail-3"]] && s.active == "trail-3")
+}
+test "a Workspace gets a name that is not empty" {
+    let s = new_state()
+    s.rename_area("area-1", "  Reading  ")
+    assert(area_named(s, "area-1").title == "Reading")
+    let before = s.clone()
+    s.rename_area("area-1", "   ")
+    s.rename_area("missing", "Missing")
+    s.set_active_area("missing")
+    assert(s == before)
+}
+test "a folded Workspace unfolds for a new page" {
+    let s = new_state()
+    let _ = s.areas.modify("area-1") { mut a => a.is_collapsed = true }
+    let _ = s.open_page("github.com")
+    assert(!area_named(s, "area-1").is_collapsed && s.active == "trail-1")
+}
+
+test "a child page opens in the place of its parent" {
+    let s = with_pages(["github.com"])
+    let _ = s.nodes.modify("trail-1") { mut n => n.is_collapsed = true }
+    let id = s.open_child("trail-1", "https://github.com/electron/electron")
+    assert(node_of(s, id) == Node { id: "trail-2", title: "github.com", url: "https://github.com/electron/electron", parent: "trail-1", is_active: true, created_at: 2 })
+    assert(!node_of(s, "trail-1").is_active && !node_of(s, "trail-1").is_collapsed)
+    assert(columns_of(s) == [["trail-2"]] && s.roots == ["trail-1"] && is_sound(s))
+}
+test "a child page can wait behind the page in use" {
+    let s = with_pages(["github.com"])
+    let id = s.add_child("trail-1", "https://github.com/features")
+    assert(s.active == "trail-1" && node_of(s, "trail-1").children == [id.clone()] && !node_of(s, id).is_active)
+    assert(columns_of(s) == [["trail-1"]])
+}
+test "a page that is gone leads nowhere" {
+    let s = new_state()
+    assert(s.open_child("missing", "https://example.com") == "")
+    assert(s.add_child("missing", "https://example.com") == "")
+    assert(s.open_bookmark("missing", "area-1") == "" && s.stash_pane("missing", "stash", 1) == "")
+    s.place_page("missing", .Right)
+    s.set_active_page("missing")
+    s.focus_pane("missing")
+    s.close_pane("missing", false)
+    s.close_active_tile()
+    s.focus_tile(.Left)
+    s.forget_page("missing")
+    s.set_url("missing", "https://example.com")
+    s.reset_to_start("missing")
+    s.toggle_landmark("missing", 1)
+    s.restore_stashed("missing", "area-1")
+    s.delete_stashed("missing")
+    s.move_tile("missing", "area-1")
+    s.delete_area("area-1")
+    assert(!s.set_info("missing", "Example", "https://example.com/favicon.ico") && !s.set_preview("missing", "data:image/png;base64,x"))
+    assert(s == new_state())
+}
+test "switching pages keeps one of them active" {
+    let s = with_pages(["github.com", "browser.horse"])
+    s.set_active_page("trail-1")
+    assert(s.active == "trail-1" && is_sound(s))
+    if s.page(s.active) is .Some(n) { assert(n.url == "https://github.com") } else { assert(false) }
+}
+
+test "pages open in columns and below each other" {
+    let s = two_tiles()
+    assert(node_of(s, "trail-1").children == ["trail-2"] && s.active == "trail-2" && s.tiles.active == "tile-pane-2")
+    let _ = child_tile(mut s, "trail-2", "https://down.test", .Down)
+    assert(s.tiles.order == ["tile-column-1", "tile-column-2"] && columns_of(s) == [["trail-1"], ["trail-2", "trail-3"]])
+    assert(s.tiles.active == "tile-pane-3" && s.active == "trail-3" && is_sound(s))
+}
+test "a page of its own opens in a tile beside" {
+    let s = with_pages(["github.com"])
+    assert(s.open_tile("steam.com", .Right) == "trail-2")
+    assert(node_of(s, "trail-2").parent == "" && node_of(s, "trail-1").children.is_empty())
+    assert(s.roots == ["trail-2", "trail-1"] && columns_of(s) == [["trail-1"], ["trail-2"]] && is_sound(s))
+}
+test "an empty tile has the page of the search engine" {
+    let s = with_pages(["github.com"])
+    s.search = search.Setting { id: "duckduckgo", custom_url: "" }
+    let id = s.open_start(.Left)
+    assert(node_of(s, id).title == "New window" && node_of(s, id).url == "https://duckduckgo.com/" && node_of(s, id).is_start)
+    assert(columns_of(s) == [["trail-2"], ["trail-1"]] && s.active == id)
+    s.set_url(id, "pond life")
+    assert(node_of(s, id).url == "https://duckduckgo.com/?q=pond%20life" && !node_of(s, id).is_start)
+}
+test "a page that has a tile gets no second one" {
+    let s = two_tiles()
+    s.place_page("trail-1", .Down)
+    assert(s.active == "trail-1" && columns_of(s) == [["trail-1"], ["trail-2"]])
+}
+test "the focus goes to the tile beside" {
+    let s = two_tiles()
+    let _ = child_tile(mut s, "trail-2", "https://down.test", .Down)
+    s.focus_tile(.Up)
+    assert(s.tiles.active == "tile-pane-2" && s.active == "trail-2")
+    s.focus_tile(.Left)
+    assert(s.tiles.active == "tile-pane-1" && s.active == "trail-1")
+    s.focus_tile(.Left)
+    assert(s.active == "trail-1")
+    s.focus_tile(.Right)
+    assert(s.tiles.active == "tile-pane-2" && s.active == "trail-2" && is_sound(s))
+    s.focus_pane("tile-pane-3")
+    assert(s.active == "trail-3" && area_named(s, "area-1").active == "trail-3")
+}
+test "a tile closes and its page stays in the history" {
+    let s = two_tiles()
+    let first = s.clone()
+    s.close_active_tile()
+    assert(s.nodes.contains_str("trail-2") && columns_of(s) == [["trail-1"]] && s.active == "trail-1" && is_sound(s))
+    first.close_pane("tile-pane-1", false)
+    assert(first.nodes.len() == 2 && columns_of(first) == [["trail-2"]] && first.active == "trail-2")
+}
+test "the last tile closes too" {
+    let s = with_pages(["root.test"])
+    s.close_active_tile()
+    assert(s.nodes.contains_str("trail-1") && s.roots == ["trail-1"] && s.active == "" && s.tiles == Layout {} && is_sound(s))
+    // The Workspace still knows where it was.
+    assert(area_named(s, "area-1").active == "trail-1")
+}
+test "a tile moves to another Workspace with all its page led to" {
+    let s = two_tiles()
+    let _ = s.add_child("trail-2", "https://below.test")
+    let _ = s.add_area()
+    s.set_active_area("area-1")
+    s.move_tile("tile-pane-2", "area-2")
+    assert(s.active_area == "area-2" && s.active == "trail-2" && node_of(s, "trail-2").parent == "" && is_sound(s))
+    assert(node_of(s, "trail-1").children.is_empty() && node_of(s, "trail-2").children == ["trail-3"])
+    assert(area_named(s, "area-1").roots == ["trail-1"] && area_named(s, "area-1").active == "trail-1")
+    assert(area_named(s, "area-2").roots == ["trail-2"] && columns_of(s) == [["trail-2"]])
+    s.set_active_area("area-1")
+    assert(columns_of(s) == [["trail-1"]])
+}
+test "a moved tile goes beside the ones that are there" {
+    let s = with_pages(["one.test"])
+    let _ = s.add_area()
+    let _ = s.open_page("two.test")
+    let _ = s.open_tile("three.test", .Right)
+    let _ = s.areas.modify("area-1") { mut a => a.is_collapsed = true }
+    s.move_tile("tile-pane-1", "area-1")
+    assert(s.active_area == "area-1" && columns_of(s) == [["trail-1"], ["trail-2"]] && s.roots == ["trail-2", "trail-1"])
+    assert(!area_named(s, "area-1").is_collapsed)
+    let before = s.clone()
+    s.move_tile("tile-pane-1", "area-1")
+    s.move_tile("tile-pane-1", "missing")
+    assert(s == before)
+}
+
+test "a stashed tile keeps its page and opens in another Workspace" {
+    let s = two_tiles()
+    assert(s.stash_pane("tile-pane-2", "stash-1", 1234) == "stash-1")
+    assert(columns_of(s) == [["trail-1"]] && s.active == "trail-1" && s.nodes.contains_str("trail-2"))
+    assert(s.stashed == [Stashed { id: "stash-1", page: "trail-2", from: "area-1", at: 1234 }])
+    let _ = s.add_area()
+    s.restore_stashed("stash-1", "area-2")
+    assert(s.stashed.is_empty() && s.active_area == "area-2" && columns_of(s) == [["trail-2"]] && is_sound(s))
+    assert(area_named(s, "area-1").roots == ["trail-1"] && area_named(s, "area-2").roots == ["trail-2"])
+}
+test "a stashed page opens where it came from, in the tile it has" {
+    let s = two_tiles()
+    let _ = s.stash_pane("tile-pane-2", "stash-1", 1)
+    s.restore_stashed("stash-1", "area-1")
+    assert(columns_of(s) == [["trail-1"], ["trail-2"]] && node_of(s, "trail-2").parent == "trail-1" && is_sound(s))
+    let _ = s.stash_pane("tile-pane-1", "stash-2", 2)
+    s.place_page("trail-1", .Down)
+    s.focus_tile(.Up)
+    s.restore_stashed("stash-2", "area-1")
+    assert(columns_of(s) == [["trail-2", "trail-1"]] && s.active == "trail-1" && s.stashed.is_empty())
+}
+test "a page restored elsewhere leaves an empty Workspace on its first page" {
+    let s = with_pages(["one.test", "two.test", "three.test"])
+    let _ = s.stash_pane("tile-pane-1", "stash-1", 1)
+    s.set_active_page("trail-1")
+    s.close_active_tile()
+    let _ = s.add_area()
+    s.set_active_area("area-1")
+    s.close_active_tile()
+    s.restore_stashed("stash-1", "area-2")
+    assert(area_named(s, "area-1").active == "trail-2" && s.active == "trail-3" && is_sound(s))
+}
+test "an address is in the Stash only once" {
+    let s = with_pages(["same.test"])
+    let _ = child_tile(mut s, "trail-1", "https://same.test/", .Right)
+    assert(s.stash_pane("tile-pane-1", "stash-1", 1234) == "stash-1")
+    assert(s.stash_pane("tile-pane-2", "stash-1", 1235) == "" && s.stash_pane("tile-pane-2", "", 1235) == "")
+    assert(s.stash_pane("tile-pane-2", "stash-2", 1235) == "stash-1")
+    assert(s.stashed == [Stashed { id: "stash-1", page: "trail-1", from: "area-1", at: 1234 }])
+    assert(s.tiles == Layout {} && s.active == "" && s.nodes.contains_str("trail-2"))
+}
+test "a page leaves the Stash and stays in the history" {
+    let s = with_pages(["root.test"])
+    let _ = s.stash_pane("tile-pane-1", "stash-1", 1234)
+    s.delete_stashed("stash-1")
+    assert(s.stashed.is_empty() && s.nodes.contains_str("trail-1") && s.closed.len() == 1 && s.closed[0].title == "root.test")
+}
+
+test "a page goes to another address and keeps its title" {
+    let s = with_pages(["github.com"])
+    s.set_url("trail-1", "https://github.com/login")
+    assert(node_of(s, "trail-1").url == "https://github.com/login" && node_of(s, "trail-1").title == "github.com" && node_of(s, "trail-1").is_active)
+    s.set_url("trail-1", "example.org/docs")
+    assert(node_of(s, "trail-1").url == "https://example.org/docs")
+}
+test "a page says its title and its icon, and nothing takes them away" {
+    let s = with_pages(["github.com"])
+    let icon = "https://github.githubassets.com/favicons/favicon.svg"
+    assert(s.set_info("trail-1", " GitHub ", icon))
+    assert(!s.set_info("trail-1", "   ", "") && !s.set_info("trail-1", "GitHub", icon))
+    assert(node_of(s, "trail-1").title == "GitHub" && node_of(s, "trail-1").favicon == icon)
+}
+test "a title somebody typed stays" {
+    let s = with_pages(["github.com"])
+    let _ = s.nodes.modify("trail-1") { mut n =>
+        n.title = "My GitHub"
+        n.has_own_title = true
+    }
+    assert(s.set_info("trail-1", "GitHub", "https://github.com/i.svg"))
+    assert(node_of(s, "trail-1").title == "My GitHub" && node_of(s, "trail-1").favicon == "https://github.com/i.svg")
+    s.reset_to_start("trail-1")
+    assert(node_of(s, "trail-1") == Node { id: "trail-1", title: "New window", url: "https://www.google.com/", is_active: true, is_start: true, created_at: 1 })
+}
+test "a picture goes when the page goes elsewhere, but not on a reload" {
+    let s = with_pages(["github.com"])
+    let picture = "data:image/jpeg;base64,preview"
+    assert(s.set_preview("trail-1", picture) && !s.set_preview("trail-1", picture))
+    s.set_url("trail-1", "github.com")
+    assert(node_of(s, "trail-1").preview == picture)
+    s.set_url("trail-1", "example.org")
+    assert(node_of(s, "trail-1").preview == "")
+    assert(!s.set_preview("trail-1", "https://example.org/picture.png"))
+}
+test "a landmark is set and taken away" {
+    let s = with_pages(["github.com"])
+    s.toggle_landmark("trail-1", 7)
+    assert(node_of(s, "trail-1").landmark == Option.Some(Landmark { pinned_at: 7, tags: [] }))
+    s.toggle_landmark("trail-1", 8)
+    assert(node_of(s, "trail-1").landmark.is_none())
+}
+
+test "a forgotten page leaves its parent in use" {
+    let s = with_pages(["github.com"])
+    let _ = s.open_child("trail-1", "file.test")
+    s.forget_page("trail-2")
+    assert(node_ids(s) == ["trail-1"] && node_of(s, "trail-1").children.is_empty() && s.active == "trail-1" && is_sound(s))
+    assert(s.closed.is_empty())
+}
+test "a page is forgotten with all it led to" {
+    let s = two_tiles()
+    s.forget_page("trail-1")
+    assert(s.nodes.is_empty() && s.roots.is_empty() && s.active == "" && s.tiles == Layout {})
+}
+test "after a folder is gone a page is used and not a folder" {
+    let s = new_state()
+    let folder = add_folder(mut s, "")
+    let _ = s.open_child(folder, "github.com")
+    let _ = s.open_page("browser.horse")
+    let other = s.clone()
+    s.forget_page("trail-2")
+    assert(s.active == "trail-3" && node_of(s, folder).children.is_empty())
+    other.forget_page(folder)
+    assert(other.roots == ["trail-3"] && other.active == "trail-3" && node_ids(other) == ["trail-3"])
+    // The parent is a folder, so the first page is used.
+    let inside = other.clone()
+    let second = add_folder(mut inside, "")
+    let _ = inside.open_child(second, "inside.test")
+    inside.forget_page(inside.active.clone())
+    assert(inside.active == "trail-3" && is_sound(inside))
+}
+test "a Workspace that loses its page opens on another one" {
+    let s = with_pages(["github.com", "browser.horse"])
+    s.set_active_page("trail-1")
+    let _ = s.add_area()
+    let _ = s.open_page("example.com")
+    s.forget_page("trail-1")
+    assert(s.active_area == "area-2" && s.active == "trail-3")
+    assert(area_named(s, "area-1").roots == ["trail-2"] && area_named(s, "area-1").active == "trail-2")
+    s.set_active_area("area-1")
+    assert(s.active == "trail-2" && is_sound(s))
+}
+test "a page that never had a tile goes without a trace" {
+    let s = with_pages(["github.com"])
+    let before = s.clone()
+    let id = s.add_child("trail-1", "link.test")
+    s.forget_page(id)
+    s.next_node = before.next_node
+    assert(s == before)
+}
+
+test "a Workspace closes, and the first one is shown as it was" {
+    let s = two_tiles()
+    let _ = s.add_area()
+    let _ = s.open_page("three.test")
+    s.delete_area("area-2")
+    assert(s.area_ids == ["area-1"] && s.active_area == "area-1" && s.active == "trail-2" && is_sound(s))
+    assert(columns_of(s) == [["trail-1"], ["trail-2"]] && node_ids(s) == ["trail-1", "trail-2"])
+    s.delete_area("area-1")
+    assert(s.area_ids == ["area-1"])
+}
+test "closing another Workspace changes nothing on screen" {
+    let s = two_tiles()
+    let _ = s.add_area()
+    let _ = s.open_page("three.test")
+    s.delete_area("area-1")
+    assert(s.active_area == "area-2" && s.active == "trail-3" && columns_of(s) == [["trail-3"]] && is_sound(s))
+    assert(s.areas.len() == 1)
+}
+
+const PICTURE: str = "data:image/jpeg;base64,preview"
+fn old_page(id: str, parent: str, children: Vec<str>) -> Node {
+    Node { id: id.clone(), title: id.clone(), url: "https://$id.test", parent: parent.clone(), children: children.clone(), preview: PICTURE.clone() }
+}
+test "the history is cleared, and what is open or put away stays" {
+    let s = with_pages(["open.test"])
+    s.close_active_tile()
+    let closed = s.closed.clone()
+    s.set_active_page("trail-1")
+    s.closed = closed
+    // gone > (open, middle > noted, landmark), other > stashed
+    let noted = old_page("noted", "middle", [])
+    noted.note = "Read this"
+    let landmark = old_page("landmark", "gone", [])
+    landmark.landmark = .Some(Landmark { pinned_at: 1, tags: [] })
+    for n in [old_page("gone", "", ["trail-1", "middle", "landmark"]), old_page("middle", "gone", ["noted"]), noted, landmark, old_page("other", "", ["stashed"]), old_page("stashed", "other", [])] { s.nodes.insert(n.id.clone(), n.clone()) }
+    let _ = s.nodes.modify("trail-1") { mut n =>
+        n.parent = "gone"
+        n.preview = PICTURE.clone()
+    }
+    s.roots = ["gone", "other"]
+    let _ = s.areas.modify("area-1") { mut a => a.roots = ["gone", "other"] }
+    s.stashed = [Stashed { id: "s", page: "stashed", from: "area-1", at: 1 }]
+    let tiles = s.tiles.clone()
+
+    s.clear_history()
+    let kept: Vec<str> = ["trail-1", "noted", "landmark", "stashed"]
+    assert(s.nodes.len() == 4 && s.roots == kept && area_named(s, "area-1").roots == kept)
+    for n in s.nodes.values_view() { assert(n.children.is_empty() && n.parent == "" && n.preview == "") }
+    assert(s.active == "trail-1" && s.tiles == tiles && is_sound(s))
+    assert(s.reopen_closed().is_none())
+}
+test "folders stay when the history is cleared, with the pages in them that stay" {
+    let s = new_state()
+    let folder = add_folder(mut s, "")
+    let closed = s.open_child(folder, "closed.test")
+    let open = s.open_child(closed, "open.test")
+    s.clear_history()
+    assert(node_of(s, folder).children == [open.clone()] && node_of(s, open).parent == folder && s.nodes.len() == 2)
+}
+test "the history is cleared in every Workspace, but not the pages open there" {
+    let s = with_pages(["closed.test"])
+    s.close_active_tile()
+    let open = s.open_page("open.test")
+    let _ = s.add_area()
+    s.clear_history()
+    assert(node_ids(s) == [open.clone()] && s.area_ids == ["area-1", "area-2"])
+    s.set_active_area("area-1")
+    assert(s.active == open && is_sound(s))
+}
+
+test "a trail of many thousand pages is not too deep" {
+    let s = new_state()
+    let first = s.open_page("https://start.test/")
+    let last = first.clone()
+    for _ in 0..30000u64 { last = s.add_child(last, "https://next.test/") }
+    s.set_active_page(last)
+    assert s.area_of(last) == "area-1"
+    s.clear_history()
+    assert s.roots == [last.clone()]
+    assert s.nodes.len() == 1
+    let _ = s.add_area()
+    s.delete_area("area-1")
+    assert s.reopen_closed() == .Some("Default")
+    assert s.active == last
+}

@@ -1,0 +1,398 @@
+/// The keys that every panel has: Tab, the letters of F, moving from one control to the next, Enter, Space and Escape.
+/// `labels` decides what a key does. This finds the controls in the picture and says what the scene has to be told.
+namespace dialog_keys
+
+pub struct Control {
+    id: ui.Id
+    name: str
+    kind: labels.Kind
+    /// In the window. The place of one that is scrolled away can lie on something else.
+    area: labels.Area
+    is_stop: bool
+    /// Its middle is on screen and nothing lies over it.
+    is_seen: bool
+}
+/// What came of a key. `then` is for the scene, in this order. See `press`.
+pub struct Turn { is_used: bool, then: Vec<ui.Input> }
+fn used(move then: Vec<ui.Input> = []) -> Turn { Turn { is_used: true, then: move then } }
+
+/// Which of the shared keys a panel has.
+@derive(Copy, Eq)
+enum Keys {
+    All
+    /// A panel with a list has J, K, F and the arrows for itself.
+    Tab
+    None
+}
+fn keys_of(s: face.State) -> Keys {
+    if is_request(s) { return .All }
+    match s.top() {
+        .Downloads | .Import | .Name | .Question | .Settings | .Site | .StopDownloads | .Themes | .Update => .All
+        // Nothing in it can have the keyboard: all keys move the window.
+        .Placing => .None
+        _ => .Tab
+    }
+}
+/// The question of a site has the keyboard. The two panels that open by themselves lie over it.
+fn is_request(s: face.State) -> bool { s.is_answering && s.stopping.is_none() && s.updated.is_none() }
+/// The question of a site counts as the panel of a site.
+fn in_front(s: face.State) -> face.Panel { if is_request(s) { .Site } else { s.top() } }
+
+// ---------- the controls ----------
+
+/// Those of the panel on top, in the order of Tab, or of the whole interface while no panel is open.
+pub fn controls(scene: ui.Scene<face.Msg>, s: face.State) -> Vec<Control> {
+    let (from, end) = part_on_top(scene, s)
+    let out: Vec<Control> = []
+    let at: u64 = 0
+    let off: u64 = 0
+    for i in 0..end {
+        let m = read_marks(scene, i, mut at)
+        if m.is_off { off = std.num.max(off, scene.slab.v.decl.end[i].to_u64()) }
+        if i < from || i < off || m.is_none || kit.is_backdrop(scene, i) || scene.slab.v.decl.kind[i] is .Scroll { continue }
+        if m.field.is_none() && scene.slab.v.decl.msg[i] is .None { continue }
+        let id = scene.slab.v.decl.id[i]
+        let r = if m.is_check { box_of(scene, id) } else { scene.rect_of(id) ?? ui.Rect.zero() }
+        let kind: labels.Kind = m.field ?? (if m.is_check { .Checkbox } else if m.does == kit.OPENS_LIST { .List } else { .Button })
+        out.push(Control { id, name: m.name, kind, area: labels.Area { x: r.x, y: r.y, w: r.w, h: r.h }, is_stop: m.is_stop, is_seen: is_seen(scene, i, r) })
+    }
+    out
+}
+/// The box to check of a row that can be pressed as a whole. Its letter belongs there, not to the corner of the row.
+fn box_of(scene: ui.Scene<face.Msg>, id: ui.Id) -> ui.Rect {
+    if scene.rect_of(id.child("in").child("box").child("check")) is .Some(r) { return r }
+    if scene.rect_of(id.child("check")) is .Some(r) { return r }
+    scene.rect_of(id) ?? ui.Rect.zero()
+}
+/// How a control was described.
+struct Marks {
+    name: str = ""
+    does: str = ""
+    field: Option<labels.Kind> = .None
+    is_check: bool = false
+    is_stop: bool = true
+    is_off: bool = false
+    /// Of a list, which has the keyboard for all of its rows. Or hidden from screen readers, as what only the mouse needs.
+    is_none: bool = false
+}
+/// `at` runs along: the marks have the order of what they are on.
+fn read_marks(scene: ui.Scene<face.Msg>, i: u64, mut at: u64) -> Marks {
+    let out = Marks {}
+    let is_row = false
+    let is_choice = false
+    while at < scene.slab.v.decl.marks.len() && scene.slab.v.decl.marks[at].node.to_u64() <= i {
+        let m = scene.slab.v.decl.marks[at]
+        at += 1
+        if m.node.to_u64() < i { continue }
+        if m.decorative { out.is_none = true }
+        if m.is_switch { out.is_check = true }
+        if m.flags & ui.DISABLED != 0 { out.is_off = true }
+        if m.flags & ui.SELECTABLE != 0 { is_row = true }
+        if m.extra == ui.engine.MARK_RADIO { is_choice = true }
+        if m.extra == ui.engine.MARK_TRAVERSAL { out.is_stop = false }
+        if m.extra == ui.engine.MARK_LABEL { out.name = text_of(scene, m.value_at, m.value_len) }
+        if m.extra == ui.engine.MARK_CLICK_LABEL { out.does = text_of(scene, m.value_at, m.value_len) }
+        if m.field_label is .Some((from, len)) {
+            if out.name == "" { out.name = text_of(scene, from, len) }
+            out.field = .Some(if m.multiline_field { .Text } else { .Field })
+        }
+        if m.multiline_field { out.field = .Some(.Text) }
+    }
+    if is_row && !is_choice { out.is_none = true }
+    out
+}
+fn text_of(scene: ui.Scene<face.Msg>, at: u32, len: u32) -> str {
+    std.text.from_utf8_lossy(scene.slab.v.decl.bytes.view_of()[at.to_u64()..(at + len).to_u64()])
+}
+fn is_seen(scene: ui.Scene<face.Msg>, i: u64, r: ui.Rect) -> bool {
+    if r.w <= 0.0 || r.h <= 0.0 { return false }
+    let .Some(p) = scene.pick(.Control, r.x + r.w / 2.0, r.y + r.h / 2.0) else { return false }
+    let .Some(hit) = scene.slab.v.decl.find(ui.Id { bits: p.target.owner.key }) else { return false }
+    hit.to_u64() >= i && hit.to_u64() < scene.slab.v.decl.end[i].to_u64()
+}
+/// Where the panel in front starts and ends in the picture. The last dialog there is the one in front.
+pub fn part_on_top(scene: ui.Scene<face.Msg>, s: face.State) -> (u64, u64) {
+    let all = scene.slab.v.decl.len()
+    if is_request(s) {
+        for m in scene.slab.v.decl.marks {
+            if m.extra == ui.engine.MARK_LABEL && text_of(scene, m.value_at, m.value_len) == REQUEST { return span(scene, m.node.to_u64()) }
+        }
+        return (0, 0)
+    }
+    if s.top() == .None { return (0, all) }
+    let from: Option<u64> = .None
+    for m in scene.slab.v.decl.marks { if m.is_dialog { from = .Some(m.node.to_u64()) } }
+    for i in 0..all {
+        // A panel can lie on a backdrop without being a dialog.
+        if kit.is_backdrop(scene, i) && !(from is .Some(d) && d > i) { from = .Some(scene.slab.v.decl.parent[i].to_u64()) }
+    }
+    if from is .Some(i) { span(scene, i) } else { (0, all) }
+}
+/// The name of the question of a site.
+const REQUEST: str = "Site permission request"
+fn span(scene: ui.Scene<face.Msg>, i: u64) -> (u64, u64) { (i, scene.slab.v.decl.end[i].to_u64()) }
+
+/// The control with the keyboard, also when a part inside it has it.
+fn focused_in(scene: ui.Scene<face.Msg>, all: Vec<Control>) -> Option<u64> {
+    let id = scene.focused()
+    if id.is_none() { return .None }
+    let out: Option<u64> = .None
+    for i in 0..all.len() {
+        if all[i].id == id { return .Some(i) }
+        let .Some(at) = scene.slab.v.decl.find(all[i].id) else { continue }
+        if kit.is_inside(scene, id, at.to_u64()) { out = .Some(i) }
+    }
+    out
+}
+
+// ---------- the keyboard goes to a control ----------
+
+/// The control with this name, or the first one for "". It is scrolled to, no further than needed. None when there is no
+/// such control: then the panel itself keeps the keyboard.
+pub fn focus_named(mut scene: ui.Scene<face.Msg>, s: face.State, name: str) -> ui.Id {
+    let all = controls(scene, s)
+    let wanted: Option<u64> = .None
+    for i in 0..all.len() { if wanted is .None && name != "" && all[i].name == name { wanted = .Some(i) } }
+    if name != "" && wanted is .None { return ui.Id.none() }
+    let .Focus(i) = labels.first(kinds(all), wanted) else { return ui.Id.none() }
+    show(mut scene, all[i].id)
+    all[i].id
+}
+/// Call this after every frame, and give the scene what it returns: it moves the keyboard to what `s.wanted` names, and
+/// keeps `s.focused` and `s.is_typing` right, also after a click.
+pub fn settle(mut scene: ui.Scene<face.Msg>, mut s: face.State) -> Vec<ui.Input> {
+    if s.letters.is_shown() && s.letters_on != in_front(s) { let_go(mut s) }
+    if s.wanted is .Some(name) {
+        let id = focus_named(mut scene, s, name)
+        if id.is_none() && name != "" && s.now < s.wanted_until {
+            note(scene, mut s)
+            return []
+        }
+        // It was just scrolled to, so the next frame is the first that has it.
+        if !id.is_none() && scene.control(id).is_none() && scene.wants_frame_now() { return [] }
+        s.wanted = .None
+        return if s.wants_all { [.Focus { id }, kit.select_all()] } else { [.Focus { id }] }
+    }
+    note(scene, mut s)
+    []
+}
+fn note(scene: ui.Scene<face.Msg>, mut s: face.State) {
+    let all = controls(scene, s)
+    let at = focused_in(scene, all)
+    s.focused = if at is .Some(i) { all[i].name.clone() } else { "" }
+    let is_typing = at is .Some(i) && (all[i].kind is .Field | .Text)
+    if is_typing != s.is_typing { s.is_changed = true }
+    s.is_typing = is_typing
+}
+/// Takes the letters away. For a press of the mouse, a turn of the wheel and a new size of the window.
+pub fn let_go(mut s: face.State) {
+    s.letters.hide()
+    s.letters_at = []
+}
+fn show(mut scene: ui.Scene<face.Msg>, id: ui.Id) {
+    let .Some(end) = scene.slab.v.decl.find(id) else { return }
+    for area in 0..end.to_u64() {
+        if !(scene.slab.v.decl.kind[area] is .Scroll) || !kit.is_inside(scene, id, area) { continue }
+        let around = scene.slab.v.decl.id[area]
+        if scene.scroll_range_of(around) is .Some(range) { kit.show(mut scene, around, id, range.most, kit.ROOM_FOR_CONTROL) }
+    }
+}
+fn kinds(all: Vec<Control>) -> Vec<labels.Control> { [labels.Control { kind: c.kind, is_stop: c.is_stop } for c in all] }
+
+// ---------- a key ----------
+
+/// One key while the interface has the keyboard. When it is not used, it is for the rest of Glub, or a letter for the text
+/// field that has the keyboard. The scene takes `then` only for what was in its last frame, so draw one first if it wants to.
+pub fn press(mut scene: ui.Scene<face.Msg>, mut s: face.State, k: commands.Key) -> Turn {
+    // From the first key on it can be seen where the keyboard is.
+    if !is_modifier(k.name) && scene.eph.pointer_focus {
+        scene.eph.pointer_focus = false
+        scene.invalidate()
+    }
+    note(scene, mut s)
+    let t = act(mut scene, mut s, k)
+    if t.is_used { scene.invalidate() }
+    t
+}
+fn act(mut scene: ui.Scene<face.Msg>, mut s: face.State, k: commands.Key) -> Turn {
+    let all = controls(scene, s)
+    let at = focused_in(scene, all)
+    if s.list != "" {
+        for c in all { if c.name == s.list && c.kind == .List { return list_key(scene, mut s, k, c.id) } }
+        s.list = ""
+    }
+    let is_plain = !k.ctrl && !k.alt && !k.meta
+    let had_letters = s.letters.is_shown()
+    if !(had_letters && is_plain && is_for_letters(k.name)) && first_key(mut s, k) {
+        let_go(mut s)
+        return used()
+    }
+    let step: labels.Act = match keys_of(s) {
+        .All => labels.act(mut s.letters, k, kinds(all), at, false)
+        .Tab => labels.tab(k, kinds(all), at)
+        .None => if k.name == "Tab" { .Taken } else { .Pass }
+    }
+    if had_letters && !s.letters.is_shown() { let_go(mut s) }
+    // The first and the last choice, without opening the list.
+    if is_plain && at is .Some(i) && all[i].kind == .List {
+        if k.name == "Home" { return used([.Key { key: .Home }]) }
+        if k.name == "End" { return used([.Key { key: .End }]) }
+    }
+    match step {
+        .Taken | .ForList => return used()
+        .Focus(i) => {
+            show(mut scene, all[i].id)
+            return used(if themes_panel.is_color_field(s, all[i].name) { [.Focus { id: all[i].id }, kit.select_all()] } else { [.Focus { id: all[i].id }] })
+        }
+        .FocusDialog => return used([.Focus { id: ui.Id.none() }])
+        .Press(i) => {
+            show(mut scene, all[i].id)
+            if themes_panel.is_color_field(s, all[i].name) { return used([.Focus { id: all[i].id }, kit.select_all()]) }
+            return used([.Focus { id: all[i].id }, .Activate { id: all[i].id }])
+        }
+        // A field with choices listens for these itself, and knows where its list ends.
+        .Choose { by, .. } => return used([.Key { key: if by < 0 { .Left } else { .Right } }])
+        .OpenList(i) => {
+            show(mut scene, all[i].id)
+            return used([.Activate { id: all[i].id }])
+        }
+        .ShowLabels => {
+            put_letters(mut s, all)
+            return used()
+        }
+        .Pass => {}
+    }
+    let kind: Option<labels.Kind> = if at is .Some(i) { .Some(all[i].kind) } else { .None }
+    if s.is_typing && is_plain && is_character(k.name) { return Turn { is_used: false, then: [] } }
+    let is_press = !s.is_typing && at.is_some() && is_plain && (k.name == "Enter" || k.name == " ")
+    // While a theme is made, Enter keeps it, but on Cancel it has to cancel.
+    if !(is_press && s.top() == .Themes) && panel_key(mut s, k) { return used() }
+    if s.is_typing {
+        if k.name == "Enter" && kind is .Some(.Text) { return used([.Commit { text: "\n" }]) }
+        if edit(k) is .Some(i) { return used([i]) }
+    } else if at is .Some(i) && is_press {
+        // As every button on Windows: Enter goes on while it is held, and Space does not.
+        if k.is_repeat && k.name == " " { return used() }
+        // It can have been scrolled away since it got the keyboard, as when a list below it closes.
+        show(mut scene, all[i].id)
+        return used([.Activate { id: all[i].id }])
+    }
+    if k.name != "Escape" || !is_plain || s.top() == .None { return Turn { is_used: false, then: [] } }
+    desk.close(mut s)
+    used()
+}
+fn is_modifier(name: str) -> bool { match name { "Shift" | "Control" | "Alt" | "Meta" => true, _ => false } }
+/// One letter or sign, in any script. All other keys have names.
+fn is_character(name: str) -> bool { name.len() > 0 && std.text.char_count(name) == 1 }
+fn is_for_letters(name: str) -> bool {
+    name == "Escape" || name == "Backspace" || name.len() == 1 && std.text.is_ascii_alpha(name.byte(0))
+}
+fn put_letters(mut s: face.State, all: Vec<Control>) {
+    let seen = [i for i in 0..all.len() if all[i].is_seen]
+    if seen.is_empty() { return }
+    s.letters_at = []
+    for c in all {
+        let (x, y) = labels.place(c.area.x, c.area.y)
+        s.letters_at.push(labels.Area { x, y, ..c.area })
+    }
+    s.letters.show(seen)
+    s.letters_on = in_front(s)
+}
+
+/// The keys of an open list. All are its own: it closes before anything else happens.
+fn list_key(scene: ui.Scene<face.Msg>, mut s: face.State, k: commands.Key, field: ui.Id) -> Turn {
+    let names = choices(scene, field)
+    if names.is_empty() { return used() }
+    let last = names.len() - 1
+    if k.ctrl || k.meta { return used() }
+    match k.name {
+        "Escape" => { s.list = "" }
+        "ArrowUp" | "ArrowLeft" => { s.list_at = if s.list_at == 0 { 0 } else { s.list_at - 1 } }
+        "ArrowDown" | "ArrowRight" => { s.list_at = std.num.min(s.list_at + 1, last) }
+        "Home" | "PageUp" => { s.list_at = 0 }
+        "End" | "PageDown" => { s.list_at = last }
+        "Enter" | " " | "Tab" => return if k.is_repeat { used() } else { used([.Focus { id: field }, .Key { key: .Enter }]) }
+        _ => if is_character(k.name) {
+            // The next one that starts with this letter.
+            for i in 1..names.len() + 1 {
+                let at = (s.list_at + i) % names.len()
+                if names[at].lower().starts_with(k.name.lower()) {
+                    s.list_at = at
+                    break
+                }
+            }
+        }
+    }
+    used()
+}
+/// What `face.choice` shows for this field.
+fn choices(scene: ui.Scene<face.Msg>, field: ui.Id) -> Vec<str> {
+    let out: Vec<str> = []
+    let .Some(i) = scene.slab.v.decl.find(field) else { return out }
+    let box = scene.slab.v.decl.parent[i.to_u64()]
+    if box == ui.NO_NODE || scene.slab.v.decl.parent[box.to_u64()] == ui.NO_NODE { return out }
+    let list = scene.slab.v.decl.id[scene.slab.v.decl.parent[box.to_u64()].to_u64()].child("list")
+    let at: u64 = 0
+    for i in 0..scene.slab.v.decl.len() {
+        let m = read_marks(scene, i, mut at)
+        if scene.slab.v.decl.id[i] == list.index(out.len()) { out.push(m.name) }
+    }
+    out
+}
+
+/// The keys that change what a text field holds or move its caret. Blood calls Ctrl `cmd`, as it is on a Mac.
+fn edit(k: commands.Key) -> Option<ui.Input> {
+    if k.alt || k.meta { return .None }
+    let mods = ui.Mods { cmd: k.ctrl, shift: k.shift }
+    let key: ui.KeyIn = match k.name {
+        "Backspace" => .Backspace
+        "Delete" => .Delete
+        "Home" => .Home
+        "End" => .End
+        "ArrowLeft" => .Left
+        "ArrowRight" => .Right
+        "ArrowUp" => .Up
+        "ArrowDown" => .Down
+        "a" | "A" | "c" | "C" | "x" | "X" | "v" | "V" | "z" | "Z" | "y" | "Y" if k.ctrl =>
+            .Char { ch: k.name.lower().byte(0).to_u32() }
+        _ => return .None
+    }
+    .Some(.Key { key, mods })
+}
+
+// ---------- the keys of one panel ----------
+
+/// Keys that a part of a panel takes before the shared ones: up and down in a list are not for its buttons.
+fn first_key(mut s: face.State, k: commands.Key) -> bool {
+    if is_request(s) { return site_panel.request_key_first(mut s, k) }
+    match s.top() {
+        .Downloads => downloads_panel.key_first(mut s, k)
+        .Import => import_panel.key_first(mut s, k)
+        .Settings => settings_panel.takes(mut s, k)
+        .Themes => themes_panel.takes(mut s, k)
+        .Update => update_panel.key_first(mut s, k)
+        _ => false
+    }
+}
+/// The keys of the panel on top.
+pub fn panel_key(mut s: face.State, k: commands.Key) -> bool {
+    if is_request(s) { return site_panel.key(mut s, k) }
+    match s.top() {
+        .None => desk.bar_key(mut s, k)
+        .Address => start_panel.key(mut s, k)
+        .Control => control_panel.key(mut s, k)
+        .Downloads => downloads_panel.key(mut s, k)
+        .StopDownloads => downloads_panel.question_key(mut s, k)
+        .Finder => finder_panel.key(mut s, k)
+        .Help => help_panel.key(mut s, k)
+        .History => history_panel.key(mut s, k)
+        .Import => import_panel.key(mut s, k)
+        .Monitors | .Placing => monitors_panel.key(mut s, k)
+        .Name | .Question => board_panel.key(mut s, k)
+        .Settings => settings_panel.key(mut s, k)
+        .Site => site_panel.key(mut s, k)
+        .Themes => themes_panel.key(mut s, k)
+        .TourEnd | .Welcome => tour_panel.key(mut s, k)
+        .Update => update_panel.key(mut s, k)
+    }
+}

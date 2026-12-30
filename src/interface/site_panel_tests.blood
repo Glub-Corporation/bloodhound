@@ -1,0 +1,313 @@
+namespace site_panel_tests
+
+const MEET: str = "https://meet.example.test"
+
+fn at(url: str) -> face.State {
+    let s = face.new_state()
+    s.now = 10_000
+    let _ = s.trail.open_page(url)
+    s
+}
+fn remember(mut s: face.State, is_allowed: bool) {
+    site_panel.heard(mut s, .Remembered([site.Remembered { origin: MEET, permission: .Camera, is_allowed }]))
+}
+fn protection(blocked: u64, status: site.Status = .Ready) -> site.Protection { site.Protection { site: "meet.example.test", blocked, is_on: true, status } }
+fn protect(mut s: face.State, page: str, now: site.Protection) { site_panel.heard(mut s, .Protection { page: page.clone(), by_key: false, now: .Some(now.clone()) }) }
+fn choose(permission: site.Permission, decision: site.Decision) -> ask.Ask { .Remember { origin: MEET, permission, decision } }
+fn is_set(mut s: face.State, ok: bool) { site_panel.heard(mut s, .PermissionSet { origin: MEET, permission: .Camera, ok }) }
+/// The panel is open about a page that may use the camera, and what it asked at first is forgotten.
+fn panel() -> face.State {
+    let s = at("$MEET/room")
+    s.panel = .Site
+    s.site.page = s.page()
+    site_panel.open(mut s)
+    remember(mut s, true)
+    s.todo = []
+    s
+}
+
+test "opening it asks what the site may use and what is blocked on it" {
+    let s = at("$MEET/room")
+    s.panel = .Site
+    s.site.page = s.page()
+    site_panel.open(mut s)
+    let page = s.page()
+    assert screen_tests.asked(mut s) == [ask.Ask.Remembered, .Protection { page, by_key: false }]
+    let w = screen_tests.open(mut s)
+    assert screen_tests.shows(w, "Reading site information…")
+}
+test "it says what the site may use, and changes it" {
+    let s = panel()
+    let page = s.page()
+    protect(mut s, page, protection(3))
+    let w = screen_tests.open(mut s)
+    assert screen_tests.shows(w, "meet.example.test") && screen_tests.shows(w, "Connection encrypted")
+    assert screen_tests.shows(w, "Ads are blocked") && screen_tests.shows(w, "3 requests blocked on this page")
+    assert screen_tests.has(w, "Camera permission") && screen_tests.shows(w, "Allow")
+    site_panel.on(mut s, .Choose { permission: .Microphone, at: 1 })
+    assert screen_tests.asked(mut s) == [choose(.Microphone, .Allow)]
+    screen_tests.press(mut w, mut s, "Turn off")
+    assert screen_tests.asked(mut s) == [ask.Ask.Protect { page, is_on: false, by_key: .None }]
+}
+test "a list is changed with the keyboard, and with a press on its words" {
+    let s = panel()
+    let w = screen_tests.open(mut s)
+    let row = ui.Id.root().child("glub").child("site").child("middle").child("panel").child("permissions").child("list")
+        .child("area").child("rows").child("rows").child("all").child("Camera").child("Camera")
+    let r = w.rect_of(row) ?? ui.Rect.zero()
+    screen_tests.press_at(mut w, mut s, r.x + 60.0, r.y + 20.0)
+    assert screen_tests.is_on(w, "Camera permission")
+    w.input_with(mut s, .Key { key: .Left }, face.draw, face.on)
+    assert screen_tests.asked(mut s) == [choose(.Camera, .Ask)]
+}
+test "the open list of a row lies over the rows below, also of the last one" {
+    for name in ["Camera permission", "Screens permission"] {
+        let s = panel()
+        let w = screen_tests.open(mut s)
+        let field = screen_tests.named(w, name)
+        let area = ui.Id.root().child("glub").child("site").child("middle").child("panel").child("permissions").child("list")
+            .child("area")
+        // Going there with Tab scrolls to it.
+        for _ in 0..12u64 { if !screen_tests.is_on(w, name) { screen_tests.tab(mut w, mut s) } }
+        screen_tests.press(mut w, mut s, name)
+        assert s.list == name
+        let is_camera = name.starts_with("C")
+        let key = if is_camera { "Camera" } else { "Screens" }
+        let around = area.child("rows").child("rows").child("all").child(key).child(key).child("row").child("place")
+        assert field == around.child("choice").child("field")
+        let list = w.rect_of(around.child("list")) ?? ui.Rect.zero()
+        let view = w.rect_of(area) ?? ui.Rect.zero()
+        assert list.h > 90.0 && list.y >= view.y && list.y + list.h <= view.y + view.h
+        screen_tests.press_at(mut w, mut s, list.x + 40.0, list.y + list.h - 20.0)
+        assert screen_tests.asked(mut s) == [choose(if is_camera { .Camera } else { .Windows }, .Block)] && s.list == ""
+    }
+}
+test "asking for all again takes every answer back, and says how that went" {
+    let s = panel()
+    let w = screen_tests.open(mut s)
+    screen_tests.press(mut w, mut s, "Ask for all")
+    let all = screen_tests.asked(mut s)
+    assert all.len() == 9 && all[8] == choose(.Windows, .Ask)
+    for _ in 0..8u64 { is_set(mut s, true) }
+    assert s.site.notice == ""
+    is_set(mut s, true)
+    assert s.site.notice == site.after_reset(true)
+    screen_tests.step(mut w, mut s)
+    assert screen_tests.shows(w, site.after_reset(true))
+
+    site_panel.on(mut s, .AskForAll)
+    for i in 0..9u64 { is_set(mut s, i != 4) }
+    assert s.site.notice == site.after_reset(false)
+}
+test "a change that did not work is said" {
+    let s = panel()
+    site_panel.on(mut s, .Choose { permission: .Camera, at: 2 })
+    is_set(mut s, false)
+    assert s.site.notice == site.after_choice(false)
+    site_panel.heard(mut s, .Protected { is_on: false, by_key: .None, ok: false })
+    assert s.site.notice == site.after_switch(false)
+}
+test "it shows only what the host can do" {
+    let s = panel()
+    let w = screen_tests.open(mut s)
+    assert !screen_tests.has(w, "Turn off") && !screen_tests.has(w, "Turn on")
+    assert !screen_tests.shows(w, "cookies") && !screen_tests.shows(w, "logins")
+}
+test "blocking cannot be switched while there are no lists" {
+    let s = panel()
+    let page = s.page()
+    protect(mut s, page, protection(0, .Loading))
+    let w = screen_tests.open(mut s)
+    assert screen_tests.shows(w, "The block lists are not here yet.")
+    // The keyboard passes over it.
+    screen_tests.tab(mut w, mut s)
+    assert screen_tests.is_on(w, "Ask for all")
+}
+test "an answer about another page is not shown" {
+    let s = panel()
+    protect(mut s, "trail-99", protection(7))
+    assert s.site.protection.is_none()
+}
+test "it looks again every second, while it is open" {
+    let s = panel()
+    assert s.later.len() == 1
+    site_panel.on(mut s, .Refresh(s.site.turn))
+    assert screen_tests.asked(mut s).len() == 1 && s.later.len() == 2
+    // The clock of the time before.
+    site_panel.on(mut s, .Refresh(s.site.turn - 1))
+    s.panel = .None
+    site_panel.on(mut s, .Refresh(s.site.turn))
+    assert screen_tests.asked(mut s).is_empty() && s.later.len() == 2
+}
+test "it asks again when something changed" {
+    let s = panel()
+    let page = s.page()
+    site_panel.heard(mut s, .PermissionsChanged)
+    site_panel.heard(mut s, .BlockingChanged)
+    assert screen_tests.asked(mut s) == [ask.Ask.Remembered, .Protection { page, by_key: false }]
+    s.panel = .None
+    site_panel.heard(mut s, .BlockingChanged)
+    assert screen_tests.asked(mut s).is_empty()
+}
+test "private mode has nothing to choose, because it remembers nothing" {
+    let s = panel()
+    s.private = "p"
+    let w = screen_tests.open(mut s)
+    assert screen_tests.shows(w, "Private mode asks every time and remembers no answer.")
+    assert !screen_tests.has(w, "Ask for all") && !screen_tests.has(w, "Camera permission")
+    site_panel.on(mut s, .Choose { permission: .Camera, at: 1 })
+    assert screen_tests.asked(mut s).is_empty()
+}
+
+// ---------- the switch without the panel ----------
+
+fn answer_switch(mut s: face.State, now: site.Protection) {
+    let page = s.page()
+    site_panel.heard(mut s, .Protection { page, by_key: true, now: .Some(now.clone()) })
+}
+test "a key turns blocking off for the site, and says so" {
+    let s = at("$MEET/room")
+    let page = s.page()
+    site_panel.toggle_blocking(mut s)
+    assert screen_tests.asked(mut s) == [ask.Ask.Protection { page: page.clone(), by_key: true }]
+    answer_switch(mut s, protection(1))
+    assert screen_tests.asked(mut s) == [ask.Ask.Protect { page, is_on: false, by_key: .Some("meet.example.test") }]
+    site_panel.heard(mut s, .Protected { is_on: false, by_key: .Some("meet.example.test"), ok: true })
+    assert s.notice == site.switched("meet.example.test", false, true) && s.site.notice == ""
+}
+test "a key says why it cannot turn blocking off" {
+    let s = at("$MEET/room")
+    answer_switch(mut s, protection(0, .Off))
+    assert s.notice != "" && screen_tests.asked(mut s).is_empty()
+    let empty = face.new_state()
+    site_panel.toggle_blocking(mut empty)
+    assert empty.notice == "This page is not a website." && screen_tests.asked(mut empty).is_empty()
+}
+
+// ---------- a site asks ----------
+
+fn asked(id: u64, origin: str) -> site.Request {
+    site.Request { id, origin: origin.clone(), inside: "", permission: .Microphone, is_private: false, can_remember: true }
+}
+fn tell(mut s: face.State, requests: Vec<site.Request>) { site_panel.heard(mut s, .Requests(requests.clone())) }
+fn answered(answer: site.Answer, request: u64) -> ask.Ask { .Answer { request, answer } }
+
+test "a question names who asks, and offers what can be remembered" {
+    let s = at("$MEET/room")
+    let w = screen_tests.open(mut s)
+    assert !screen_tests.has(w, "Not now")
+    tell(mut s, [asked(1, "http://meet.example.test:8080")])
+    s.now += 1000
+    screen_tests.step(mut w, mut s)
+    assert screen_tests.shows(w, "http://meet.example.test:8080") && screen_tests.shows(w, "wants to use your microphone.")
+    assert screen_tests.shows(w, "Alt+P Answer")
+    screen_tests.press(mut w, mut s, "Always allow")
+    screen_tests.press(mut w, mut s, "Never")
+    assert screen_tests.asked(mut s) == [answered(.Always, 1), answered(.Never, 1)]
+    assert site_panel.request_key(mut s, screen_tests.key("Escape"))
+    assert screen_tests.asked(mut s) == [answered(.NotNow, 1)]
+}
+test "the next question needs its own answer, not the rest of a double click" {
+    let s = at("$MEET/room")
+    tell(mut s, [asked(1, MEET), asked(2, "https://ads.example.test")])
+    s.now += 1000
+    let w = screen_tests.open(mut s)
+    assert screen_tests.shows(w, "1 more after this.")
+    screen_tests.press(mut w, mut s, "Allow this time")
+    assert screen_tests.asked(mut s) == [answered(.Once, 1)]
+
+    tell(mut s, [site.Request { inside: "https://news.example.test", can_remember: false, ..asked(2, "https://ads.example.test") }])
+    screen_tests.step(mut w, mut s)
+    screen_tests.press(mut w, mut s, "Allow this time")
+    assert screen_tests.asked(mut s).is_empty()
+    assert screen_tests.shows(w, "It is inside a page of news.example.test.") && !screen_tests.has(w, "Always allow")
+    // Neither does Escape, which was meant for the first one.
+    let _ = site_panel.request_key(mut s, screen_tests.key("Escape"))
+    assert screen_tests.asked(mut s).is_empty()
+    s.now += 600
+    screen_tests.press(mut w, mut s, "Allow this time")
+    assert screen_tests.asked(mut s) == [answered(.Once, 2)]
+}
+test "a question draws itself again when it becomes ready" {
+    let s = at("$MEET/room")
+    tell(mut s, [asked(1, MEET)])
+    assert s.later.len() == 1 && s.later[0].at == s.now + 600
+}
+test "a question takes the keyboard only after Alt+P, on the answer that changes nothing" {
+    let s = at("$MEET/room")
+    site_panel.take_keyboard(mut s)
+    assert !s.is_answering && s.wanted.is_none()
+    tell(mut s, [asked(1, MEET)])
+    assert !s.is_answering && s.wanted.is_none()
+    site_panel.take_keyboard(mut s)
+    let w = screen_tests.open(mut s)
+    assert s.is_answering && screen_tests.is_on(w, "Not now") && screen_tests.shows(w, "Esc Not now")
+
+    // An answer goes away with the question.
+    tell(mut s, [])
+    screen_tests.step(mut w, mut s)
+    assert !s.is_answering && !screen_tests.has(w, "Not now")
+}
+test "the next question starts on the safe answer again" {
+    let s = at("$MEET/room")
+    tell(mut s, [asked(1, MEET), asked(2, MEET)])
+    site_panel.take_keyboard(mut s)
+    let w = screen_tests.open(mut s)
+    screen_tests.tab(mut w, mut s)
+    assert screen_tests.is_on(w, "Allow this time")
+    tell(mut s, [asked(2, MEET)])
+    screen_tests.step(mut w, mut s)
+    assert s.is_answering && screen_tests.is_on(w, "Not now")
+}
+test "a key that is held down presses no answer" {
+    let s = at("$MEET/room")
+    assert site_panel.request_key_first(mut s, screen_tests.key("Enter", true))
+    assert site_panel.request_key_first(mut s, screen_tests.key(" ", true))
+    assert !site_panel.request_key_first(mut s, screen_tests.key("Enter"))
+    assert !site_panel.request_key_first(mut s, screen_tests.key("l", true))
+}
+test "a press on the question gives it the keyboard" {
+    let s = at("$MEET/room")
+    tell(mut s, [asked(1, MEET)])
+    let w = screen_tests.open(mut s)
+    let card = w.rect_of(ui.Id.root().child("glub").child("asks").child("card")) ?? ui.Rect.zero()
+    screen_tests.press_at(mut w, mut s, card.x + 20.0, card.y + card.h - 60.0)
+    assert s.is_answering && screen_tests.asked(mut s).is_empty()
+}
+test "a very long name of a site is shown whole" {
+    let s = at("$MEET/room")
+    let long = "a-name-that-goes-on-".repeat(8)
+    tell(mut s, [asked(1, "https://${long}.example.test")])
+    let w = screen_tests.open(mut s)
+    let shown = screen_tests.text(w).replace(" ", "")
+    assert shown.contains("$long.example.test")
+    let card = w.rect_of(ui.Id.root().child("glub").child("asks").child("card")) ?? ui.Rect.zero()
+    assert card.w <= 480.5
+}
+
+// ---------- the sign ----------
+
+test "the sign says what the site in use may use, only over its page" {
+    let s = at("$MEET/room")
+    remember(mut s, true)
+    let sign = ui.Id.root().child("glub").child("watching").child("sign")
+    let w = screen_tests.open(mut s)
+    assert w.rect_of(sign).is_some()
+    s.overview = .Tiles
+    screen_tests.step(mut w, mut s)
+    assert w.rect_of(sign).is_none()
+    s.overview = .Closed
+    remember(mut s, false)
+    screen_tests.step(mut w, mut s)
+    assert w.rect_of(sign).is_none()
+}
+test "it asks about a website in use, and leaves everything else alone" {
+    let s = at("$MEET/room")
+    site_panel.watch(mut s)
+    assert screen_tests.asked(mut s) == [ask.Ask.Remembered]
+    s.private = "p"
+    site_panel.watch(mut s)
+    let empty = face.new_state()
+    site_panel.watch(mut empty)
+    assert screen_tests.asked(mut s).is_empty() && screen_tests.asked(mut empty).is_empty()
+}

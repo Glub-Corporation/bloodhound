@@ -1,0 +1,207 @@
+/// `motion`: how tiles move. A page is laid out again only when its tile really has another size, and
+/// then once; in between only its picture moves. Also which edge Alt+Shift+HJKL moves, and the search field of `o`.
+namespace glub.selftest
+
+/// The search field of a tile and what is around it, over its page or without one.
+const SEARCH: str = "New window search"
+fn Test.until_no_search(t: Test) -> bool needs { std.Unsafe, win.Win, Os } { t.wait(8000) { => !t.has(SEARCH) } }
+/// How many tiles are on screen.
+fn Test.tiles_shown(t: Test) -> u64 { t.state { s => [x.pane.clone() for x in s.tiles if x.pane != ""].len() } }
+
+fn motion_page(path: str) -> str {
+    let color = if path.contains("left") { "#cde" } else if path.contains("right") { "#edc" } else { "#dec" }
+    "<!doctype html><title>$path</title><body style='margin:0;min-height:3000px;background:$color;font:20px sans-serif'><h1>$path</h1><div style='columns:3;border:8px solid #345;height:80vh;box-sizing:border-box'>${repeated("Frogs and ponds. ", 300)}</div><script>window.__sizes=[];addEventListener('resize',()=>__sizes.push(innerWidth+'x'+innerHeight))</script>"
+}
+
+/// Where a page is drawn, how large it is laid out, and how much smaller it is drawn.
+@derive(Copy)
+struct Place { rect: win.Rect, w: i32, h: i32, scale: f32 }
+fn Test.place_of(t: Test, v: view.View) -> Place { view.peek(t.a, v.id, Place { rect: win.EMPTY, w: 0, h: 0, scale: 0.0 }) { s => Place { rect: s.rect, w: s.width, h: s.height, scale: s.scale } } }
+fn is_same_place(a: Place, b: Place) -> bool { a.rect == b.rect && a.w == b.w && a.h == b.h && a.scale == b.scale }
+fn show_place(p: Place) -> str { "${show_rect(p.rect)} ${p.w}x${p.h} ${p.scale}" }
+
+/// A key without waiting for what comes of it. One turn hands it to the interface, which starts to move everything right
+/// away, and only until then the other keys have to be held.
+fn Test.quick(t: Test, mods: Vec<u64>, vk: u32) needs { std.Unsafe, win.Win, Os } {
+    press(mods, 0x80)
+    t.key_down_up(vk)
+    let _ = t.turn()
+    press(mods, 0)
+}
+/// Every place the page has while the tiles move after this key.
+fn Test.follow(t: Test, v: view.View, mods: Vec<u64>, vk: u32) -> Vec<Place> needs { std.Unsafe, win.Win, Os } {
+    let out: Vec<Place> = [t.place_of(v)]
+    t.quick(mods, vk)
+    let start = win.Win.now()
+    while win.Win.now() - start < 600 {
+        let now = t.place_of(v)
+        if !is_same_place(now, out[out.len() - 1]) { out.push(now) }
+        let _ = t.turn()
+    }
+    out
+}
+/// Pictures of what just started to move.
+fn Test.film(t: Test, name: str) needs { std.Unsafe, win.Win, Os } {
+    for n in 1..7u64 {
+        t.shot("motion-$name-$n")
+        t.idle(25)
+    }
+    t.idle(600)
+}
+/// The sizes the page was laid out in since the last time.
+fn Test.sizes(t: Test, v: view.View) -> str needs { std.Unsafe, win.Win, Os } { t.text(v, "__sizes.splice(0).join()") }
+fn is_once(sizes: str) -> bool { !sizes.is_empty() && !sizes.contains(",") }
+
+pub fn Test.motion(mut t: Test) needs { std.Unsafe, win.Win, Os } {
+    let left = t.start_page("/motion?left")
+    let right = t.open_right("/motion?right")
+    t.idle(500)
+    t.into_the_overview(left, right)
+    t.moved_edges(left, right)
+    t.search_in_tile(left, right)
+    t.close_and_open(left, right)
+}
+
+fn Test.into_the_overview(mut t: Test, left: view.View, right: view.View) needs { std.Unsafe, win.Win, Os } {
+    let _ = t.sizes(left)
+    let _ = t.sizes(right)
+    // The very first time the engine still has to get its drawing ready.
+    let _ = t.follow(left, [VK_SHIFT], 0x57)
+    let _ = t.follow(left, [], 0x1B)
+    let home = t.place_of(left)
+    let home_right = t.place_of(right)
+    let out = t.follow(left, [VK_SHIFT], 0x57)
+    t.shot("motion-overview")
+    let from = out[0]
+    let to = out[out.len() - 1]
+    let one_size = !out.any({ p => p.w != from.w || p.h != from.h })
+    t.check("W draws the pages smaller and lays none of them out again", to.scale < 0.97 && one_size && t.sizes(left) == "" && t.sizes(right) == "", "${show_place(from)} / ${show_place(to)}")
+    let is_steady = true
+    for i in 1..out.len() { if out[i].scale > out[i - 1].scale { is_steady = false } }
+    t.check("in many small steps, each further than the last", out.len() > 8 && is_steady, std.text.join(["${p.scale}" for p in out], " "))
+    let fits = gap(width(to.rect).to_f64(), to.w.to_f64() * to.scale.to_f64()) < 2.0 && gap(height(to.rect).to_f64(), to.h.to_f64() * to.scale.to_f64()) < 2.0
+    t.check("the frame fits the smaller page", fits, show_place(to))
+    let back = t.follow(left, [], 0x1B)
+    let same = !back.any({ p => p.w != from.w || p.h != from.h })
+    t.check("and back the same way", back.len() > 8 && same && is_same_place(t.place_of(left), home) && is_same_place(t.place_of(right), home_right), "${back.len()} ${show_place(t.place_of(left))} ${show_place(home)}")
+    t.quick([VK_SHIFT], 0x57)
+    t.film("out")
+    t.quick([], 0x1B)
+    t.film("in")
+}
+
+fn Test.moved_edges(mut t: Test, left: view.View, right: view.View) needs { std.Unsafe, win.Win, Os } {
+    let _ = t.sizes(left)
+    let _ = t.sizes(right)
+    let l = width(t.rect(left))
+    let r = width(t.rect(right))
+    t.move_edge(0x48)
+    t.shot("motion-right-tile-to-the-left")
+    t.check("Alt+Shift+H on the right tile makes it wider, to the left", width(t.rect(right)) > r + 50 && width(t.rect(left)) < l - 50, "$l $r ${width(t.rect(left))} ${width(t.rect(right))}")
+    let laid_left = t.sizes(left)
+    let laid_right = t.sizes(right)
+    t.check("both pages are laid out again just once", is_once(laid_left) && is_once(laid_right), "$laid_left / $laid_right")
+    t.move_edge(0x4C)
+    t.check("Alt+Shift+L gives it back", width(t.rect(left)) == l && width(t.rect(right)) == r, "${width(t.rect(left))} ${width(t.rect(right))}")
+    t.hold([VK_ALT], 0x48)
+    t.idle(500)
+    t.move_edge(0x4C)
+    t.check("Alt+Shift+L on the left tile makes it wider, to the right", width(t.rect(left)) > l + 50 && width(t.rect(right)) < r - 50, "$l $r ${width(t.rect(left))} ${width(t.rect(right))}")
+    t.move_edge(0x48)
+    t.check("and Alt+Shift+H moves that same edge back", width(t.rect(left)) == l && width(t.rect(right)) == r, "${width(t.rect(left))} ${width(t.rect(right))}")
+}
+fn Test.move_edge(t: Test, vk: u32) needs { std.Unsafe, win.Win, Os } {
+    t.hold([VK_ALT, VK_SHIFT], vk)
+    t.idle(600)
+}
+
+fn Test.search_in_tile(mut t: Test, left: view.View, right: view.View) needs { std.Unsafe, win.Win, Os } {
+    let length = t.eval(left, "history.length")
+    t.key(0x4F)
+    let shown = t.until_start_field()
+    t.idle(300)
+    t.shot("motion-search")
+    let inside = t.place(SEARCH)
+    let is_narrow = width(inside).to_f64() < width(window.client(t.a.hwnd)).to_f64() * 0.6
+    let is_in_tile = inside != win.EMPTY && inside.left >= t.rect(left).left - 8 && inside.right <= t.rect(right).left && is_narrow
+    t.check("o shows the search field in that tile, and no dialog", shown && is_in_tile && t.panel() == .None, "${show_rect(inside)} ${t.scene_line()}")
+    t.type_text("half an idea")
+    t.key(0x1B)
+    t.idle(300)
+    t.check("Escape brings the page back as it was", !t.has(SEARCH) && t.is_up(left) && t.eval(left, "history.length") == length && mode_of(t) == .Normal, t.scene_line())
+    t.key(0x4A)
+    t.idle(400)
+    t.check("which has the keyboard again", focused(t) == left.id, "${focused(t)}")
+    // After a dialog Glub has the keyboard itself, not a page.
+    t.hold([VK_SHIFT], 0x44)
+    t.idle(300)
+    t.key(0x1B)
+    t.idle(300)
+    t.key(0x4F)
+    let again = t.until_start_field()
+    t.idle(600)
+    t.key(0x1B)
+    let gone = t.until_no_search()
+    let is_normal = t.wait(2000) { => mode_of(t) == .Normal }
+    t.check("the same after a dialog", again && gone && is_normal, "$again $gone $is_normal")
+    t.key(0x4F)
+    let _ = t.until_start_field()
+    // Otherwise the address would become the end of a search.
+    t.check("the field is empty again", t.state { s => s.start.text(s.page()) } == "", t.value())
+    t.hold([VK_CONTROL], 0x41)
+    t.type_text(t.url("/motion?next"))
+    t.key(0x0D)
+    let next = t.expect_page("/motion?next")
+    t.check("an address opens in the same tile", next.id == left.id && t.tiles_shown() == 2, "${next.id} ${left.id}")
+    t.key(0x48)
+    let _ = t.expect_page("/motion?left")
+    t.check("and h goes back from it", t.is_up(left), "")
+    t.key(0x54)
+    t.key(0x0D)
+    let same = t.until_start_field()
+    t.check("t and then Enter is the same", same && t.tiles_shown() == 2, t.scene_line())
+    t.key(0x1B)
+    t.idle(300)
+    t.key(0x4F)
+    let _ = t.until_start_field()
+    t.hold([VK_ALT], 0x4C)
+    t.idle(500)
+    t.check("going to another tile puts the search field away", !t.has(SEARCH) && mode_of(t) == .Normal, t.scene_line())
+    t.key(0x4A)
+    t.idle(400)
+    t.check("and the keys go to that tile", t.number(right, "scrollY") > 20.0, "")
+}
+
+fn Test.close_and_open(mut t: Test, left: view.View, right: view.View) needs { std.Unsafe, win.Win, Os } {
+    let _ = t.sizes(left)
+    let _ = t.sizes(right)
+    let grows = t.follow(left, [VK_ALT], 0x57)
+    let laid = t.sizes(left)
+    t.check("closing a tile lays the other page out just once", is_once(laid), laid)
+    let is_growing = grows.len() > 3
+    for i in 1..grows.len() { if width(grows[i].rect) < width(grows[i - 1].rect) { is_growing = false } }
+    t.check("which grows over its place in one go", is_growing && t.tiles_shown() == 1, std.text.join(["${width(p.rect)}" for p in grows], " "))
+    t.hold([VK_CONTROL, VK_SHIFT], 0x54)
+    let _ = t.expect_page("/motion?right")
+    t.quick([VK_ALT], 0x57)
+    t.film("close")
+    t.key_down_up(0x54)
+    t.idle(60)
+    t.key_down_up(0x4C)
+    t.film("open")
+    t.type_text(t.url("/motion?right"))
+    t.key(0x0D)
+    let _ = t.expect_page("/motion?right")
+
+    // --- more tiles than fit, which the overview shows all ---
+    let third = t.open_right("/motion?third")
+    t.idle(400)
+    let three = t.follow(third, [VK_SHIFT], 0x57)
+    t.shot("motion-overview-three")
+    let changes: u64 = 0
+    for i in 1..three.len() { if three[i].w != three[i - 1].w || three[i].h != three[i - 1].h { changes += 1 } }
+    t.check("with more tiles the overview still lays a page out at most once", changes <= 1, "$changes")
+    t.key(0x1B)
+    t.idle(600)
+    t.shot("motion-three-back")
+}

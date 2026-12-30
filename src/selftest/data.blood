@@ -1,0 +1,268 @@
+/// `data`: clearing browsing data and saving passwords, against the test's own pages.
+namespace glub.selftest
+
+const SWITCH: str = "Offer to save passwords"
+const CONFIRM_DELETE: str = "Confirm deleting all saved passwords"
+const TYPED: str = "/data/typed-long-ago"
+
+/// Whole answers for the pages under `/data/`.
+fn data_reply(path: str, request: str) -> str {
+    let known = std.text.lower(request).contains("\r\nauthorization: basic")
+    let status = "200 OK"
+    let headers = "Cache-Control: no-store"
+    let body = "<!doctype html><title>Data</title><h1>Data</h1>"
+    if path == "/data/cached" {
+        headers = "Cache-Control: max-age=3600"
+        body = "kept"
+    } else if path == "/data/auth?ask" && !known {
+        status = "401 Unauthorized"
+        headers = "WWW-Authenticate: Basic realm=\"test\"\r\nCache-Control: no-store"
+        body = ""
+    } else if path.starts_with("/data/auth") { body = "$known" } else if path.starts_with("/data/login") {
+        body = "<!doctype html><title>Sign in</title><body style='margin:0;height:900px'><form method=post action='/data/welcome'><input name=user autocomplete=username style='position:absolute;left:20px;top:20px;width:200px;height:30px'><input name=pass type=password autocomplete=current-password style='position:absolute;left:20px;top:70px;width:200px;height:30px'><button style='${box_at(120)}'>Sign in</button></form>"
+    }
+    "HTTP/1.1 $status\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: ${body.len()}\r\n$headers\r\nConnection: close\r\n\r\n$body"
+}
+
+/// What the engine itself says about saving passwords on this page's profile.
+fn saves_passwords(v: view.View) -> bool needs { std.Unsafe, win.Win } {
+    let p = profile_of(v)
+    let on = page.newer_flag(p, slot.PROFILE6_ID, slot.PROFILE6_IS_PASSWORD_AUTOSAVE_ENABLED)
+    com.release(p)
+    on
+}
+fn fills_in_forms(v: view.View) -> bool needs { std.Unsafe, win.Win } {
+    let p = profile_of(v)
+    let on = page.newer_flag(p, slot.PROFILE6_ID, slot.PROFILE6_IS_GENERAL_AUTOFILL_ENABLED)
+    com.release(p)
+    on
+}
+/// The engine's own question about saving a password, or 0.
+fn Test.password_prompt(t: Test) -> u64 needs { win.Win, Os } {
+    for w in other_windows(t.a.hwnd) { if class_of(w).starts_with("Chrome") && title_of(w).contains("password") { return w } }
+    0
+}
+/// Run a script in the page that ends in a promise, and wait for its value.
+fn Test.eval_later(t: Test, v: view.View, script: str) -> str needs { std.Unsafe, win.Win, Os } {
+    let _ = t.eval(v, "window.__later=undefined;($script).then(x=>window.__later=x,e=>window.__later='failed '+e);1")
+    let _ = t.wait(6000) { => t.eval(v, "window.__later??null") != "null" }
+    t.text(v, "window.__later??null")
+}
+/// Where the engine kept the form history of the interface while that was a web page.
+fn Test.old_history(t: Test) -> str { files.join(t.dir, "engine\\EBWebView\\WV2Profile_shell") }
+/// Is this text anywhere in it, as the file is on disk?
+fn Test.engine_kept(t: Test, typed: str) -> bool needs { std.Unsafe, win.Win } {
+    let dir = t.old_history()
+    let want = std.bytes.of_str(typed)
+    for f in files.list(dir) {
+        if !f.name.starts_with("Web Data") { continue }
+        let bytes = files.read(files.join(dir, f.name)) ?? []
+        for i in 0..bytes.len() {
+            if bytes[i] != want[0] || i + want.len() > bytes.len() { continue }
+            let n: u64 = 1
+            while n < want.len() && bytes[i + n] == want[n] { n += 1 }
+            if n == want.len() { return true }
+        }
+    }
+    false
+}
+fn Test.settings(t: Test) -> bool needs { std.Unsafe, win.Win, Os } {
+    glub.focus(t.a, glub.SHELL)
+    t.idle(300)
+    t.hold([VK_CONTROL], 0xBC) // Ctrl+,
+    t.until_panel(.Settings)
+}
+/// The box with this name shows that it is switched on. False when there is none.
+fn Test.is_ticked(t: Test, name: str) -> bool {
+    layer.peek(t.a) { l =>
+        let at = part_named(l.scene, name) ?? std.u64.MAX
+        l.scene.slab.v.decl.marks.any({ m => m.node.to_u64() == at && m.is_switch && m.flags & ui.CHECKED != 0 })
+    }
+}
+/// Turns the wheel over the middle of the window, so many notches down, or up when it is less than 0.
+fn Test.turn_wheel(t: Test, notches: i32) needs { std.Unsafe, win.Win, Os } {
+    let r = window.client(t.a.hwnd)
+    let at = win.Point { x: r.right / 2, y: r.bottom / 2 }
+    let _ = win.Win.to_screen(t.a.hwnd, mut at)
+    let by = if notches < 0 { 120i32 } else { -120 }
+    for _ in 0..std.i32.abs(notches) { t.mouse(0x20A, (by.to_u32() << 16).to_u64(), at.x, at.y) }
+    t.idle(500)
+}
+fn Test.sign_in(t: Test, path: str, user: str) needs { std.Unsafe, win.Win, Os } {
+    let p = t.open(path)
+    t.click_page(p, 60.0, 35.0)
+    t.hold([VK_CONTROL], 0x41) // over anything filled in already
+    t.type_text(user)
+    t.click_page(p, 60.0, 85.0)
+    t.hold([VK_CONTROL], 0x41)
+    t.type_text("pond-secret")
+    t.click_page(p, 60.0, 140.0)
+    t.idle(2500)
+}
+/// What the engine fills in by itself. It hides that from scripts until the page has been clicked.
+fn Test.filled(t: Test, path: str) -> str needs { std.Unsafe, win.Win, Os } {
+    let p = t.open(path)
+    t.idle(700)
+    t.click_page(p, 500.0, 400.0)
+    t.text(p, "[document.querySelector('[name=user]').value,document.querySelector('[name=pass]').value].join()")
+}
+fn Test.hidden_pages(t: Test) -> Vec<str> needs { std.Unsafe, win.Win } {
+    let out: Vec<str> = []
+    for id in view.ids(t.a) { if id >= glub.FIRST_POPUP && !view.is_visible(t.a, id) { if view.find(t.a, id) is .Some(v) { out.push("$id ${page.url(v)}") } } }
+    out
+}
+
+pub fn Test.data(mut t: Test) needs { std.Unsafe, win.Win, Os } {
+    let _ = t.until_shell()
+    let _ = t.skip_welcome()
+    let p = t.open("/data/page")
+    t.cleared_data(p)
+    t.saved_passwords(p)
+    t.private_passwords()
+    t.after_old_version()
+    t.old_choices()
+}
+
+const KEPT: str = "Promise.all([caches.keys(),fetch('/data/auth?plain').then(r=>r.text())]).then(([c,a])=>[document.cookie,localStorage.glub??'',c.length,a].join())"
+fn Test.cleared_data(mut t: Test, p: view.View) needs { std.Unsafe, win.Win, Os } {
+    // --- something of each kind to clear ---
+    let _ = t.eval(p, "document.cookie='glub=1;max-age=9999';localStorage.glub='1'")
+    let _ = t.eval_later(p, "caches.open('c').then(c=>c.put('/x',new Response('x'))).then(()=>fetch('/data/cached')).then(()=>fetch('/data/cached')).then(r=>r.text())")
+    // It waits for its answer without giving the page a turn, and the test's server lives in this thread.
+    page.cdp(t.a, p.wv, "", "Runtime.evaluate", js.object().str("expression", "(()=>{const x=new XMLHttpRequest;x.open('GET','/data/auth?ask',false,'glub','pond');x.send()})()").end(), .Nothing)
+    t.idle(700)
+    let before = t.eval_later(p, KEPT)
+    let hits = t.pages_hit("/data/cached").len()
+    t.check("the page has a cookie, storage, a cached file and a sign-in to lose", before == "glub=1,1,1,true" && hits == 1, "$before $hits")
+    let own = t.saved("interface-v1.json")
+
+    // --- clear it, with the keyboard ---
+    let open = t.settings()
+    t.idle(400)
+    t.shot("data-1-settings")
+    t.check("Ctrl+, opens the settings on the first choice", open && t.on() == "Open themes", t.scene_line())
+    let _ = t.go_on("Cookies and site data") // other settings come first
+    t.press([0x09, 0x09, 0x20, 0x09, 0x0D]) // Tab Tab Space Tab Enter
+    let told = t.until_shows("Selected browsing data cleared.")
+    t.shot("data-2-cleared")
+    t.check("the settings say so once the data is cleared, and keep the keyboard", told && t.panel() == .Settings && t.has_control(t.on()), "${t.scene_line()} ${t.panel_words()}")
+    t.key(0x1B)
+    let after = t.eval_later(p, KEPT)
+    let _ = t.eval_later(p, "fetch('/data/cached').then(r=>r.text())")
+    let again = t.pages_hit("/data/cached").len()
+    t.check("the cookie, storage, cached file and sign-in are gone", after == ",,0,false" && again == 2, "$after $again")
+    let stays = own.contains("\"isKnown\":true") && t.saved("interface-v1.json") == own
+    t.check("the Workspace, its page and the interface's own storage stay", t.saved("workspace-v1.json").contains("/data/page") && t.page("/data/page").is_some() && stays, own)
+    let is_tidy = t.wait(3000) { => t.hidden_pages().is_empty() }
+    t.check("clearing leaves no hidden page behind", is_tidy, seen(t.hidden_pages()))
+}
+
+fn Test.saved_passwords(mut t: Test, p: view.View) needs { std.Unsafe, win.Win, Os } {
+    t.check("password saving is off until it is turned on", !saves_passwords(p) && fills_in_forms(p), "${saves_passwords(p)} ${fills_in_forms(p)}")
+    t.sign_in("/data/login?off", "glub")
+    t.check("signing in then asks nothing", t.password_prompt() == 0, show_windows(t.a.hwnd))
+    let _ = t.settings()
+    let _ = t.go_on(SWITCH)
+    t.key(0x20)
+    let shown = t.wait(8000) { => t.is_ticked(SWITCH) }
+    t.idle(300)
+    t.shot("data-3-passwords")
+    t.check("the switch reaches the engine", shown && saves_passwords(p), "$shown")
+    t.key(0x1B)
+    t.sign_in("/data/login?on", "glub")
+    let w = t.password_prompt()
+    t.check("signing in now asks whether to save the password", w != 0, show_windows(t.a.hwnd))
+    if w != 0 {
+        shot_of(w, "data-4-prompt")
+        // Where the picture shows the button.
+        for m in [0x200u32, 0x201, 0x202] {
+            let _ = win.Win.post(w, m, if m == 0x201 { 1 } else { 0 }, (252 << 16) | 186)
+            t.idle(150)
+        }
+    }
+    let is_gone = t.wait(3000) { => t.password_prompt() == 0 }
+    t.check("and saves it", is_gone, show_windows(t.a.hwnd))
+    let form = t.filled("/data/login?filled")
+    t.shot("data-4b-filled")
+    t.check("a saved password is filled in", form == "glub,pond-secret", form)
+}
+
+fn Test.private_passwords(mut t: Test) needs { std.Unsafe, win.Win, Os } {
+    // The engine crashes when a page is closed right under its own question.
+    t.sign_in("/data/login?second", "heron")
+    let asked = t.password_prompt() != 0
+    glub.focus(t.a, glub.SHELL)
+    t.idle(300)
+    t.hold([VK_CONTROL, VK_SHIFT], 0x4E)
+    t.idle(1500)
+    t.check("a page can close with the question still open", asked && t.password_prompt() == 0 && !glub.has_died(t.a) && t.has("Private mode active"), "$asked ${t.password_prompt()} ${glub.has_died(t.a)}")
+    let form = t.filled("/data/login?private")
+    let p = t.expect_page("/data/login?private")
+    t.check("a private page never saves or fills in passwords", view.private_of(t.a, p.id).is_some() && !saves_passwords(p) && form == ",", form)
+    let _ = t.settings()
+    t.idle(300)
+    t.turn_wheel(40)
+    t.shot("data-5-private")
+    t.check("and its settings show no switch", !t.has(SWITCH) && t.panel_words().contains("Private mode never saves"), t.panel_words())
+    t.key(0x1B)
+    glub.focus(t.a, glub.SHELL)
+    t.idle(300)
+    t.hold([VK_CONTROL, VK_SHIFT], 0x4E)
+    t.idle(1500)
+}
+
+/// What was chosen in the interface that was a web page, kept by the engine for that page.
+fn Test.old_choices(mut t: Test) needs { std.Unsafe, win.Win, Os } {
+    glub.create_view(t.a, glub.SHELL, .None, .Old)
+    let _ = t.wait(8000) { => if view.find(t.a, glub.SHELL) is .Some(v) { t.is(v, "location.origin==='https://app.glub.invalid'") } else { false } }
+    let .Some(v) = view.find(t.a, glub.SHELL) else {
+        t.check("the page of the old interface can be reached", false, "")
+        return
+    }
+    let _ = t.eval(v, "localStorage.setItem('glub-browser:theme:v1',JSON.stringify({chosenId:'dracula',own:[]}));localStorage.setItem('pony-browser:search-engine:v1',JSON.stringify({id:'duckduckgo',customUrl:''}));localStorage.setItem('glub-browser:page-sleep','off');localStorage.setItem('pony-browser:workspaces:onboarded-v1','done')")
+    t.idle(1000)
+    let was = t.state { s => s.settings.theme.chosen.clone() }
+    let _ = t.close()
+    let _ = try files.remove(files.join(t.dir, "interface-v1.json"))
+    let _ = t.restart()
+    let _ = t.wait(8000) { => views_in_ui(t) > 0 }
+    let line = t.state { s => "${s.settings.theme.chosen} ${s.settings.search.id} ${s.settings.sleeps} ${s.settings.is_known}" }
+    let saved = t.saved("interface-v1.json")
+    let is_gone = view.find(t.a, glub.SHELL).is_none()
+    t.check("theme, search and the rest are taken over from the interface of older versions", was != "dracula" && line == "dracula duckduckgo false true" && saved.contains("duckduckgo") && is_gone, "$was, $line, $is_gone, $saved")
+    t.shot("data-7-taken-over")
+}
+
+/// An address the engine kept, as it did in older versions, and a restart with a question open once more.
+fn Test.after_old_version(mut t: Test) needs { std.Unsafe, win.Win, Os } {
+    // Those had a web page as interface, and this is where the engine kept what was typed there.
+    files.make_dirs(t.old_history())
+    put_file(files.join(t.old_history(), "Web Data"), "SQLite format 3 ${t.url(TYPED)}")
+    put_file(files.join(t.old_history(), "Preferences"), "{}")
+    t.sign_in("/data/login?third", "heron")
+    let asked = t.password_prompt() != 0
+    let _ = t.close()
+    let died = glub.has_died(t.a)
+    let crashes = files.list(files.join(t.dir, "engine\\EBWebView\\Crashpad\\reports")).len()
+    t.check("and so can the window", asked && !died && crashes == 0, "$asked $died $crashes")
+    let kept = t.wait(5000) { => t.engine_kept(TYPED) }
+    let _ = t.restart()
+    let _ = t.wait(8000) { => views_in_ui(t) > 0 }
+    let gone = t.wait(5000) { => !t.engine_kept(TYPED) }
+    let others = files.exists(files.join(t.old_history(), "Preferences"))
+    t.check("an address the engine kept in an older version is deleted at the next start", kept && gone && others, "$kept $gone $others")
+    let p = t.open("/data/login?again")
+    t.check("password saving is still on after a restart", saves_passwords(p), "")
+
+    // --- delete them ---
+    let _ = t.settings()
+    t.check("and the settings show it", t.wait(8000) { => t.is_ticked(SWITCH) }, t.panel_words())
+    let _ = t.go_on(CONFIRM_DELETE)
+    t.press([0x20, 0x09, 0x0D]) // Space Tab Enter
+    let told = t.until_shows("All saved passwords deleted.")
+    t.shot("data-6-deleted")
+    t.check("deleting all saved passwords is confirmed by the engine", told, t.panel_words())
+    t.key(0x1B)
+    let form = t.filled("/data/login?deleted")
+    t.check("and nothing is filled in any more", form == ",", form)
+}

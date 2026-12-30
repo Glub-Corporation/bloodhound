@@ -1,0 +1,91 @@
+/// The tiles: their edges, and what lies over the pages in them. The pages themselves are below the interface, and below
+/// them the window has the color of `desk.tint_window`. So nothing is drawn where one of the two is to be seen.
+namespace tiles_view
+
+const EDGE: f32 = 3.0
+const ROUND: f32 = 12.0
+/// The ground around a page, inside the border.
+const RING: f32 = 4.0
+
+pub fn draw(mut v: ui.View<face.Msg>, s: face.State) {
+    let l = s.look
+    v.stack("tiles", ui.Box.fill()) { mut v =>
+        // The board covers all of it, and its keys must not find a field below it.
+        if s.overview != .Workspaces {
+            for t in s.tiles { if !t.is_active { tile(mut v, s, t) } }
+            if s.context != .Help { v.stack("keys", ui.Box.fill()) { mut v => for_keys(mut v, s) } }
+            // It shines on the others.
+            for t in s.tiles { if t.is_active { tile(mut v, s, t) } }
+            if desk.shows_first_field(s) { start_panel.draw_tile(mut v, s, false) }
+        }
+        v.stack("edge", ui.Box.fill()) { mut v =>
+            kit.outline(mut v, ui.Rect.new(0.0, 0.0, s.wide, s.high), 0.0, 1.0, 0.0, kit.over(l.ground, l.second, 0.22))
+        }
+    }
+}
+/// The line around the tiles while the keys are for them.
+fn for_keys(mut v: ui.View<face.Msg>, s: face.State) {
+    let l = s.look
+    let inside = ui.Rect.new(1.0, 1.0, s.wide - 2.0, s.high - 2.0 - s.strip)
+    kit.outline(mut v, inside, 0.0, 1.0, 0.0, kit.through(l.accent, 0.235, l.ground))
+    kit.outline(mut v, inside, -1.0, 1.0, 0.0, kit.through(l.accent, 0.035, l.ground))
+}
+
+fn tile(mut v: ui.View<face.Msg>, s: face.State, t: face.Tile) {
+    // Only the page of a tile that closed is still there.
+    if t.pane == "" { return }
+    let l = s.look
+    let is_start = if s.trail.page(t.page) is .Some(n) { n.is_start } else { false }
+    let is_small = s.overview == .Tiles
+    at_place(mut v, "tile-${t.page}", ui.Rect.new(t.x, t.y, t.w, t.h)) { mut v =>
+        let all = ui.Rect.new(0.0, 0.0, t.w, t.h)
+        if is_start { let _ = v.paint_rect(ui.PaintRect { at: all, fill: kit.color(l.deep), radius: ROUND }) }
+        // In Window Overview `windows_panel` draws the edges.
+        if !is_small {
+            if t.is_active { light(mut v, all, l) }
+            if !is_start { ring(mut v, all, kit.color(l.deep)) }
+            // The corners end over the window itself, so its color is part of the line already.
+            let line = if t.is_active { kit.color(l.accent) } else { kit.over(l.ground, l.accent, 0.1) }
+            kit.outline(mut v, all, 0.0, EDGE, ROUND, line)
+            if is_start && t.is_active { kit.outline(mut v, all, -EDGE, 1.0, ROUND, kit.over(l.deep, l.text, 0.32)) }
+            v.describe_label(if t.is_active { "Active tile pane" } else { "Tile pane" })
+        }
+        if is_start {
+            v.stack("field", ui.Box.fill()) { mut v => start_panel.draw_tile(mut v, s, false, t.pane) }
+            if !is_small { v.on_click(.Tile(t.pane.clone())) }
+        } else {
+            v.stack("status", ui.Box.fill()) { mut v => bars_panel.draw_status(mut v, s, t) }
+            if s.searched == t.page && !is_small {
+                v.stack("search", ui.Box.fill()) { mut v => start_panel.draw_tile(mut v, s, true, t.pane) }
+            }
+        }
+    }
+}
+/// `kit.placed`, also for a place that begins outside of the window, as one does while a tile slides in from the left.
+// Padding cannot be less than nothing, but what is too large for its box may stick out of the side it does not end on.
+@inline
+fn at_place(mut v: ui.View<face.Msg>, id: str, at: ui.Rect, body: |mut ui.View<face.Msg>| -> ()) {
+    let around = v.open_col(id, ui.Box { w: .Fixed { pt: at.x + at.w }, h: .Fixed { pt: at.y + at.h }, align: .End, justify: .End })
+    defer v.end(move around)
+    let inside = v.open_stack("in", ui.Box { w: .Fixed { pt: at.w }, h: .Fixed { pt: at.h } })
+    defer v.end(move inside)
+    body(mut v)
+}
+/// What shines around the tile in use.
+fn light(mut v: ui.View<face.Msg>, at: ui.Rect, l: theme.Look) {
+    kit.glow(mut v, at, ROUND, l.accent, [[34.0, 0.28]], 5.0)
+    // Around a tile are only the edges of the others.
+    kit.outline(mut v, at, 5.0, 3.0, ROUND, kit.over(l.deep, l.accent, 0.46))
+    kit.outline(mut v, at, 2.0, 2.0, ROUND, kit.color(l.deep))
+}
+/// Around the page. Its inner corners are square, as those of the page are, and the outer ones end below the border.
+fn ring(mut v: ui.View<face.Msg>, all: ui.Rect, ink: ui.Color) {
+    let (x, y) = (EDGE, EDGE)
+    let (w, h) = (all.w - EDGE * 2.0, all.h - EDGE * 2.0)
+    if w <= RING * 2.0 || h <= RING * 2.0 { return }
+    // The border is round here, so the ends stay clear of its outer side.
+    let cut: f32 = 1.0
+    let parts = [ui.Rect.new(x + cut, y, w - cut * 2.0, RING), ui.Rect.new(x + cut, y + h - RING, w - cut * 2.0, RING)
+        ui.Rect.new(x, y + RING, RING, h - RING * 2.0), ui.Rect.new(x + w - RING, y + RING, RING, h - RING * 2.0)]
+    for r in parts { let _ = v.paint_rect(ui.PaintRect { at: r, fill: ink }) }
+}

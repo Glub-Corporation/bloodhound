@@ -1,0 +1,64 @@
+/// The few registry entries Glub writes: the user's own registry or, in a test, a file of its own, so that a
+/// test can run all of setup without the real registry ever being opened for writing.
+namespace registry
+
+const CURRENT_USER: u64 = 0xFFFF_FFFF_8000_0001
+const ALL_ACCESS: u32 = 0xF003F
+const KEY_READ: u32 = 0x20019
+const MISSING: u32 = 2
+
+/// `close` it when done.
+@derive(Copy)
+pub struct Registry { root: u64, from_file: bool }
+
+fn check(code: u32) fails { win.Failed } { if code != 0 { fail win.Failed { code } } }
+
+pub fn open(file: Option<str>) -> Registry needs { win.Win } fails { win.Failed } {
+    let .Some(file) = file else { return Registry { root: CURRENT_USER, from_file: false } }
+    let root: u64 = 0
+    // Another process of the same test may be letting go of the file right now.
+    let code = win.Win.reg_load(win.wide(file), mut root, ALL_ACCESS, 0, 0)
+    for _ in 0..40u64 {
+        if code != 0 {
+            win.Win.sleep(50)
+            code = win.Win.reg_load(win.wide(file), mut root, ALL_ACCESS, 0, 0)
+        }
+    }
+    check(code)?
+    Registry { root, from_file: true }
+}
+pub fn Registry.close(r: Registry) needs { win.Win } { if r.from_file { let _ = win.Win.reg_close(r.root) } }
+
+pub fn Registry.text(r: Registry, key: str, name: str) -> Option<str> needs { win.Win } {
+    let to: Vec<u16> = Vec.filled(1024, 0)
+    let size: u32 = 2048
+    if win.Win.reg_get(r.root, win.wide(key), win.wide(name), 2, 0, mut to, mut size) != 0 { return .None }
+    let n = size.to_u64() / 2
+    .Some(win.text_of(to.view_of()[0..if n == 0 { 0 } else { n - 1 }]))
+}
+/// An empty `name` is the key's default value.
+pub fn Registry.set_text(r: Registry, key: str, name: str, value: str) needs { win.Win } fails { win.Failed } {
+    let units = win.wide(value)
+    check(win.Win.reg_set_text(r.root, win.wide(key), win.wide(name), 1, units, (units.len() * 2).to_u32()))?
+}
+pub fn Registry.set_number(r: Registry, key: str, name: str, value: u32) needs { win.Win } fails { win.Failed } {
+    check(win.Win.reg_set_number(r.root, win.wide(key), win.wide(name), 4, [value], 4))?
+}
+
+pub fn Registry.has_key(r: Registry, key: str) -> bool needs { win.Win } {
+    let found: u64 = 0
+    if win.Win.reg_open(r.root, win.wide(key), 0, KEY_READ, mut found) != 0 { return false }
+    let _ = win.Win.reg_close(found)
+    true
+}
+/// Removing something that is not there is fine.
+pub fn Registry.remove_key(r: Registry, key: str) needs { win.Win } fails { win.Failed } {
+    // An empty name would remove everything.
+    assert(!key.is_empty())
+    let code = win.Win.reg_delete_tree(r.root, win.wide(key))
+    check(if code == MISSING { 0 } else { code })?
+}
+pub fn Registry.remove_value(r: Registry, key: str, name: str) needs { win.Win } fails { win.Failed } {
+    let code = win.Win.reg_delete_value(r.root, win.wide(key), win.wide(name))
+    check(if code == MISSING { 0 } else { code })?
+}

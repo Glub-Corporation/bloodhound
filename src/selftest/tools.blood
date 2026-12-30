@@ -1,0 +1,90 @@
+/// Shorter ways to say what the parts of the test ask again and again.
+namespace glub.selftest
+
+/// Wait until something is so. False when it is not within this many milliseconds.
+pub fn Test.wait(t: Test, ms: u64, is_so: () -> bool from { is_so }) -> bool needs { std.Unsafe, win.Win, Os } {
+    let start = win.Win.now()
+    while true {
+        if is_so() { return true }
+        if win.Win.now() - start > ms { return false }
+        let _ = t.turn()
+    }
+    false
+}
+/// What a script says, without the quotes around a text.
+pub fn Test.text(t: Test, v: view.View, script: str) -> str needs { std.Unsafe, win.Win, Os } { js.parse(t.eval(v, script)).as_str() ?? "" }
+pub fn Test.is(t: Test, v: view.View, script: str) -> bool needs { std.Unsafe, win.Win, Os } { t.eval(v, script) == "true" }
+pub fn Test.until(t: Test, v: view.View, script: str) -> bool needs { std.Unsafe, win.Win, Os } { t.wait(5000) { => t.is(v, script) } }
+/// The two numbers of a point that a script answers with.
+pub fn Test.point(t: Test, v: view.View, script: str) -> [f64; 2] needs { std.Unsafe, win.Win, Os } {
+    let p = js.parse(t.eval(v, script))
+    [(p.at(0) ?? .Null).as_f64() ?? 0.0, (p.at(1) ?? .Null).as_f64() ?? 0.0]
+}
+/// Another page to the right of this one: t, l, its address.
+pub fn Test.open_right(t: Test, path: str) -> view.View needs { std.Unsafe, win.Win, Os } {
+    t.key(0x54)
+    t.key(0x4C)
+    let _ = t.until_start_field()
+    t.type_text(t.url(path))
+    t.key(0x0D)
+    t.expect_page(path)
+}
+/// A file of this run, as text.
+pub fn Test.saved(t: Test, name: str) -> str needs { std.Unsafe, win.Win } { std.text.from_utf8_lossy((files.read(files.join(t.dir, name)) ?? []).view_of()) }
+/// What the app has noted since the start, or since `forget_notes`.
+pub fn Test.notes(t: Test) -> Vec<glub.Note> { std.hot.with_box<Vec<glub.Note>, Vec<glub.Note>>(t.a.log) { l => l.clone() } }
+pub fn Test.forget_notes(t: Test) { std.hot.with_box_mut<Vec<glub.Note>, ()>(t.a.log) { mut l => l.clear() } }
+/// The first thing like this that the interface was told since `forget_notes`.
+pub fn Test.told(t: Test, ms: u64, is_it: ask.Heard -> bool from { is_it }) -> Option<ask.Heard> needs { std.Unsafe, win.Win, Os } {
+    let found: Option<ask.Heard> = .None
+    let _ = t.wait(ms) { =>
+        for n in t.notes() { if n is .Heard(h) && is_it(h) { found = .Some(h.clone()) } }
+        found.is_some()
+    }
+    found
+}
+pub fn focused(t: Test) -> u32 { glub.peek(t.a) { c => c.focused } }
+pub fn Test.start_page(t: Test, path: str) -> view.View needs { std.Unsafe, win.Win, Os } {
+    let _ = t.until_shell()
+    let _ = t.skip_welcome()
+    t.type_text(t.url(path))
+    t.key(0x0D)
+    t.expect_page(path)
+}
+/// `[1,"a",true]`, for what a failed check saw.
+pub fn seen(parts: Vec<str>) -> str { std.text.join(parts, " ; ") }
+
+/// Everything else that is shown on the hidden desktop.
+pub fn other_windows(ours: u64) -> Vec<u64> needs { win.Win, Os } {
+    let out: Vec<u64> = []
+    let w = Os.top_window(0)
+    while w != 0 {
+        let r = window.rect_of(w)
+        if w != ours && win.Win.is_shown(w) != 0 && r.right > r.left && r.bottom > r.top { out.push(w) }
+        w = Os.next_window(w, 2)
+    }
+    out
+}
+pub fn class_of(w: u64) -> str needs { Os } {
+    let name: Vec<u16> = Vec.filled(256, 0)
+    let n = Os.class_name(w, mut name, 256).to_u64()
+    win.text_of(name.view_of()[0..n])
+}
+pub fn title_of(w: u64) -> str needs { Os } {
+    let name: Vec<u16> = Vec.filled(256, 0)
+    let n = Os.title(w, mut name, 256).to_u64()
+    win.text_of(name.view_of()[0..n])
+}
+pub fn show_windows(ours: u64) -> str needs { win.Win, Os } { std.text.join([ "${class_of(w)} '${title_of(w)}' ${show_rect(window.rect_of(w))}" for w in other_windows(ours) ], "; ") }
+/// For what a script answers that Glub runs as its own: `glub.Use.Test` puts it here, and `answer_in` waits for it.
+pub fn new_slot() -> u64 { std.hot.box_new<Option<glub.Said>>(.None) }
+pub fn Test.answer_in(t: Test, slot: u64) -> glub.Said needs { std.Unsafe, win.Win, Os } {
+    let answer: Option<glub.Said> = .None
+    let _ = t.wait(5000) { =>
+        answer = std.hot.with_box<Option<glub.Said>, Option<glub.Said>>(slot) { s => s.clone() }
+        answer.is_some()
+    }
+    // One that is still to come would write into it, so only then is it kept.
+    if answer.is_some() { std.hot.box_drop<Option<glub.Said>>(slot) }
+    answer ?? .Failed("no answer")
+}

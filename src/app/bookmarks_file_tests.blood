@@ -1,0 +1,6 @@
+namespace bookmarks.tests
+
+test "a time is told as the day it was here" {
+    // Noon in London, which is this day in nearly every part of the world.
+    provide { std.Unsafe } { provide { win.Win } { assert bookmarks.day(1_798_545_600_000) == "Dec 29, 2026" } }
+}

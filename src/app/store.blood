@@ -1,0 +1,104 @@
+/// The files that Glub keeps: Workspaces, history and settings, each a version and its content in JSON. Their
+/// form stays the same from version to version, so that people keep what they have.
+namespace store
+
+const MAX_WORKSPACE: u64 = 10_000_000
+
+pub struct Store { dir: str }
+
+pub fn open(dir: str) -> Store needs { win.Win } {
+    files.make_dirs(dir)
+    Store { dir: dir.clone() }
+}
+
+/// First run only: copy the user's workspace and history from version 0.1. Never writes there.
+pub fn Store.import_from(s: Store, old: str) needs { win.Win } {
+    for name in ["workspace-v1.json", "activity-v1.json"] {
+        let from = files.join(old, name)
+        let to = files.join(s.dir, name)
+        if files.is_file(from) && !files.exists(to) { let _ = files.copy(from, to) }
+    }
+}
+
+fn write(s: Store, name: str, value: str) -> bool needs { win.Win } { files.replace(files.join(s.dir, name), std.bytes.of_str(value)) }
+
+fn read(s: Store, name: str) -> Option<std.json.Value> needs { std.Unsafe, win.Win } {
+    let path = files.join(s.dir, name)
+    let .Some(bytes) = files.read(path) else { return .None }
+    let value = std.json.Value.parse_bytes(bytes) ?? .Null
+    if js.num(value, "version") == 1 { return .Some(value) }
+    // The interface starts empty and saves over a file it cannot read, so keep the unreadable one.
+    let _ = files.copy(path, "$path.unreadable")
+    .None
+}
+fn part(s: Store, name: str, key: str) -> str needs { std.Unsafe, win.Win } {
+    if read(s, name) is .Some(v) { js.raw(v, key) } else { "null" }
+}
+fn first() -> js.Object { js.object().num("version", 1) }
+
+/// None when there is no file, or none that can be read.
+pub fn Store.load_workspace(s: Store) -> Option<str> needs { std.Unsafe, win.Win } {
+    if read(s, "workspace-v1.json") is .Some(v) { js.text(v, "serializedState") } else { .None }
+}
+pub fn Store.save_workspace(s: Store, state: str) -> bool needs { win.Win } {
+    state.len() <= MAX_WORKSPACE && write(s, "workspace-v1.json", first().str("serializedState", state).end())
+}
+pub fn Store.load_history(s: Store) -> std.json.Value needs { std.Unsafe, win.Win } { read(s, "activity-v1.json") ?? .Null }
+/// `text` is from `saved.write_history`, and has a version in it already.
+pub fn Store.save_history(s: Store, text: str) -> bool needs { win.Win } { write(s, "activity-v1.json", text) }
+pub fn Store.clear_history(s: Store) -> bool needs { win.Win } { s.save_history(saved.write_history(visits.State {})) }
+
+/// Text size and width of the reader view.
+pub fn Store.load_reader(s: Store) -> str needs { std.Unsafe, win.Win } { part(s, "reader-v1.json", "look") }
+pub fn Store.save_reader(s: Store, look: str) needs { win.Win } { let _ = write(s, "reader-v1.json", first().raw("look", look).end()) }
+/// Off until the user turns it on, and off when the file cannot be read.
+pub fn Store.saves_passwords(s: Store) -> bool needs { std.Unsafe, win.Win } { part(s, "passwords-v1.json", "save") == "true" }
+pub fn Store.save_password_setting(s: Store, on: bool) -> bool needs { win.Win } { write(s, "passwords-v1.json", first().flag("save", on).end()) }
+/// Whether ads are blocked, and the sites where they are not.
+pub fn Store.load_blocking(s: Store) -> std.json.Value needs { std.Unsafe, win.Win } { read(s, "blocking-v1.json") ?? .Null }
+pub fn Store.save_blocking(s: Store, on: bool, sites: str) -> bool needs { win.Win } { write(s, "blocking-v1.json", first().flag("on", on).raw("sites", sites).end()) }
+pub fn Store.load_downloads(s: Store) -> std.json.Value needs { std.Unsafe, win.Win } { read(s, "downloads-v1.json") ?? .Null }
+pub fn Store.save_downloads(s: Store, items: str) needs { win.Win } { let _ = write(s, "downloads-v1.json", first().raw("items", items).end()) }
+
+/// What is chosen in the interface: theme, search and the like.
+pub fn Store.load_interface(s: Store) -> Option<std.json.Value> needs { std.Unsafe, win.Win } { read(s, "interface-v1.json") }
+/// `what` is an object in JSON.
+pub fn Store.save_interface(s: Store, what: str) -> bool needs { win.Win } { write(s, "interface-v1.json", "{\"version\":1,${what[1..]}") }
+pub fn Store.has_interface(s: Store) -> bool needs { win.Win } { files.exists(files.join(s.dir, "interface-v1.json")) }
+pub fn Store.has_workspace(s: Store) -> bool needs { win.Win } { files.exists(files.join(s.dir, "workspace-v1.json")) }
+/// Puts a copy of Workspaces that cannot be read beside them, before new ones are saved.
+pub fn Store.keep_workspace(s: Store) needs { win.Win } {
+    let path = files.join(s.dir, "workspace-v1.json")
+    let _ = files.copy(path, "$path.unreadable")
+}
+/// Where the small pictures of sites are kept.
+pub fn Store.icons_dir(s: Store) -> str needs { win.Win } {
+    let dir = files.join(s.dir, "icons")
+    files.make_dirs(dir)
+    dir
+}
+/// The color of the window itself, from the theme.
+pub fn Store.load_window_color(s: Store) -> Option<str> needs { std.Unsafe, win.Win } {
+    let .Some(v) = read(s, "window-color-v1.json") else { return .None }
+    let color = js.str(v, "color")
+    if color.is_empty() { .None } else { .Some(color) }
+}
+pub fn Store.save_window_color(s: Store, color: str) needs { win.Win } { let _ = write(s, "window-color-v1.json", first().str("color", color).end()) }
+
+/// Left, top, right, bottom, and 1 when it was maximized.
+pub fn Store.load_window(s: Store) -> Option<[i32; 5]> needs { std.Unsafe, win.Win } {
+    let .Some(v) = read(s, "window-v1.json") else { return .None }
+    let .Some(p) = v.get_view("placement") else { return .None }
+    if p.len() != 5 { return .None }
+    let out: [i32; 5] = [0, 0, 0, 0, 0]
+    for i in 0..5u64 {
+        let .Some(n) = p.at_view(i) else { return .None }
+        let .Some(n) = n.as_i64() else { return .None }
+        out[i] = n.to_i32()
+    }
+    .Some(out)
+}
+pub fn Store.save_window(s: Store, r: win.Rect, zoomed: bool) needs { win.Win } {
+    let z = if zoomed { 1 } else { 0u32 }
+    let _ = write(s, "window-v1.json", first().raw("placement", "[${r.left},${r.top},${r.right},${r.bottom},$z]").end())
+}

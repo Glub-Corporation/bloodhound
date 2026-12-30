@@ -1,0 +1,197 @@
+/// `permissions`: what a site may use, asked, refused, remembered and private.
+/// Only questions that need no camera, microphone or location: those are for a hand test.
+namespace glub.selftest
+
+/// What the question of a site says. "" while there is none.
+fn Test.asks(t: Test) -> str { on_one_line(t.words_of("Site permission request")) }
+fn Test.is_asked(t: Test) -> bool needs { std.Unsafe, win.Win, Os } { t.wait(8000) { => t.asks() != "" } }
+fn Test.not_asked(t: Test) -> bool needs { std.Unsafe, win.Win, Os } {
+    t.idle(1200)
+    t.asks() == ""
+}
+fn Test.gets_title(t: Test, v: view.View, want: str) -> bool needs { std.Unsafe, win.Win, Os } { t.wait(5000) { => t.text(v, "document.title") == want } }
+/// Alt+P, then the answer this many Tabs further.
+fn Test.answer_with(t: Test, tabs: u64) needs { std.Unsafe, win.Win, Os } {
+    t.idle(700) // an answer that comes too soon does not count
+    t.hold([VK_ALT], 0x50)
+    let _ = t.until_on("Not now")
+    for _ in 0..tabs { t.key(0x09) }
+    t.key(0x0D)
+    t.idle(300)
+}
+/// None when Windows did not say.
+fn Test.remembered(t: Test) -> Option<Vec<site.Remembered>> needs { std.Unsafe, win.Win, Os } {
+    t.forget_notes()
+    permissions.remembered(t.a)
+    if t.told(8000, { h => h is .Remembered(_) }) is .Some(.Remembered(all)) { .Some(all.clone()) } else { .None }
+}
+fn is_nothing(all: Option<Vec<site.Remembered>>) -> bool { if all is .Some(all) { all.is_empty() } else { false } }
+fn show_answers(all: Option<Vec<site.Remembered>>) -> str {
+    let .Some(all) = all else { return "no answer" }
+    std.text.join(["${r.origin} ${r.permission.words().label} ${r.is_allowed}" for r in all], ", ")
+}
+fn has_answer(all: Option<Vec<site.Remembered>>, origin: str, permission: site.Permission, is_allowed: bool) -> bool {
+    if all is .Some(all) { all.any({ r => r.origin == origin && r.permission == permission && r.is_allowed == is_allowed }) } else { false }
+}
+
+pub fn Test.permissions(mut t: Test) needs { std.Unsafe, win.Win, Os } {
+    let v = t.start_page("/permissions")
+    let site = t.url("")
+    t.first_question(v, site)
+
+    // --- allowed for now ---
+    let once = t.open("/permissions?once")
+    t.click_page(once, 60.0, 40.0)
+    let asked = t.is_asked()
+    t.answer_with(1)
+    t.check("a new page may ask again, and \"Allow this time\" allows it", asked && t.gets_title(once, "granted"), t.eval(once, "document.title"))
+    t.check("that answer is not remembered", is_nothing(t.remembered()), show_answers(t.remembered()))
+
+    // --- typing goes on ---
+    let typing = t.open("/permissions?typing")
+    t.click_page(typing, 60.0, 160.0)
+    t.click_page(typing, 60.0, 220.0)
+    t.type_text("before ")
+    let while_typing = t.is_asked()
+    t.type_text("after")
+    t.check("a question does not interrupt typing", while_typing && t.text(typing, "field.value") == "before after" && t.asks() != "", t.eval(typing, "field.value"))
+
+    let list = t.frames_and_memory(site)
+    t.private_questions(list)
+    t.after_a_restart(site)
+}
+
+fn Test.first_question(mut t: Test, v: view.View, site: str) needs { std.Unsafe, win.Win, Os } {
+    let engine = other_windows(t.a.hwnd).len()
+    t.click_page(v, 60.0, 40.0)
+    let asked = t.is_asked()
+    t.idle(700)
+    t.shot("permissions-1-asked")
+    let said = t.asks()
+    t.check("a site's question names the site and what it wants", asked && said.contains(site) && said.contains("show you notifications"), said)
+    t.check("the engine shows no question of its own", other_windows(t.a.hwnd).len() == engine, show_windows(t.a.hwnd))
+    for key in [0x0Du32, 0x20, 0x09, 0x0D, 0x1B] { t.key(key) }
+    t.idle(400)
+    t.check("keys meant for the page cannot answer it", focused(t) == v.id && t.asks() != "" && t.text(v, "Notification.permission") == "default", "${focused(t)} ${t.asks()} ${t.eval(v, "Notification.permission")}")
+    let same = t.asks()
+    t.check("asking the same again is still one question", !same.is_empty() && !same.contains("more after"), same)
+    t.hold([VK_ALT], 0x50)
+    let ready = t.until_on("Not now")
+    t.shot("permissions-2-keyboard")
+    t.key(0x1B)
+    let refused = t.gets_title(v, "denied") || t.text(v, "document.title") == "default"
+    t.check("Alt+P moves the keyboard there, and Esc is no", ready && refused && t.asks() == "", "$ready ${t.eval(v, "document.title")} ${t.asks()}")
+    t.idle(300)
+    t.check("afterwards the page has the keyboard again", focused(t) == v.id, "${focused(t)}")
+    let _ = t.eval(v, "document.title='again'")
+    t.click_page(v, 60.0, 40.0)
+    t.check("a site that was refused cannot keep asking", t.not_asked() && t.text(v, "document.title") != "granted", t.asks())
+}
+
+/// Returns what is remembered in the end.
+fn Test.frames_and_memory(mut t: Test, site: str) -> Option<Vec<site.Remembered>> needs { std.Unsafe, win.Win, Os } {
+    let v = t.open("/permissions?gone")
+    t.check("leaving the page ends its question", t.not_asked(), t.asks())
+    t.click_page(v, 60.0, 300.0)
+    let asked = t.is_asked()
+    t.idle(700)
+    t.shot("permissions-3-frame")
+    let said = t.asks()
+    let guest = site.replace("//a.", "//b.")
+    t.check("a frame is named by its own site, and the page it is in", asked && said.contains("$guest ") && said.contains("inside a page of $site"), said)
+    t.check("an answer to a frame cannot be remembered", !said.contains("Always"), said)
+    let _ = t.eval(v, "frame.remove()")
+    t.check("its question goes when the frame goes", t.not_asked(), t.asks())
+
+    // --- remembered ---
+    t.click_page(v, 60.0, 40.0)
+    let _ = t.is_asked()
+    t.answer_with(2)
+    let granted = t.gets_title(v, "granted")
+    t.click_page(v, 60.0, 100.0)
+    let _ = t.is_asked()
+    t.answer_with(3)
+    let refused = t.gets_title(v, "refused 1")
+    let list = t.remembered()
+    t.check("\"Always allow\" and \"Never\" are remembered", granted && refused && has_answer(list, site, .Notifications, true) && has_answer(list, site, .Location, false), "$granted $refused ${show_answers(list)}")
+    t.click_page(v, 500.0, 600.0)
+    list
+}
+
+fn Test.private_questions(mut t: Test, list: Option<Vec<site.Remembered>>) needs { std.Unsafe, win.Win, Os } {
+    t.hold([VK_CONTROL, VK_SHIFT], 0x4E)
+    t.idle(1500)
+    let p = t.open("/permissions?private")
+    t.click_page(p, 60.0, 40.0)
+    let asked = t.is_asked()
+    t.idle(700)
+    t.shot("permissions-4-private")
+    let said = t.asks()
+    t.answer_with(1)
+    let granted = t.gets_title(p, "granted")
+    t.check("private mode asks anew and offers nothing to remember", asked && granted && view.private_of(t.a, p.id).is_some() && !said.contains("Always") && !said.contains("Never"), "$granted $said")
+    t.hold([VK_CONTROL], 0xBC)
+    t.idle(700)
+    t.check("Settings in private mode shows nothing of normal mode", t.panel() == .Settings && t.dialog_has("Ad blocking") && !t.dialog_has("What sites may use"), t.dialog_words())
+    t.key(0x1B)
+    t.click_page(p, 500.0, 600.0)
+    t.hold([VK_CONTROL, VK_SHIFT], 0x4E)
+    t.idle(2500)
+    t.check("private mode leaves no answer behind", t.remembered() == list, show_answers(t.remembered()))
+}
+
+fn Test.after_a_restart(mut t: Test, site: str) needs { std.Unsafe, win.Win, Os } {
+    let _ = t.expect_page("/permissions?gone")
+    t.idle(400)
+    let _ = t.close()
+    let _ = t.restart()
+    let v = t.expect_page("/permissions?gone")
+    t.click_page(v, 60.0, 40.0)
+    let granted = t.gets_title(v, "granted")
+    t.click_page(v, 60.0, 100.0)
+    let refused = t.gets_title(v, "refused 1")
+    t.check("remembered answers count after a restart, without a question", granted && refused && t.asks() == "", "$granted $refused ${t.asks()}")
+
+    // --- looking back at them, with keys ---
+    t.click_page(v, 500.0, 600.0)
+    t.hold([VK_SHIFT], 0x57) // W
+    t.idle(900)
+    t.key(0x49) // i
+    let open = t.until_panel(.Site) && t.until_has("Notifications permission")
+    t.idle(400)
+    t.shot("permissions-5-site")
+    let chosen = [t.words_of("$p permission") for p in ["Notifications", "Location", "Camera"]]
+    t.check("Site controls shows what this site may use", open && chosen == ["Allow", "Block", "Ask"], std.text.join(chosen, ","))
+    let said = t.dialog_words()
+    let dead = ["Protection", "Saved logins", "Site data"].any({ p => said.contains(p) })
+    t.check("it offers nothing that does not work yet", open && !dead, said)
+    let bars = t.count_names(" commands") + if t.has("Keys") { 1 } else { 0 }
+    t.check("only one list of keys is shown", bars == 1, "$bars")
+    for _ in 0..3u64 { t.key(0x09) } // from "Ask for all" to Location
+    t.key(0x25) // left, to Ask
+    t.key(0x25)
+    t.idle(600)
+    let list = t.remembered()
+    t.check("a choice can be changed there with the keyboard", !has_answer(list, site, .Location, false) && has_answer(list, site, .Notifications, true), "${show_answers(list)} ${t.on()}")
+    t.key(0x1B)
+    t.key(0x1B)
+    t.idle(700)
+
+    t.hold([VK_CONTROL], 0xBC)
+    let _ = t.until_panel(.Settings) && t.wait(8000) { => t.count_names("Remove Notifications for ") == 1 }
+    let tabs: u64 = 0
+    while tabs < 25 && !t.on().starts_with("Remove Notifications for ") {
+        t.key(0x09)
+        tabs += 1
+    }
+    t.idle(400)
+    t.shot("permissions-6-settings")
+    t.key(0x0D)
+    t.idle(800)
+    t.check("Settings lists every remembered answer, and Enter removes one", is_nothing(t.remembered()), show_answers(t.remembered()))
+    t.key(0x1B)
+    t.idle(500)
+    let after = t.open("/permissions?after")
+    t.click_page(after, 60.0, 40.0)
+    t.check("then the site has to ask again", t.is_asked(), t.eval(after, "document.title"))
+}

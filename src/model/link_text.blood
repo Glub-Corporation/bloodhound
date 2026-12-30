@@ -1,0 +1,97 @@
+/// A link's address in parts, so the site can be shown whole and the rest be shortened.
+namespace link_text
+
+@derive(Eq)
+pub struct Address {
+    /// Only when the connection would not be secure.
+    scheme: str
+    site: str
+    /// Everything after the site, or the whole text when it is not a web address.
+    rest: str
+}
+/// Longer than any honest site name, and still short enough for a narrow tile.
+const MAX_SITE: u64 = 60
+const MAX_REST: u64 = 300
+
+/// The text comes from the page, by way of the engine. The engine leaves out `http://` and any user name, and writes
+/// lookalike letters in a site name as `xn--…`. Nothing here undoes that. Nothing when there is no text.
+pub fn read(text: str) -> Option<Address> {
+    let clean = ""
+    for c in text.chars() { if !is_invisible(c) { clean.push_scalar(c) } }
+    clean = address.trim(clean)
+    if clean == "" { return .None }
+    let plain = Address { scheme: "", site: "", rest: shorten(clean, MAX_REST) }
+
+    let named = scheme_end(clean)
+    let has_scheme = named > 0 && clean[named..].starts_with("://")
+    let scheme = if has_scheme { "${clean[0..named].lower()}://" } else { "http://" }
+    let start = if has_scheme { named + 3 } else { 0 }
+    // `mailto:someone` has no site. `localhost:5000` does.
+    if start == clean.len() || (!has_scheme && named > 0 && !is_port(clean, named + 1)) { return .Some(plain) }
+
+    let end = start
+    while end < clean.len() && !address.is_one_of(clean.byte(end), "/?#\\") { end += 1 }
+    let site = after_last_at(clean[start..end].clone())
+    if site == "" { return .Some(plain) }
+    for c in site.chars() { if address.is_space(c) { return .Some(plain) } }
+    // The end says whose site it is: `accounts.google.com.evil.example` belongs to `evil.example`.
+    if units(site) > MAX_SITE { site = "…${tail(site, MAX_SITE - 1)}" }
+    if scheme == "https://" { scheme = "" }
+    .Some(Address { scheme, site, rest: shorten(clean[end..].clone(), MAX_REST) })
+}
+/// Where the colon after a scheme is, or 0.
+fn scheme_end(s: str) -> u64 {
+    if !std.text.is_ascii_alpha(s.byte(0)) { return 0 }
+    for i in 1..s.len() {
+        let b = s.byte(i)
+        if b == ':' { return i }
+        if !std.text.is_ascii_alnum(b) && !address.is_one_of(b, "+.-") { return 0 }
+    }
+    0
+}
+/// Whether there is nothing but a number up to the path or the end.
+fn is_port(s: str, from: u64) -> bool {
+    let i = from
+    while i < s.len() && std.text.is_ascii_digit(s.byte(i)) { i += 1 }
+    i > from && (i == s.len() || address.is_one_of(s.byte(i), "/?#"))
+}
+fn after_last_at(s: str) -> str {
+    let at = s.rfind("@") ?? return s.clone()
+    s[at + 1..].clone()
+}
+/// Characters that take no room or turn the reading direction around. In an address they only mislead.
+pub fn is_invisible(c: u32) -> bool {
+    if c < 0x600 { return c < 0x20 || (c >= 0x7f && c < 0xa0) || c == 0xad }
+    if c < 0x2000 {
+        return c <= 0x605 || c == 0x61c || c == 0x6dd || c == 0x70f || c == 0x890 || c == 0x891 || c == 0x8e2 || c == 0x180e
+    }
+    if c < 0x3000 {
+        return (c >= 0x200b && c <= 0x200f) || (c >= 0x2028 && c <= 0x202e) || (c >= 0x2060 && c <= 0x206f && c != 0x2065)
+    }
+    if c < 0x10000 { return c == 0xfeff || (c >= 0xfff9 && c <= 0xfffb) }
+    if c == 0x110bd || c == 0x110cd || (c >= 0x13430 && c <= 0x1343f) { return true }
+    (c >= 0x1bca0 && c <= 0x1bca3) || (c >= 0x1d173 && c <= 0x1d17a)
+        || c == 0xe0001 || (c >= 0xe0020 && c <= 0xe007f)
+}
+
+/// The length people know from other browsers, where an emoji counts as two.
+pub fn units(s: str) -> u64 {
+    let n: u64 = 0
+    for c in s.chars() { n += if c > 0xffff { 2 } else { 1 } }
+    n
+}
+pub fn shorten(s: str, most: u64) -> str {
+    if s.len() > most && units(s) > most { "${address.cut(s, most - 1)}…" } else { s.clone() }
+}
+/// The last `n` units of it, and never half a letter.
+fn tail(s: str, n: u64) -> str {
+    let over = units(s) - n
+    let at: u64 = 0
+    let passed: u64 = 0
+    for c in s.chars() {
+        if passed >= over { break }
+        passed += if c > 0xffff { 2 } else { 1 }
+        at += std.text.from_scalar(c).len()
+    }
+    s[at..].clone()
+}

@@ -1,0 +1,122 @@
+/// The list of keys, for where the user is. The keys themselves are in `help_text`.
+namespace help_panel
+
+pub struct State {
+    /// Where the user was when it opened.
+    context: commands.Context = .Normal
+}
+@derive(Copy, Eq)
+pub enum Msg { StartTour }
+
+/// A fresh one, for when it opens. There is nothing to choose in it, so nothing in it asks for the keyboard.
+pub fn open(mut s: face.State) { s.help = State { context: s.back_to } }
+pub fn on(mut s: face.State, move m: Msg) {
+    match m { .StartTour => desk.start_tour(mut s) }
+}
+/// Of the keys that every dialog has, this one has only Tab, which goes nowhere here: J and K scroll.
+pub fn key(mut s: face.State, k: commands.Key) -> bool {
+    match help_text.act(k, !s.is_private()) {
+        .Pass => return false
+        .Close => desk.close(mut s)
+        .StartTour => on(mut s, .StartTour)
+        .Scroll(by) => kit.scroll_by(mut s.look, by)
+    }
+    true
+}
+
+const ROW: ui.Font = ui.Font { size_pt: 13.0, face: ui.FACE_REGULAR }
+/// Between a key and its words, and between the two sides.
+const BESIDE_KEY: f32 = 14.4
+const BETWEEN: f32 = 40.0
+const SECTIONS: f32 = 17.6
+const ROWS: f32 = 5.1
+/// The title and the keys along the bottom.
+const AROUND: f32 = 101.0
+/// Where the bar goes when the list is too long. The room for it is always there.
+const FOR_BAR: f32 = 9.0
+
+pub fn draw(mut v: ui.View<face.Msg>, s: face.State) {
+    let l = s.look
+    let help = help_text.groups(s.help.context)
+    // One width for the keys of a whole side, so its words line up.
+    let keys: Vec<f32> = []
+    let high: f32 = 0.0
+    let wide: f32 = 48.0 + FOR_BAR + 2.0 - BETWEEN
+    for side in help.columns {
+        let most: f32 = 0.0
+        let words: f32 = 0.0
+        let tall: f32 = 32.0 + SECTIONS * (side.len().to_f32() - 1.0)
+        for part in side {
+            tall += 16.0 + (23.2 + ROWS) * part.rows.len().to_f32()
+            for row in part.rows {
+                most = std.num.max(most, kit.key_width(mut v, row[0]))
+                words = std.num.max(words, v.measure_text(row[1], ROW))
+            }
+        }
+        high = std.num.max(high, tall)
+        keys.push(most)
+        wide += most + BESIDE_KEY + words + BETWEEN
+    }
+    // A short list is still as wide as its title and the keys along the bottom.
+    wide = std.num.max(wide, v.measure_text(help.heading(), ui.Font.sized(kit.LARGE, ui.FACE_BOLD)) + 74.0)
+    wide = std.num.min(std.num.max(wide, hints_wide(mut v, s)), s.wide - 48.0)
+    // In a low window the list scrolls, and its title and the keys along the bottom stay.
+    let fits: ui.Sizing = .Fixed { pt: std.num.min(high, s.high * 0.9 - AROUND) }
+    kit.backdrop(mut v, "help", l, .Close) { mut v =>
+        kit.dialog(mut v, "panel", help.heading(), "icon:keyboard", .Fixed { pt: wide }, 0.0, l) { mut v =>
+            v.col("body", ui.Box { style: v.style(kit.body_style(l)) }) { mut v =>
+                kit.scroll(mut v, "list", l, ui.Insets { left: 24.0, top: 16.0, right: 0.0, bottom: 16.0 }, 0.0, fits) { mut v =>
+                    v.row("sides", ui.Box { w: .Hug, gap: BETWEEN }) { mut v => draw_sides(mut v, help, keys, l) }
+                }
+            }
+            draw_hints(mut v, s)
+        }
+        v.describe_label("Keyboard controls")
+    }
+}
+fn draw_sides(mut v: ui.View<face.Msg>, help: help_text.Help, keys: Vec<f32>, l: theme.Look) {
+    let words = v.style(kit.plain(l.second, kit.NORMAL))
+    for c in 0..help.columns.len() {
+        v.col_ix(c, ui.Box { w: .Hug, gap: SECTIONS }) { mut v =>
+            for i in 0..help.columns[c].len() {
+                let part: view help_text.Section = help.columns[c][i]
+                v.col_ix(i, ui.Box { w: .Hug, gap: ROWS }) { mut v =>
+                    kit.heading(mut v, "title", part.title, l.accent)
+                    for r in 0..part.rows.len() {
+                        v.row_ix(r, ui.Box { w: .Hug, gap: BESIDE_KEY, align: .Center }) { mut v =>
+                            v.row("keys", ui.Box { w: .Fixed { pt: keys[c] } }) { mut v => kit.key(mut v, "key", part.rows[r][0], l) }
+                            v.text("does", part.rows[r][1], words)
+                        }
+                    }
+                }
+                v.describe_label("${part.title} commands")
+            }
+        }
+    }
+}
+fn hint(mut v: ui.View<face.Msg>, h: [str; 2]) -> f32 { kit.key_width(mut v, h[0]) + 6.4 + v.measure_text(h[1], ui.Font.sized(kit.TINY, ui.FACE_REGULAR)) }
+fn hints_wide(mut v: ui.View<face.Msg>, s: face.State) -> f32 {
+    let out: f32 = 41.0
+    for h in help_text.HINTS { out += hint(mut v, h) + 17.6 }
+    if s.is_private() { out - 17.6 } else { out + hint(mut v, help_text.TOUR) }
+}
+/// The keys along the bottom. The one of the tour can also be clicked.
+fn draw_hints(mut v: ui.View<face.Msg>, s: face.State) {
+    let l = s.look
+    let all = help_text.HINTS.to_vec()
+    if !s.is_private() { all.push(help_text.TOUR.clone()) }
+    v.stack("bottom", ui.Box {}) { mut v =>
+        kit.key_hints(mut v, all, l)
+        if !s.is_private() {
+            // Over the last of them, which ends at the right end of a row in the middle.
+            let whole = hints_wide(mut v, s) - 41.0
+            let last = hint(mut v, help_text.TOUR)
+            v.row("tour", ui.Box { h: .Fixed { pt: 52.0 }, align: .Center, justify: .Center, pad: ui.Insets { left: whole - last, top: 1.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+                v.rect("press", ui.Box.fixed(last, 23.2))
+                v.on_click(.Help(.StartTour))
+                v.describe_label("T Take the tour")
+                kit.no_stop(mut v)
+            }
+        }
+    }
+}

@@ -1,0 +1,289 @@
+/// The main run: pages, keys, tiles, links and a restart, as in a first hour with Glub.
+namespace glub.selftest
+
+/// How many pages the interface has a view for.
+fn views_in_ui(t: Test) -> u64 { layer.peek(t.a) { l => l.link.seats.len() } }
+fn target_middle(t: Test, v: view.View) -> u32 {
+    let c = t.rect(v)
+    glub.target_at(t.a, win.Point { x: (c.left + c.right) / 2, y: (c.top + c.bottom) / 2 })
+}
+fn mode_of(t: Test) -> keys.Mode { t.state { s => desk.mode(s) } }
+
+pub fn Test.run(mut t: Test) needs { std.Unsafe, win.Win, Os } {
+    let start = win.Win.now()
+    let _ = t.until_shell()
+    let ok = t.skip_welcome()
+    say("      the interface was ready after ${win.Win.now() - start} ms")
+    t.check("the interface is there and the start field has the keyboard", ok, t.scene_line())
+    t.shot("1-start")
+    t.first_page()
+    t.over_a_page()
+    t.branching()
+    let history = t.history()
+    t.tiles()
+    t.hints(history)
+    t.ctrl_drag()
+    t.reopen()
+    t.suggestions()
+    t.no_default_browser()
+    t.monitors()
+    t.placing()
+    t.outside_links()
+    t.reopening()
+    t.sleeping()
+}
+
+fn Test.first_page(mut t: Test) needs { std.Unsafe, win.Win, Os } {
+    // --- open a page by typing ---
+    t.type_text(t.url("/keys?frame"))
+    t.key(0x0D)
+    let p = t.expect_page("/keys")
+    t.shot("2-page")
+    let r = t.rect(p)
+    t.check("the page fills most of the window", r.right - r.left > 800 && r.bottom - r.top > 500, show_rect(r))
+    t.check("keys are in normal mode", mode_of(t) == .Normal, "another mode")
+
+    // --- plain keys ---
+    t.key(0x4A)
+    t.key(0x4A)
+    t.idle(500)
+    let y = t.number(p, "scrollY")
+    t.check("j scrolls the page", y > 100.0, "$y")
+    let seen = t.eval(p, "__keys.join()")
+    t.check("the page never sees j", seen == "\"\"", seen)
+    t.key(0x5A)
+    let seen_z = t.eval(p, "__keys.join()")
+    t.check("keys Glub does not use reach the page", seen_z.contains("keydown:z"), seen_z)
+    t.key(0x47) // g g
+    t.key(0x47)
+    t.idle(600)
+
+    // --- typing ---
+    t.click_page(p, 60.0, 75.0)
+    for vk in [0x4Au32, 0x46, 0x54] { t.key(vk) }
+    let typed = t.eval(p, "i.value")
+    t.check("clicking a field and typing jft types jft", typed == "\"jft\"", typed)
+    t.key(0x1B)
+    let _ = t.eval(p, "scrollTo(0,0);__keys.length=0")
+    t.key(0x4A)
+    typed = t.eval(p, "i.value+__keys.join()")
+    t.check("after Escape, j is a command again", typed == "\"jft\"", typed)
+    t.key(0x47)
+    t.key(0x47)
+    t.idle(600)
+    t.click_page(p, 60.0, 75.0)
+    t.key(0x4A)
+    typed = t.eval(p, "i.value")
+    t.check("clicking the same field again types again", typed == "\"jftj\"", typed)
+    t.key(0x1B)
+
+    // --- another site's frame ---
+    t.click_page(p, 250.0, 260.0)
+    let _ = t.eval(p, "__frameKeys.length=0")
+    t.key(0x4A)
+    t.key(0x5A)
+    let k = t.eval(p, "__frameKeys.join()")
+    t.check("inside another site's frame: j is taken, z passes", k.contains("keydown:z") && !k.contains(":j"), k)
+    t.idle(500)
+    let _ = t.eval(p, "scrollTo(0,0)") // j moved the field off the screen
+    t.click_page(p, 100.0, 156.0)
+    for vk in [0x4Au32, 0x46, 0x54] { t.key(vk) }
+    let framed = t.eval(p, "window.__frameVal||null")
+    t.check("typing works in another site's frame", framed == "\"jft\"", framed)
+    t.key(0x1B)
+
+    // --- keys pressed faster than the interface reacts ---
+    t.click_page(p, 500.0, 400.0)
+    let _ = t.eval(p, "__keys.length=0;__frameKeys.length=0")
+    for vk in [0x46u32, 0x51, 0x5A, 0x51, 0x1B] { t.key_down_up(vk) } // f q z q Escape, at once
+    t.idle(900)
+    let leaked = t.eval(p, "__keys.concat(__frameKeys).join()")
+    t.check("fast typing after f never leaks hint letters into the page", leaked == "\"\"", leaked)
+}
+
+fn Test.over_a_page(mut t: Test) needs { std.Unsafe, win.Win, Os } {
+    let p = t.expect_page("/keys")
+    t.hold([VK_CONTROL], 0x4B) // Ctrl+K
+    let open = t.until_typing()
+    let _ = t.eval(p, "__keys.length=0")
+    t.type_text("zz")
+    let typed = js.quote(t.value())
+    let leaked = t.eval(p, "__keys.join()")
+    t.check("Ctrl+K opens search over the page and takes the keyboard", open && typed == "\"zz\"" && leaked == "\"\"", "$typed $leaked")
+    t.shot("3-overlay")
+    let over = target_middle(t, p)
+    t.check("the mouse goes to the UI where it covers a page", over == glub.SHELL, "$over")
+    t.key(0x1B)
+    t.key(0x1B)
+    t.idle(500)
+    let under = target_middle(t, p)
+    t.check("and back to the page when the UI closes", under == p.id, "$under")
+}
+
+fn Test.branching(mut t: Test) needs { std.Unsafe, win.Win, Os } {
+    let links = t.open("/links")
+    t.click_page(links, 60.0, 40.0)
+    let target = t.expect_page("/target?x=1")
+    let hits = t.pages_hit("/target?x=1")
+    t.check("a link opens beside its page with one request", hits.len() == 1 && target.id != links.id, "${hits.len()}")
+    t.check("the request keeps its referrer", hits.len() > 0 && hits[0].contains("Referer: http://a.localhost"), std.text.join(hits, " ; "))
+    t.shot("4-branch")
+
+    let again = t.open("/links?again")
+    t.click_page(again, 60.0, 220.0)
+    let start = win.Win.now()
+    while t.pages_hit("POST /target").is_empty() && win.Win.now() - start < 5000 { let _ = t.turn() }
+    t.idle(500)
+    let posts = t.pages_hit("/target?post")
+    let here: u32 = if t.page("/target?post") is .Some(v) { v.id } else { 0 }
+    t.check("a POST form is sent once, as POST, in the same tile", posts.len() == 1 && posts[0].starts_with("POST") && here == again.id, "${posts.len()} in $here, not ${again.id}")
+
+    let search = t.open("/search")
+    t.click_page(search, 60.0, 40.0)
+    let result = t.expect_page("/target?q=glub")
+    t.check("a search form branches with one request", t.pages_hit("/target?q=glub").len() == 1 && result.id != search.id, "${result.id}")
+
+    // --- popups that talk to their opener, as sign-in windows do ---
+    let opener = t.open("/links?popup")
+    t.click_page(opener, 60.0, 100.0)
+    let popup = t.expect_page("/popup")
+    let has = t.eval(popup, "window.__op")
+    let said = t.eval(opener, "__msgs.join()")
+    t.check("window.open keeps the connection to its opener", has == "true" && said == "\"hello-from-popup\"", "$has $said")
+    let _ = t.eval(popup, "window.close()")
+    let closing = win.Win.now()
+    while view.is_visible(t.a, popup.id) && win.Win.now() - closing < 4000 { let _ = t.turn() }
+    t.check("a popup that closes itself leaves the screen", !view.is_visible(t.a, popup.id), "${popup.id}")
+}
+
+/// History, zoom, find and capture. Answers with a page for a later part.
+fn Test.history(mut t: Test) -> view.View needs { std.Unsafe, win.Win, Os } {
+    let p = t.open("/keys?history")
+    let _ = t.eval(p, "location.href='/target?second'")
+    let p2 = t.expect_page("/target?second")
+    let back = com.flag(p2.wv, slot.WV_CAN_GO_BACK)
+    t.check("a script navigation stays in its tile and can go back", p2.id == p.id && back, "${p2.id} ${p.id} $back")
+    t.idle(1500)
+    t.hold([VK_SHIFT], 0x48) // Shift+H
+    let shown = t.until_panel(.History) && t.wait(8000) { => t.has_picture(t.state { s => s.page() }) }
+    t.idle(600)
+    t.shot("history-map")
+    t.check("the history map shows a picture of the page", shown, t.scene_line())
+    t.key(0x1B)
+
+    let _ = t.eval(p2, "getSelection().removeAllRanges()")
+    t.hold([VK_CONTROL], 0x46) // Ctrl+F
+    let _ = t.until_on("Find in page")
+    t.type_text("Target")
+    t.key(0x0D)
+    t.idle(600)
+    t.shot("4b-find")
+    let found = t.notes().any({ n => n is .Event { e: .Found { matches: 1, .. }, .. } })
+    t.check("find counts the matches", found, "no message with one match")
+    t.key(0x1B)
+    t.idle(300)
+    p2
+}
+
+/// Two live tiles side by side, and the overview.
+fn Test.tiles(mut t: Test) needs { std.Unsafe, win.Win, Os } {
+    let left = t.open("/links?left")
+    t.key(0x54) // t, then l for "right"
+    t.shot("4c-direction")
+    t.key(0x4C)
+    let _ = t.until_start_field()
+    t.type_text(t.url("/keys?right"))
+    t.key(0x0D)
+    let right = t.expect_page("/keys?right")
+    t.idle(800)
+    t.shot("4d-tiles")
+    let l = t.rect(left)
+    let r = t.rect(right)
+    let drawn_left = t.pixel(l.right - 60, l.bottom - 60)
+    let drawn_right = t.pixel(r.right - 60, r.bottom - 60)
+    t.check("both tiles are really drawn", drawn_left == 0xFFFFFF && drawn_right == 0xFFFFFF, "$drawn_left $drawn_right")
+    t.check("t then l puts a second live page to the right", view.is_visible(t.a, left.id) && l.right <= r.left && r.right - r.left > 400, "${show_rect(l)} ${show_rect(r)}")
+    let _ = t.eval(right, "__keys.length=0")
+    t.click_page(left, 300.0, 400.0)
+    t.key(0x4A)
+    t.idle(600)
+    let y_left = t.number(left, "scrollY")
+    let y_right = t.number(right, "scrollY")
+    t.check("clicking a tile makes it the one j scrolls", y_left > 50.0 && y_right == 0.0, "$y_left $y_right")
+    t.key(0x47)
+    t.key(0x47)
+    t.idle(900)
+
+    // --- overview ---
+    t.hold([VK_SHIFT], 0x57)
+    t.idle(900)
+    t.shot("4e-overview")
+    let small = t.rect(right)
+    let drawn = t.pixel(small.right - 60, small.bottom - 60)
+    t.check("the overview draws the live tiles", drawn == 0xFFFFFF, "$drawn")
+    t.check("W shrinks the live tiles into the overview", view.is_visible(t.a, right.id) && small.right - small.left < r.right - r.left, "${show_rect(small)} ${show_rect(r)}")
+    t.hold([VK_SHIFT], 0x57)
+    t.idle(900)
+    t.shot("4f-sessions")
+    t.key(0x1B)
+    t.idle(700)
+    if !view.is_visible(t.a, left.id) {
+        t.key(0x1B)
+        t.idle(700)
+    }
+}
+
+fn Test.hints(mut t: Test, other: view.View) needs { std.Unsafe, win.Win, Os } {
+    let hints = t.open("/links?hints")
+    let before = t.pages_hit("/target?x=1").len()
+    t.key(0x46) // f, label a, direction l
+    t.idle(300)
+    t.shot("4g-hints")
+    let shown = t.eval(hints, "document.querySelectorAll('[data-glub-hint]').length")
+    t.check("f labels the links on the page", shown == "1", shown)
+    t.key(0x41)
+    t.key(0x4C)
+    t.idle(1500)
+    let after = t.pages_hit("/target?x=1").len()
+    t.check("a hint and a direction open that link in a tile", after == before + 1 && t.page("/target?x=1").is_some(), "$before $after")
+    t.shot("4h-hinted")
+
+    // --- what a page can see of us ---
+    let leak = t.eval(other, "[typeof glubHost,typeof __glubPolicy,typeof GlubHints,String(navigator.webdriver)].join()")
+    t.check("a page sees none of Glub's own code", leak == "\"undefined,undefined,undefined,false\"", leak)
+}
+
+fn Test.ctrl_drag(mut t: Test) needs { std.Unsafe, win.Win, Os } {
+    let hits = t.pages_hit("/target?x=1").len()
+    let links = t.open("/links?drag")
+    let r = t.rect(links)
+    let x = r.left + 60
+    let y = r.top + 40
+    t.mouse(0x201, 9, x, y)
+    t.mouse(0x200, 9, x + 2, y)
+    let waits = glub.peek(t.a) { c => c.ctrl_press.is_some() }
+    t.check("a Ctrl+press waits for a drag or a release", waits, "")
+    t.mouse(0x202, 8, x, y)
+    t.idle(1500)
+    let after = t.pages_hit("/target?x=1").len()
+    t.check("Ctrl+click still opens the link", after == hits + 1, "$after")
+}
+
+fn Test.reopen(mut t: Test) needs { std.Unsafe, win.Win, Os } {
+    let count = views_in_ui(t)
+    t.idle(800)
+    let start = win.Win.now()
+    let _ = t.close()
+    say("      the engine was gone after ${win.Win.now() - start} ms")
+    start = win.Win.now()
+    let saved = store.open(t.dir).load_workspace() ?? ""
+    t.check("closing saves the workspace", saved.contains("/links?drag"), "${saved.len()} bytes")
+    let again = t.restart() && t.wait(8000) { => t.pages().len() > 1 }
+    say("      the pages were there after ${win.Win.now() - start} ms")
+    t.idle(1500)
+    t.check("the workspace comes back after a restart", again, "$count, then ${views_in_ui(t)}")
+    t.shot("5-restored")
+    let r = if t.page("/target?x=1") is .Some(v) { t.rect(v) } else { win.EMPTY }
+    let drawn = t.pixel(r.right - 60, r.bottom - 60)
+    t.check("restored pages are drawn", drawn == 0xFFFFFF, "$drawn ${show_rect(r)}")
+}

@@ -1,0 +1,462 @@
+/// Panels, tiles and the keyboard.
+namespace desk
+
+// ---------- panels ----------
+
+test "D opens and closes the downloads" {
+    let p = play(family())
+    assert(press(mut p, "D"))
+    assert(p.s.panel == .Downloads)
+    tell(mut p, .Close)
+    assert(p.s.panel == .None)
+    assert(p.page == "child-a")
+}
+test "I in Window Overview opens what the site of the chosen tile may use" {
+    let p = play(family())
+    presses(mut p, ["W", "i"])
+    assert(p.s.panel == .Site)
+    assert(p.s.site.page == "child-a")
+    presses(mut p, ["Escape"])
+    assert(p.s.panel == .None && p.s.overview == .Tiles)
+    assert(mode(p.s) == .TileOverview)
+}
+test "an empty window has a field, and the first page comes out of it" {
+    let p = empty()
+    assert(shows_first_field(p.s))
+    assert(p.field == FIRST_FIELD && p.s.is_typing)
+    assert(alive(p.s).is_empty())
+    enter_text(mut p, "first-node.test")
+    assert(here(p) == "https://first-node.test")
+    assert(!shows_first_field(p.s))
+    assert(p.page == p.s.page())
+    // It is saved a moment later.
+    assert(p.saves == 0)
+    wait(mut p, 300)
+    assert(p.saves == 1)
+    let .Some(t) = saved.read(p.saved, search.default_setting()) else { return }
+    assert(t.roots == ["trail-1"] && t.active == "trail-1")
+    let .Some(n) = t.page("trail-1") else { return }
+    assert(n.title == "first-node.test")
+}
+test "words go to the search engine" {
+    let p = empty()
+    enter_text(mut p, "horse browser trails")
+    assert(here(p) == "https://www.google.com/search?q=horse%20browser%20trails")
+}
+test "letters are for the field while it has the keyboard" {
+    let p = empty()
+    presses(mut p, ["c", "o", "T"])
+    assert(p.s.panel == .None)
+    assert(where_of(p.s).is_typing)
+    presses(mut p, ["Escape"])
+    assert(!p.s.is_typing && mode(p.s) == .Normal)
+    presses(mut p, ["T"])
+    assert(p.s.panel == .Control)
+}
+test "a saved page is back after the start, and its first loading changes nothing" {
+    let p = play(family())
+    assert(alive(p.s) == ["child-a"])
+    assert(p.page == "child-a")
+    assert(!was_told(p, " go "))
+    assert(p.saves == 0)
+}
+test "R loads the page again and Escape stops it" {
+    let p = with_page("github.com")
+    presses(mut p, ["r"])
+    emit(mut p, "trail-1", .LoadStarted)
+    presses(mut p, ["Escape"])
+    assert(was_told(p, "trail-1 reload") && was_told(p, "trail-1 stop"))
+}
+test "a page that goes somewhere else by itself is not sent there again" {
+    let p = with_page("github.com")
+    emit(mut p, "trail-1", .Navigated("https://github.com/electron/electron"))
+    assert(here(p) == "https://github.com/electron/electron")
+    assert(!was_told(p, " go "))
+}
+test "a page has the title and the icon that it says" {
+    let p = with_page("github.com")
+    emit(mut p, "trail-1", .Title("GitHub"))
+    emit(mut p, "trail-1", .Icon("https://github.githubassets.com/favicons/favicon.svg"))
+    let seen = if p.s.trail.page("trail-1") is .Some(n) { [n.title.clone(), n.favicon.clone()] } else { ["", ""] }
+    assert(seen == ["GitHub", "https://github.githubassets.com/favicons/favicon.svg"])
+}
+test "Ctrl+L opens the address box, whatever is there" {
+    let p = empty()
+    presses(mut p, ["Ctrl+l"])
+    assert(p.s.panel == .Address && p.s.is_typing)
+    enter_text(mut p, "browser.horse")
+    assert(p.s.panel == .None && here(p) == "https://browser.horse")
+    let page = p.s.page()
+    emit(mut p, page, .DomReady)
+    presses(mut p, ["Ctrl+l", "Escape"])
+    assert(p.s.panel == .None && here(p) == "https://browser.horse")
+    assert(p.page == page)
+    presses(mut p, ["Ctrl+l"])
+    enter_text(mut p, "duckduckgo.com")
+    assert(here(p) == "https://duckduckgo.com" && p.s.panel == .None)
+    assert(was_told(p, "trail-1 go https://duckduckgo.com"))
+}
+test "Ctrl+/ opens the list of keys, and not over History or Page Control" {
+    let p = empty()
+    presses(mut p, ["Ctrl+/"])
+    assert(p.s.panel == .Help)
+    presses(mut p, ["Escape"])
+    assert(p.s.panel == .None)
+    presses(mut p, ["Ctrl+h"])
+    assert(p.s.panel == .History)
+    presses(mut p, ["Ctrl+/"])
+    assert(p.s.panel == .History)
+    presses(mut p, ["Escape", "Escape", "T"])
+    assert(p.s.panel == .Control)
+    presses(mut p, ["Ctrl+/"])
+    assert(p.s.panel == .Control)
+    presses(mut p, ["Escape", "Ctrl+/"])
+    assert(p.s.panel == .Help)
+}
+test "the list of keys knows that it opened over Window Overview" {
+    let p = play(family())
+    presses(mut p, ["W", "Ctrl+/"])
+    assert(p.s.panel == .Help && p.s.back_to == .TileOverview)
+    presses(mut p, ["Escape"])
+    assert(p.s.context == .TileOverview && p.s.overview == .Tiles)
+}
+test "Shift+H opens History, which takes the keyboard from the page" {
+    let p = play(family())
+    presses(mut p, ["Shift+H"])
+    assert(p.s.panel == .History && p.page == "")
+    // Enter on a row of the history does this.
+    go_to(mut p.s, "root")
+    turn(mut p)
+    assert(p.s.panel == .None && here(p) == "https://root.test")
+    assert(p.page == "root" && p.s.context == .Normal)
+}
+test "Escape closes everything that a key opens" {
+    let p = play(pair())
+    for k in ["Ctrl+k", "T", "Ctrl+,", "Ctrl+l", "Ctrl+/", "Ctrl+h", "D", "Ctrl+f"] {
+        presses(mut p, [k.clone()])
+        assert(p.s.panel != .None || p.s.context == .Find)
+        assert(p.page == "")
+        presses(mut p, ["Escape"])
+        if p.s.panel == .Control { presses(mut p, ["Escape"]) }
+        assert(p.s.panel == .None && p.s.context == .Normal)
+        assert(p.page == "child-a" && mode(p.s) == .Normal)
+    }
+}
+test "Ctrl+K goes to the search of Page Control" {
+    let p = play(pair())
+    presses(mut p, ["Ctrl+k"])
+    assert(p.s.panel == .Control && p.s.is_typing)
+    assert(mode(p.s) == .Passthrough)
+}
+test "the page has its keys back after Ctrl+K in Page Control" {
+    let p = play(pair())
+    presses(mut p, ["T", "Ctrl+k"])
+    assert(p.s.panel == .Control && p.s.back_to == .Normal)
+    presses(mut p, ["Escape"])
+    if p.s.panel == .Control { presses(mut p, ["Escape"]) }
+    assert(p.s.panel == .None && mode(p.s) == .Normal && p.page == "child-a")
+}
+test "Settings take the place of Page Control" {
+    let p = play(pair())
+    presses(mut p, ["T", "Ctrl+,"])
+    assert(p.s.panel == .Settings)
+    presses(mut p, ["Escape"])
+    assert(p.s.panel == .None && mode(p.s) == .Normal && p.page == "child-a")
+}
+test "the keys that open the list of keys and History close them" {
+    let p = play(pair())
+    presses(mut p, ["Ctrl+/"])
+    assert(p.s.panel == .Help)
+    presses(mut p, ["Ctrl+/"])
+    assert(p.s.panel == .None)
+    presses(mut p, ["Ctrl+h"])
+    assert(p.s.panel == .History)
+    presses(mut p, ["Ctrl+h"])
+    assert(p.s.panel == .None && p.page == "child-a")
+}
+test "a site that asks never takes the keyboard, and Alt+P gives it" {
+    let p = play(family())
+    let question = site.Request { id: 7, origin: "https://child-a.test", inside: "", permission: .Camera, is_private: false, can_remember: true }
+    hear(mut p, .Requests([question]))
+    assert(p.page == "child-a" && !p.s.is_answering)
+    assert(press(mut p, "Alt+p"))
+    assert(p.page == "" && p.s.is_answering)
+    assert(where_of(p.s).is_held)
+    // It was answered, and the page goes on.
+    hear(mut p, .Requests([]))
+    assert(p.page == "child-a" && !p.s.is_answering)
+}
+
+fn monitor() -> monitors_panel.Monitor {
+    let whole = placement.Rect { x: 0.0, y: 0.0, width: 1920.0, height: 1080.0 }
+    monitors_panel.Monitor { index: 1, is_current: true, name: "Primary", display: placement.Display { id: 1, bounds: whole, work: whole, preview: whole } }
+}
+test "with one monitor the keys move the window at once" {
+    let p = empty()
+    presses(mut p, ["Ctrl+Alt+m"])
+    assert(was_asked(p, .Monitors))
+    assert(p.s.panel == .None)
+    hear(mut p, .Monitors([monitor()]))
+    assert(was_asked(p, .Place { step: .Start, opens: true }))
+    hear(mut p, .Placed { step: .Start, opens: true, size: .Some([1280, 820]) })
+    assert(p.s.panel == .Placing && p.page == "")
+    placed(mut p.s)
+    turn(mut p)
+    assert(p.s.panel == .None && p.field == FIRST_FIELD)
+}
+test "with two monitors there is one to pick" {
+    let p = play(pair())
+    presses(mut p, ["Ctrl+Alt+m"])
+    hear(mut p, .Monitors([monitor(), monitor()]))
+    assert(p.s.panel == .Monitors)
+    assert(!was_asked(p, .Place { step: .Start, opens: true }))
+    presses(mut p, ["Escape"])
+    assert(p.s.panel == .None && p.page == "child-a")
+}
+
+// ---------- the page and the keyboard ----------
+
+test "keys are for the page while the caret is in a field of it" {
+    let p = with_page("github.com")
+    emit(mut p, "trail-1", .Editable(true))
+    assert(p.s.context == .Insert && mode(p.s) == .Insert)
+    presses(mut p, ["F"])
+    assert(was_told(p, "trail-1 gets F") && !was_told(p, "prepare"))
+    emit(mut p, "trail-1", .Editable(false))
+    presses(mut p, ["F"])
+    assert(was_told(p, "prepare"))
+}
+test "a page cannot say that somebody types while a panel is open" {
+    let p = with_page("github.com")
+    presses(mut p, ["Ctrl+/"])
+    emit(mut p, "trail-1", .Editable(true))
+    assert(p.s.context == .Help)
+    // And no other page than the one in use can say it at all.
+    let q = play(pair())
+    emit(mut q, "child-b", .Editable(true))
+    assert(q.s.context == .Normal)
+}
+test "commands work on after a click on the page" {
+    let p = with_page("github.com")
+    emit(mut p, "trail-1", .Pressed)
+    presses(mut p, ["F"])
+    assert(p.s.context == .Hints)
+}
+test "Ctrl+2 gives the page the keyboard, and J scrolls it" {
+    let p = with_page("github.com")
+    presses(mut p, ["Ctrl+2", "j"])
+    assert(p.page == "trail-1" && was_told(p, "trail-1 scroll down"))
+}
+test "a click on another tile makes it the one in use" {
+    let p = play(pair())
+    emit(mut p, "child-b", .Pressed)
+    assert(p.s.page() == "child-b" && p.s.context == .Normal)
+}
+test "find looks for text in the page, and Escape gives it the keyboard back" {
+    let p = with_page("github.com")
+    presses(mut p, ["Ctrl+2", "/"])
+    assert(p.s.context == .Find && p.field == FIND_FIELD)
+    enter_text(mut p, "electron")
+    presses(mut p, ["Escape"])
+    assert(was_told(p, "trail-1 find electron") && was_told(p, "trail-1 stop find"))
+    assert(p.page == "trail-1" && p.s.context == .Normal && p.s.bars.query == "")
+}
+test "a link that was followed goes back with H and on again with L" {
+    let p = play(pair())
+    presses(mut p, ["Ctrl+2", "h"])
+    assert(here(p) == "https://root.test")
+    presses(mut p, ["l"])
+    assert(here(p) == "https://child-a.test")
+}
+test "a page with a history of its own goes back in that" {
+    let p = play(pair())
+    let _ = p.s.pages.modify("child-a") { mut x =>
+        x.look.can_back = true
+        x.look.can_forward = true
+    }
+    presses(mut p, ["h", "l"])
+    assert(here(p) == "https://child-a.test")
+    assert(was_told(p, "child-a back") && was_told(p, "child-a forward"))
+}
+
+// ---------- tiles ----------
+
+test "T and a side make a tile to type in" {
+    let p = with_page("github.com")
+    presses(mut p, ["Ctrl+2", "t"])
+    assert(p.s.is_choosing_side && mode(p.s) == .TileDirection)
+    presses(mut p, ["l"])
+    assert(!p.s.is_choosing_side && p.field == FIELD && p.s.is_typing)
+    // It is a tile without a page, so the host has nothing to show.
+    assert(alive(p.s) == ["trail-1"])
+    enter_text(mut p, "cool")
+    assert(p.s.trail.active == "trail-2" && here(p) == "https://www.google.com/search?q=cool")
+    for id in ["trail-1", "trail-2"] {
+        let .Some(n) = p.s.trail.page(id) else { continue }
+        assert(n.parent == "" && n.children.is_empty())
+    }
+    assert(p.s.trail.roots == ["trail-2", "trail-1"])
+    assert(p.s.trail.tiles.order == ["tile-column-1", "tile-column-2"])
+    assert(open_pages(p) == ["https://github.com", "https://www.google.com/search?q=cool"])
+    assert(p.page == "trail-2")
+}
+test "T and Enter search in the same tile, over the page" {
+    let p = with_page("github.com")
+    presses(mut p, ["t", "Enter"])
+    assert(p.s.searched == "trail-1" && p.field == FIELD)
+    assert(p.s.context == .Insert && !p.s.is_choosing_side)
+    assert(p.s.trail.tiles.panes.len() == 1)
+    // The page is still there, below the field.
+    assert(here(p) == "https://github.com" && alive(p.s) == ["trail-1"])
+    presses(mut p, ["Escape"])
+    assert(p.s.searched == "" && p.page == "trail-1" && here(p) == "https://github.com")
+}
+test "what was typed over a page is forgotten with the field" {
+    let p = with_page("https://github.com")
+    presses(mut p, ["o"])
+    assert(p.field == FIELD)
+    tell(mut p, .Start(.Typed { page: "trail-1", text: "half an idea" }))
+    assert(p.s.start.text("trail-1") == "half an idea")
+    presses(mut p, ["Escape", "o"])
+    assert(p.field == FIELD && p.s.start.text("trail-1") == "")
+}
+test "a click on the page takes the keyboard from a control" {
+    let p = with_page("https://github.com")
+    p.s.desk.lets_go = false
+    face.act(mut p.s, .Event { page: "trail-1", e: .Pressed, can_back: false, can_forward: false })
+    settle(mut p.s)
+    assert(p.s.desk.lets_go)
+}
+test "O searches in the tile, and Shift+O does nothing" {
+    let p = with_page("github.com")
+    presses(mut p, ["Ctrl+2", "o"])
+    assert(p.field == FIELD && p.s.panel == .None)
+    enter_text(mut p, "example.com/docs")
+    assert(here(p) == "https://example.com/docs")
+    presses(mut p, ["Shift+O"])
+    assert(p.s.searched == "" && p.page == "trail-1" && here(p) == "https://example.com/docs")
+}
+test "Escape leaves the choice of a side" {
+    let p = with_page("github.com")
+    presses(mut p, ["t", "Escape"])
+    assert(!p.s.is_choosing_side && mode(p.s) == .Normal && p.s.trail.tiles.panes.len() == 1)
+}
+test "tiles are chosen and closed with keys, and closed pages stay in the history" {
+    let p = with_page("root.test")
+    p.picks = [link("https://right.test")]
+    presses(mut p, ["f", "a", "l"])
+    assert(here(p) == "https://right.test")
+    presses(mut p, ["Alt+h"])
+    assert(here(p) == "https://root.test")
+    presses(mut p, ["Alt+l"])
+    let closing = p.s.page()
+    presses(mut p, ["Alt+w"])
+    // The other tile takes the room at once, over the page that is still there for a moment.
+    assert(place(p, "trail-1") == [0.0, 0.0, 1.0, 1.0])
+    assert(p.s.tiles.any({ t => t.page == closing && t.pane == "" }))
+    assert(p.s.tiles[0].page == closing)
+    wait(mut p, 400)
+    assert(!p.s.tiles.any({ t => t.page == closing }))
+    assert(p.s.trail.page(closing).is_some())
+    assert(p.s.trail.tiles.order == ["tile-column-1"])
+    assert(p.page == "trail-1")
+}
+test "the field has the keyboard after the last tile closed" {
+    let p = with_page("root.test")
+    presses(mut p, ["Alt+w"])
+    assert(p.field == FIRST_FIELD && p.s.is_typing && open_pages(p).is_empty())
+    assert(p.s.trail.page("trail-1").is_some())
+}
+test "closed pages come back, the last one first" {
+    let p = play(pair())
+    presses(mut p, ["Alt+w"])
+    assert(corner(p) == "Reopen Child A")
+    presses(mut p, ["Alt+w", "Ctrl+Shift+T"])
+    assert(corner(p) == "Reopened Child B · 1 more")
+    assert(open_pages(p) == ["https://child-b.test"])
+    presses(mut p, ["Ctrl+Shift+T"])
+    assert(corner(p) == "Reopened Child A")
+    assert(open_pages(p).len() == 2 && open_pages(p).contains("https://child-a.test"))
+    presses(mut p, ["Ctrl+Shift+T"])
+    assert(corner(p) == "Nothing left to reopen")
+}
+test "what a key did goes away again" {
+    let p = play(pair())
+    presses(mut p, ["Alt+w"])
+    wait(mut p, 4900)
+    assert(corner(p) == "Reopen Child A")
+    wait(mut p, 200)
+    assert(corner(p) == "")
+}
+test "each column has rows of its own" {
+    let p = with_page("root.test")
+    p.picks = [link("https://below.test"), link("https://right.test")]
+    presses(mut p, ["f", "a", "j"])
+    assert(here(p) == "https://below.test")
+    presses(mut p, ["Alt+k"])
+    assert(here(p) == "https://root.test")
+    presses(mut p, ["f", "a", "l"])
+    assert(here(p) == "https://right.test")
+    assert(place(p, "trail-1") == [0.0, 0.0, 0.5, 0.5])
+    assert(place(p, "trail-2") == [0.0, 0.5, 0.5, 0.5])
+    assert(place(p, "trail-3") == [0.5, 0.0, 0.5, 1.0])
+}
+fn near(a: f64, b: f64) -> bool { (a - b).abs() < 0.0001 }
+test "tiles are sized with keys, and Escape leaves full screen after the letters" {
+    let p = with_page("root.test")
+    p.picks = [link("https://right.test"), link("https://down.test")]
+    presses(mut p, ["f", "a", "l", "Alt+Shift+H"])
+    assert(near(place(p, "trail-1")[2], 0.435))
+    assert(near(place(p, "trail-2")[0], 0.435) && near(place(p, "trail-2")[2], 0.565))
+    presses(mut p, ["f", "a", "j", "Alt+Shift+K"])
+    assert(near(place(p, "trail-2")[3], 0.435))
+    assert(near(place(p, "trail-3")[1], 0.435) && near(place(p, "trail-3")[3], 0.565))
+    presses(mut p, ["Alt+Enter"])
+    assert(place(p, "trail-3") == [0.0, 0.0, 1.0, 1.0])
+    assert(place(p, "trail-1")[2] == 0.0)
+    // Letters come off first, and full screen stays.
+    p.did = []
+    presses(mut p, ["f", "Escape"])
+    assert(was_told(p, "GlubHints.clear()") && p.s.full != "")
+    presses(mut p, ["Escape"])
+    assert(p.s.full == "")
+    presses(mut p, ["Alt+="])
+    assert(place(p, "trail-3") == [0.5, 0.5, 0.5, 0.5])
+}
+test "a page that wants the whole screen gets the whole window" {
+    let p = play(pair())
+    emit(mut p, "child-a", .FullScreen(true))
+    assert(place(p, "child-a") == [0.0, 0.0, 1.0, 1.0] && place(p, "child-b")[2] == 0.0)
+    emit(mut p, "child-a", .FullScreen(false))
+    assert(place(p, "child-a") == [0.0, 0.0, 0.5, 1.0] && place(p, "child-b") == [0.5, 0.0, 0.5, 1.0])
+}
+/// Three more pages that open one after the other on this side.
+fn chain(side: str) -> Play {
+    let p = with_page("root.test")
+    p.picks = [link("https://one.test"), link("https://two.test"), link("https://three.test")]
+    for _ in 0..3u64 { presses(mut p, ["f", "a", side.clone()]) }
+    p
+}
+test "two columns show, the one in use and the one to the right of it" {
+    let p = chain("l")
+    assert(here(p) == "https://three.test")
+    assert(place(p, "trail-3") == [0.0, 0.0, 0.5, 1.0] && place(p, "trail-4") == [0.5, 0.0, 0.5, 1.0])
+    assert(place(p, "trail-1")[2] == 0.0)
+    presses(mut p, ["Alt+h"])
+    assert(here(p) == "https://two.test" && place(p, "trail-3") == [0.0, 0.0, 0.5, 1.0])
+    presses(mut p, ["Alt+h"])
+    assert(place(p, "trail-2") == [0.0, 0.0, 0.5, 1.0] && place(p, "trail-3") == [0.5, 0.0, 0.5, 1.0])
+    presses(mut p, ["Alt+h"])
+    assert(place(p, "trail-1") == [0.0, 0.0, 0.5, 1.0] && place(p, "trail-2") == [0.5, 0.0, 0.5, 1.0])
+    // Pages beyond the edge stay alive too.
+    assert(alive(p.s).len() == 4)
+}
+test "two rows show, the one in use and the one below it" {
+    let p = chain("j")
+    assert(place(p, "trail-3") == [0.0, 0.0, 1.0, 0.5] && place(p, "trail-4") == [0.0, 0.5, 1.0, 0.5])
+    presses(mut p, ["Alt+k", "Alt+k"])
+    assert(here(p) == "https://one.test")
+    assert(place(p, "trail-2") == [0.0, 0.0, 1.0, 0.5] && place(p, "trail-3") == [0.0, 0.5, 1.0, 0.5])
+    presses(mut p, ["Alt+k"])
+    assert(place(p, "trail-1") == [0.0, 0.0, 1.0, 0.5] && place(p, "trail-2") == [0.0, 0.5, 1.0, 0.5])
+}

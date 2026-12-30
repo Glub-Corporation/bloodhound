@@ -1,0 +1,372 @@
+/// Installing, replacing and removing Glub. The release exe is its own installer: a copy named
+/// `Glub-Browser-Setup-…` (or started with `--install`) puts itself in place, so there is one file to
+/// build, check and publish. Everything is for the current Windows user, so nothing needs an administrator.
+namespace install
+
+/// tools/glub.blood refuses to build when this is not the version of the package.
+pub const VERSION: str = "0.6.0"
+const EXE: str = "glub-browser.exe"
+const UNINSTALL_KEY: str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\GlubBrowser"
+/// Microsoft's permanent address for the small WebView2 installer.
+pub const WEBVIEW2_SETUP: str = "https://go.microsoft.com/fwlink/p/?LinkId=2124703"
+const PROGRAMS: com.Id = com.Id { lo: 0x44C3_2E2B_A77F_5D77, hi: 0x514A_0501_A6AB_A2A6 }
+const DESKTOP: com.Id = com.Id { lo: 0x424C_DB2C_B4BF_CC3A, hi: 0x41C6_879A_E97F_29B0 }
+const SHELL_LINK: com.Id = com.Id { lo: 0x0002_1401, hi: 0x4600_0000_0000_00C0 }
+
+/// Where an installed Glub keeps things.
+pub struct Places { dir: str, menu: str, desktop: str, data: str, registry_file: Option<str> }
+
+/// `root` lets the self-test run setup and what it starts without going near a real installation or its data:
+/// the same layout inside one folder, which must exist. Its registry is a file in there too.
+pub fn places(root: Option<str>) -> Option<Places> needs { std.Unsafe, win.Win } {
+    if root is .Some(r) {
+        return .Some(Places { dir: files.join(r, "app"), menu: files.join(r, "menu"), desktop: files.join(r, "desktop"), data: files.join(r, "data"), registry_file: .Some(files.join(r, "registry.dat")) })
+    }
+    let .Some(local) = files.known_folder(files.LOCAL_DATA) else { return .None }
+    let .Some(menu) = files.known_folder(PROGRAMS) else { return .None }
+    let .Some(desktop) = files.known_folder(DESKTOP) else { return .None }
+    let .Some(data) = default_data(.None) else { return .None }
+    .Some(Places { dir: files.join(files.join(local, "Programs"), "Glub Browser"), menu, desktop, data, registry_file: .None })
+}
+pub fn Places.exe(p: Places) -> str { files.join(p.dir, EXE) }
+pub fn Places.menu_link(p: Places) -> str { files.join(p.menu, "Glub Browser.lnk") }
+pub fn Places.desktop_link(p: Places) -> str { files.join(p.desktop, "Glub Browser.lnk") }
+pub fn Places.is_test(p: Places) -> bool { p.registry_file.is_some() }
+
+pub fn Places.registry(p: Places) -> registry.Registry needs { win.Win } fails { win.Failed } { registry.open(p.registry_file)? }
+pub fn Places.read(p: Places, key: str, name: str) -> Option<str> needs { win.Win } {
+    let opened = try p.registry()
+    let .Ok(r) = opened else { return .None }
+    let value = r.text(key, name)
+    r.close()
+    value
+}
+pub fn Places.registered(p: Places, name: str) -> Option<str> needs { win.Win } { p.read(UNINSTALL_KEY, name) }
+
+/// The entry in Windows' list of installed apps, and the one that lets the user choose Glub as the default browser.
+fn Places.register(p: Places) needs { win.Win } fails { win.Failed } {
+    let r = p.registry()?
+    defer r.close()
+    let exe = p.exe()
+    r.set_text(UNINSTALL_KEY, "DisplayName", "Glub Browser")?
+    r.set_text(UNINSTALL_KEY, "Publisher", "Glub Corporation")?
+    r.set_text(UNINSTALL_KEY, "DisplayIcon", exe)?
+    r.set_text(UNINSTALL_KEY, "InstallLocation", p.dir)?
+    r.set_text(UNINSTALL_KEY, "UninstallString", "\"$exe\" --uninstall")?
+    r.set_text(UNINSTALL_KEY, "QuietUninstallString", "\"$exe\" --uninstall --silent")?
+    r.set_text(UNINSTALL_KEY, "URLInfoAbout", "https://glub-corporation.github.io/glub-browser-docs/")?
+    r.set_number(UNINSTALL_KEY, "EstimatedSize", ((files.size_of(exe) ?? 0) / 1024).to_u32())?
+    r.set_number(UNINSTALL_KEY, "NoModify", 1)?
+    r.set_number(UNINSTALL_KEY, "NoRepair", 1)?
+    default_browser.register(r, exe)?
+    // Last: `tidy_up` takes this version number as the sign that everything above is there.
+    r.set_text(UNINSTALL_KEY, "DisplayVersion", VERSION)?
+    if !p.is_test() { default_browser.tell_windows() }
+}
+
+pub fn Places.install(p: Places, program: [u8], desktop_shortcut: bool) needs { std.Unsafe, win.Win } fails { win.Failed } {
+    files.make_dirs(p.dir)
+    replace(p.exe(), program)?
+    make_shortcut(p.menu_link(), p)?
+    if desktop_shortcut { make_shortcut(p.desktop_link(), p)? }
+    p.register()?
+}
+
+pub fn Places.uninstall(p: Places, with_data: bool) needs { win.Win } fails { win.Failed } {
+    // The uninstaller that was started from here may still be closing.
+    retry({ => code_of(try files.remove(p.exe())) })?
+    p.remove_leftovers()
+    let _ = try files.remove(p.menu_link())
+    let _ = try files.remove(p.desktop_link())
+    // Only if it is empty: anything else in there is not ours.
+    let _ = win.Win.remove_dir(win.wide(p.dir))
+    if (try p.registry()) is .Ok(r) {
+        let _ = try default_browser.unregister(r)
+        let _ = try r.remove_key(UNINSTALL_KEY)
+        r.close()
+        if !p.is_test() { default_browser.tell_windows() }
+    }
+    if with_data && files.exists(p.data) {
+        retry({ =>
+            files.remove_tree(p.data)
+            if files.exists(p.data) { 145 } else { 0 }
+        })?
+    }
+}
+fn Places.remove_leftovers(p: Places) needs { win.Win } {
+    let _ = try files.remove(old_of(p.exe()))
+    let _ = try files.remove(new_of(p.exe()))
+}
+
+/// Runs a while after a start: the exe an update replaced can only go once nothing runs it.
+pub fn Places.tidy_up(p: Places) needs { win.Win } {
+    p.remove_leftovers()
+    let .Some(version) = p.registered("DisplayVersion") else { return }
+    let complete = false
+    if (try p.registry()) is .Ok(r) {
+        complete = default_browser.is_registered(r, p.exe())
+        r.close()
+    }
+    if version != VERSION || !complete { let _ = try p.register() }
+}
+
+/// The folder in %LOCALAPPDATA% keeps its first name: another one would lose people's Workspaces.
+pub fn default_data(root: Option<str>) -> Option<str> needs { std.Unsafe, win.Win } { local(root, "data", "GlubBrowserNext") }
+/// The folder in which other browsers keep their profiles.
+pub fn browsers_root(root: Option<str>) -> Option<str> needs { std.Unsafe, win.Win } {
+    if root is .Some(r) { .Some(files.join(r, "browsers")) } else { files.known_folder(files.LOCAL_DATA) }
+}
+fn local(root: Option<str>, in_test: str, name: str) -> Option<str> needs { std.Unsafe, win.Win } {
+    if root is .Some(r) { return .Some(files.join(r, in_test)) }
+    let .Some(dir) = files.known_folder(files.LOCAL_DATA) else { return .None }
+    .Some(files.join(dir, name))
+}
+/// Where version 0.1 kept its files.
+pub fn first_version_data(root: Option<str>) -> Option<str> needs { win.Win } {
+    if root.is_some() { return .None }
+    let .Some(dir) = win.variable("APPDATA") else { return .None }
+    .Some(files.join(dir, "glub-browser"))
+}
+
+/// Held for as long as a Glub with this data folder runs.
+pub fn instance_lock(data: str) -> u64 needs { win.Win } { win.Win.create_mutex(0, 0, win.wide(open.instance_name(data))) }
+
+fn stem_of(exe: str) -> str { exe[0..exe.len() - 4].clone() }
+pub fn old_of(exe: str) -> str { "${stem_of(exe)}.old.exe" }
+pub fn new_of(exe: str) -> str { "${stem_of(exe)}.new.exe" }
+
+/// A closing process or a virus scanner can hold a file for a moment. `f` answers with Windows' number, 0 for done.
+fn retry(f: () -> u32 from { f }) needs { win.Win } fails { win.Failed } {
+    let code = f()
+    for _ in 0..40u64 {
+        if code == 0 { return }
+        win.Win.sleep(250)
+        code = f()
+    }
+    if code != 0 { fail win.Failed { code } }
+}
+fn code_of(done: Result<(), win.Failed>) -> u32 { if done is .Err(e) { e.code } else { 0 } }
+
+/// Put a new program in place of `exe`, which may be running: Windows lets a running exe be renamed, not
+/// overwritten. The new file is complete on disk first, and a failure puts the old one back.
+pub fn replace(exe: str, program: [u8]) needs { win.Win } fails { win.Failed } {
+    let old = old_of(exe)
+    let draft = new_of(exe)
+    files.write(draft, program)?
+    retry({ => code_of(try files.remove(old)) })?
+    if files.exists(exe) { retry({ => code_of(try files.rename(exe, old)) })? }
+    let placed = try retry({ => code_of(try files.rename(draft, exe)) })
+    if placed is .Err(e) {
+        let _ = try files.rename(old, exe)
+        fail e
+    }
+}
+
+fn make_shortcut(link: str, p: Places) needs { std.Unsafe, win.Win } fails { win.Failed } {
+    let s: u64 = 0
+    win.check(win.Win.com_create(SHELL_LINK, 0, 1, slot.LINK_ID, mut s))?
+    defer com.release(s)
+    win.check(com.put_text(s, slot.LINK_SET_PATH, p.exe()))?
+    win.check(com.put_text(s, slot.LINK_SET_WORKING_DIRECTORY, p.dir))?
+    win.check(com.put_text(s, slot.LINK_SET_DESCRIPTION, "Keyboard-first tiling browser"))?
+    let file = com.query(s, slot.PERSIST_ID)
+    defer com.release(file)
+    let to = com.lend(link)
+    let hr = com.call2(file, slot.PERSIST_SAVE, to, 1)
+    win.Win.free(to)
+    win.check(hr)?
+}
+
+pub fn has_webview2() -> bool needs { win.Win } {
+    let version: u64 = 0
+    let found = win.Win.engine_version(0, mut version) >= 0 && version != 0
+    win.Win.free(version)
+    found
+}
+
+/// Windows 11 always has it; some Windows 10 PCs do not. Microsoft's installer shows its own progress.
+fn add_webview2(silent: bool) needs { std.Unsafe, win.Win } fails { net.Failed } {
+    let sorry = "Microsoft Edge WebView2 could not be installed, and Glub cannot run without it. "
+    let got = try net.get(WEBVIEW2_SETUP, 20_000_000, false, { _ => })
+    let program = match move got {
+        .Ok(p) => p
+        .Err(e) => fail net.Failed { why: "$sorry${e.why}" }
+    }
+    let file = files.join(files.temp_dir(), "glub-webview2-setup-${win.Win.process_id()}.exe")
+    if (try files.write(file, program)) is .Err(e) { fail net.Failed { why: "$sorry${win.explain(e.code)}" } }
+    let args: Vec<str> = if silent { ["/silent", "/install"] } else { ["/install"] }
+    let started = win.launch(file, args, .None)
+    if started is .Some(process) {
+        let _ = win.Win.wait(process, std.u32.MAX)
+        let _ = win.Win.close_handle(process)
+    }
+    let code = win.Win.last_error()
+    let _ = try files.remove(file)
+    if started.is_none() { fail net.Failed { why: "$sorry${win.explain(code)}" } }
+    if !has_webview2() { fail net.Failed { why: sorry } }
+}
+
+// ---------- the setup and uninstall programs ----------
+
+const AGREE: i32 = 100
+/// Microsoft requires every app that leaves SmartScreen on to tell its users.
+const SMARTSCREEN: str = "Glub's web engine includes Microsoft Defender SmartScreen. It checks sites and downloads, and collects and sends information about them to Microsoft, under Microsoft's privacy statement."
+struct Ask {
+    title: str
+    text: str
+    /// Empty when there is nothing to agree to.
+    button: str
+    checkbox: str
+    is_checked: bool
+    note: str
+    is_warning: bool
+}
+@derive(Copy)
+struct Said { agreed: bool, checked: bool }
+
+fn put(p: u64, at: u64, value: u32) needs { std.Unsafe } { std.ffi.MutPtr.from_raw<u32>(p).write_at(at, value) }
+fn put_long(p: u64, at: u64, value: u64) needs { std.Unsafe } {
+    put(p, at, value.to_u32())
+    put(p, at + 1, (value >> 32).to_u32())
+}
+
+/// Returns whether the main button was chosen, and the checkbox.
+fn ask(q: Ask) -> Said needs { std.Unsafe, win.Win } {
+    let words = [com.lend(q.title), com.lend(q.text), com.lend(q.button), com.lend(q.checkbox), com.lend(q.note), com.lend("Glub Browser")]
+    // TASKDIALOG_BUTTON and TASKDIALOGCONFIG. Nothing in them is aligned, so they are written in halves.
+    let button = win.Win.alloc(12)
+    put(button, 0, AGREE.to_u32())
+    put_long(button, 1, words[2])
+    let config = win.Win.alloc(160)
+    for i in 0..40u64 { put(config, i, 0) }
+    put(config, 0, 160)
+    put_long(config, 3, win.Win.module(0))
+    // It can be cancelled, and is as wide as its text.
+    put(config, 5, 0x0100_0008 | if q.is_checked { 0x100 } else { 0 })
+    put(config, 6, if q.button.is_empty() { 0x20 } else { 8 })
+    put_long(config, 7, words[5])
+    // The icon tools/glub.blood puts in the exe as number 1, or Windows' warning sign.
+    put_long(config, 9, if q.is_warning { 0xFFFF } else { 1 })
+    put_long(config, 11, words[0])
+    put_long(config, 13, words[1])
+    if !q.button.is_empty() {
+        put(config, 15, 1)
+        put_long(config, 16, button)
+    }
+    if !q.checkbox.is_empty() { put_long(config, 23, words[3]) }
+    if !q.note.is_empty() { put_long(config, 33, words[4]) }
+    let chosen: i32 = 0
+    let checked: i32 = 0
+    // Only the version of this library that the manifest asks for has it, and the unit tests run without one.
+    let dialog = win.Win.find_function(win.Win.load_library(win.wide("comctl32.dll")), std.bytes.of_str("TaskDialogIndirect\0"))
+    let hr = if dialog == 0 { com.FAILED } else { win.Win.call_dialog(dialog, config, mut chosen, 0, mut checked) }
+    win.Win.free(config)
+    win.Win.free(button)
+    for w in words { win.Win.free(w) }
+    Said { agreed: hr >= 0 && chosen == AGREE, checked: checked != 0 }
+}
+fn tell(title: str, text: str) needs { std.Unsafe, win.Win } {
+    let _ = ask(Ask { title: title.clone(), text: text.clone(), button: "", checkbox: "", is_checked: false, note: "", is_warning: true })
+}
+
+/// Keeps Glub from running while its files change. None when it is open and the user gave up.
+fn wait_until_closed(p: Places, silent: bool) -> Option<u64> needs { std.Unsafe, win.Win } {
+    let lock = instance_lock(p.data)
+    if lock == 0 { return .None }
+    while win.Win.wait(lock, if silent { 10_000 } else { 1_000 }) == 0x102 {
+        if silent { return .None }
+        let again = ask(Ask { title: "Glub Browser is open", text: "Close Glub first, then try again. It saves your Workspaces when it closes.", button: "Try again", checkbox: "", is_checked: false, note: "", is_warning: true })
+        if !again.agreed { return .None }
+    }
+    .Some(lock)
+}
+
+/// Why setup or removal did not work, for the user to read.
+struct Stopped { why: str }
+
+fn setup(p: Places, silent: bool) needs { std.Unsafe, win.Win } fails { Stopped } {
+    let engine = has_webview2()
+    let desktop_shortcut = false
+    if !silent {
+        let have = if files.exists(p.exe()) { p.registered("DisplayVersion") } else { Option<str>.None }
+        let title = "Install Glub Browser $VERSION?"
+        let text = "Glub is installed for your Windows account only. It does not need an administrator."
+        if have is .Some(v) {
+            title = if v == VERSION { "Install Glub Browser $VERSION again?" } else { "Replace Glub Browser $v with $VERSION?" }
+            text = "Your Workspaces, history and sign-ins stay."
+        }
+        if !engine { text.push("\n\nThis PC does not have Microsoft Edge WebView2, the web engine Glub uses. Setup downloads it from Microsoft first.") }
+        let said = ask(Ask { title, text, button: "Install", checkbox: "Add a shortcut to the desktop", is_checked: files.exists(p.desktop_link()), note: SMARTSCREEN, is_warning: false })
+        if !said.agreed { return }
+        desktop_shortcut = said.checked
+    }
+    if !engine {
+        if (try add_webview2(silent)) is .Err(e) { fail Stopped { why: e.why } }
+    }
+    let .Some(lock) = wait_until_closed(p, silent) else {
+        if silent { fail Stopped { why: "Glub Browser is open." } }
+        return
+    }
+    let done = try install_this(p, desktop_shortcut)
+    let _ = win.Win.release_mutex(lock)
+    let _ = win.Win.close_handle(lock)
+    if done is .Err(e) { fail Stopped { why: "Glub could not be installed in ${p.dir}. ${win.explain(e.code)}" } }
+    if !silent && !win.start_program(p.exe(), []) { fail Stopped { why: "Glub is installed but did not start. ${win.explain(win.Win.last_error())}" } }
+}
+/// Reading and writing, instead of copying, leaves behind the "from the internet" mark this file carries.
+fn install_this(p: Places, desktop_shortcut: bool) needs { std.Unsafe, win.Win } fails { win.Failed } {
+    let .Some(program) = files.read(win.exe_path()) else { fail win.Failed { code: win.Win.last_error() } }
+    p.install(program, desktop_shortcut)?
+}
+
+fn uninstall(p: Places, silent: bool) needs { std.Unsafe, win.Win } fails { Stopped } {
+    let me = win.exe_path()
+    if files.is_same(me, p.exe()) {
+        // A running program cannot delete itself, so a copy outside the folder does it. Windows clears %TEMP%.
+        let temp = files.temp_dir()
+        let copy = files.join(temp, "glub-uninstall-${win.Win.process_id()}.exe")
+        let args: Vec<str> = if silent { ["--uninstall", "--silent"] } else { ["--uninstall"] }
+        if files.copy(me, copy) {
+            if win.launch(copy, args, .Some(temp)) is .Some(process) {
+                let _ = win.Win.close_handle(process)
+                return
+            }
+        }
+        fail Stopped { why: "Glub could not be removed. ${win.explain(win.Win.last_error())}" }
+    }
+    let with_data = false
+    if !silent {
+        let said = ask(Ask { title: "Remove Glub Browser?", text: "Files you downloaded stay in your Downloads folder.", button: "Remove", checkbox: "Also delete my Workspaces, history and website sign-ins", is_checked: false, note: "", is_warning: false })
+        if !said.agreed { return }
+        with_data = said.checked
+    }
+    let .Some(lock) = wait_until_closed(p, silent) else {
+        if silent { fail Stopped { why: "Glub Browser is open." } }
+        return
+    }
+    let done = try p.uninstall(with_data)
+    let _ = win.Win.release_mutex(lock)
+    if done is .Err(e) { fail Stopped { why: "Some files could not be removed. ${win.explain(e.code)}" } }
+}
+
+pub fn is_setup_name(exe: str) -> bool {
+    let name = exe.clone()
+    if files.parent(exe) is .Some(dir) { name = exe[dir.len() + 1..exe.len()].clone() }
+    std.text.lower(name).starts_with("glub-browser-setup")
+}
+
+/// Handles `--install`, `--uninstall` and a setup file name. Returns the exit code, or None to start the browser.
+pub fn run(args: Vec<str>, root: Option<str>) -> Option<u8> needs { std.Unsafe, win.Win } {
+    let removing = args.contains("--uninstall")
+    if !removing && !args.contains("--install") && !is_setup_name(win.exe_path()) { return .None }
+    let silent = args.contains("--silent")
+    let _ = win.Win.com_init(0, 2)
+    let done = try act(root, removing, silent)
+    let .Err(e) = done else { return .Some(0) }
+    if silent { win.complain(e.why) } else { tell(if removing { "Glub was not removed" } else { "Glub was not installed" }, e.why) }
+    .Some(1)
+}
+fn act(root: Option<str>, removing: bool, silent: bool) needs { std.Unsafe, win.Win } fails { Stopped } {
+    let .Some(p) = places(root) else { fail Stopped { why: "Windows did not say where programs go." } }
+    if removing { uninstall(p, silent)? } else { setup(p, silent)? }
+}

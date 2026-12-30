@@ -1,0 +1,45 @@
+namespace downloads
+
+test "names stay in the folder and read as what they are" {
+    let list = [
+        ["report.pdf", "report.pdf"], ["C:\\x\\report.pdf", "report.pdf"], ["../../Startup/run.bat", "run.bat"], ["..\\..\\evil.exe", "evil.exe"],
+        ["..", "download"], ["", "download"], ["...", "download"], ["a/", "download"], ["  a.txt . .", "a.txt"], ["a.exe. ", "a.exe"],
+        ["a.txt:hidden.exe", "a.txt_hidden.exe"], ["C:evil.exe", "C_evil.exe"], ["inv\u{202e}fdp.exe", "invfdp.exe"], ["a\nb\u{0}.txt", "ab.txt"],
+        ["con", "_con"], ["NUL.txt", "_NUL.txt"], ["com1.zip", "_com1.zip"], ["aux .txt", "_aux.txt"], ["LPT\u{b9}", "_LPT\u{b9}"], ["company.txt", "company.txt"],
+        ["Desktop.ini", "_Desktop.ini"], [".htaccess", ".htaccess"], ["a?b*c|d.txt", "a_b_c_d.txt"], ["日本語.zip", "日本語.zip"],
+    ]
+    for pair in list { assert safe_name(pair[0]) == pair[1] }
+    let x = ""
+    for _ in 0..400u64 { x.push("x") }
+    let long = safe_name("$x.tar")
+    assert std.text.char_count(long) <= MAX_NAME && long.ends_with(".tar")
+    assert std.text.char_count(safe_name("a.$x")) <= MAX_NAME
+}
+test "programs are recognised" {
+    provide { std.Unsafe } { provide { win.Win } {
+        for n in ["a.exe", "a.EXE", "a.pdf.scr", "a.bat", "a.ps1", "a.lnk", "a.js", "a.jar", "a.iso", "a.com", "a.cpl"] { assert is_program(n) }
+        for n in ["a.pdf", "a.txt", "a.zip", "a.png", "exe", "a.docx", "a.mp3"] { assert !is_program(n) }
+    } }
+}
+fn line(status: str) -> str { "{\"id\":\"1\",\"path\":\"C:\\\\d\\\\a.txt\",\"source\":\"https://a.b/a.txt\",\"page\":\"https://a.b/\",\"started\":5,\"completed\":null,\"got\":10,\"total\":100,\"status\":\"$status\",\"reason\":null}" }
+test "a download that was running comes back as interrupted" {
+    let file = "{\"version\":1,\"items\":[${line("progressing")},${line("completed")},${line("nonsense")},{}]}"
+    let list = restore_all(js.parse(file), 0)
+    assert list.len() == 2
+    assert list[0].status == .Interrupted && list[0].reason == .Some(CLOSED)
+    provide { std.Unsafe } { provide { win.Win } {
+        assert file_of(list[0]).can_retry
+        let done = file_of(list[1])
+        assert !done.can_retry && done.is_restored && done.status == .Completed
+    } }
+}
+test "a used name gets a number" {
+    provide { std.Unsafe } { provide { win.Win } {
+        // The folder of this test's own files is not needed: Windows' folder has names that are always there.
+        assert free_path("C:\\Windows", "notepad.exe", []) == "C:\\Windows\\notepad (1).exe"
+        assert free_path("C:\\Windows", "no such file.tar.gz", []) == "C:\\Windows\\no such file.tar.gz"
+        let busy = restore_all(js.parse("{\"items\":[${line("completed")}]}"), 0)
+        busy[0].op = 1
+        assert free_path("C:\\d", "A.TXT", busy) == "C:\\d\\A (1).TXT"
+    } }
+}

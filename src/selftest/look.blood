@@ -1,0 +1,121 @@
+/// What Glub's own interface shows and knows. The test asks the picture that is on screen, and what the interface keeps.
+namespace glub.selftest
+
+/// What somebody could read, one text after the other.
+fn words_in(scene: ui.Scene<face.Msg>, from: u64, end: u64) -> str {
+    let out: Vec<u8> = []
+    for i in from..end {
+        let at = scene.slab.v.decl.text_at[i].to_u64()
+        let n = scene.slab.v.decl.text_len[i].to_u64()
+        if n == 0 { continue }
+        for k in at..at + n { out.push(scene.slab.v.decl.bytes.items[k]) }
+        out.push(32)
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+/// What the interface keeps.
+pub fn Test.state<R: ?Discard>(t: Test, f: face.State -> R from { f }) -> R { layer.peek<R>(t.a) { l => f(l.state) } }
+pub fn Test.words(t: Test) -> str { layer.peek(t.a) { l => words_in(l.scene, 0, l.scene.slab.v.decl.len()) } }
+/// Only those of the panel in front.
+pub fn Test.panel_words(t: Test) -> str {
+    layer.peek(t.a) { l =>
+        let (from, end) = dialog_keys.part_on_top(l.scene, l.state)
+        words_in(l.scene, from, end)
+    }
+}
+pub fn Test.shows(t: Test, words: str) -> bool { t.words().contains(words) }
+pub fn Test.until_shows(t: Test, words: str) -> bool needs { std.Unsafe, win.Win, Os } { t.wait(8000) { => t.shows(words) } }
+pub fn Test.panel(t: Test) -> face.Panel { t.state { s => s.top() } }
+pub fn Test.until_panel(t: Test, p: face.Panel) -> bool needs { std.Unsafe, win.Win, Os } { t.wait(8000) { => t.panel() == p } }
+/// The name of the control with the keyboard, as a screen reader says it. "" while none has it.
+pub fn Test.on(t: Test) -> str { t.state { s => s.focused.clone() } }
+pub fn Test.until_on(t: Test, name: str) -> bool needs { std.Unsafe, win.Win, Os } { t.wait(8000) { => t.on() == name } }
+pub fn Test.is_typing(t: Test) -> bool { t.state { s => s.is_typing } }
+pub fn Test.until_typing(t: Test) -> bool needs { std.Unsafe, win.Win, Os } { t.wait(8000) { => t.is_typing() } }
+/// The text in the field with the keyboard, or what the control there says.
+pub fn Test.value(t: Test) -> str {
+    layer.peek(t.a) { l => if l.scene.slab.v.decl.find(l.scene.focused()) is .Some(i) { words_in(l.scene, i.to_u64(), l.scene.slab.v.decl.end[i.to_u64()].to_u64()).trim().clone() } else { "" } }
+}
+/// The controls of the panel in front, or of all of the interface while none is open.
+pub fn Test.controls(t: Test) -> Vec<dialog_keys.Control> { layer.peek(t.a) { l => dialog_keys.controls(l.scene, l.state) } }
+pub fn Test.has_control(t: Test, name: str) -> bool { t.controls().any({ c => c.name == name }) }
+
+/// In pixels of the window.
+fn in_pixels(l: layer.Layer, r: ui.Rect) -> win.Rect {
+    win.Rect { left: (r.x * l.scale).to_i32(), top: (r.y * l.scale).to_i32(), right: ((r.x + r.w) * l.scale).to_i32(), bottom: ((r.y + r.h) * l.scale).to_i32() }
+}
+/// Where the thing with this name is, control or not. Empty when there is none.
+pub fn Test.place(t: Test, name: str) -> win.Rect {
+    layer.peek(t.a) { l => if part_named(l.scene, name) is .Some(i) { in_pixels(l, l.scene.rect_of(l.scene.slab.v.decl.id[i]) ?? ui.Rect.zero()) } else { win.EMPTY } }
+}
+/// A click in the middle of the thing with this name. False when there is none.
+pub fn Test.press_on(t: Test, name: str) -> bool needs { std.Unsafe, win.Win, Os } {
+    let r = t.place(name)
+    if r == win.EMPTY { return false }
+    t.click((r.left + r.right) / 2, (r.top + r.bottom) / 2, 0)
+    true
+}
+/// Gives the keyboard to a control without going through all before it.
+pub fn Test.go_on(t: Test, name: str) -> bool needs { std.Unsafe, win.Win, Os } {
+    layer.edit(t.a) { mut l =>
+        l.state.focus(name)
+        l.scene.invalidate()
+    }
+    let ok = t.until_on(name)
+    t.idle(100)
+    ok
+}
+/// The addresses of the pages that are alive.
+pub fn Test.sources(t: Test) -> str {
+    t.state { s => std.text.join([ if s.trail.page(id) is .Some(n) { n.url.clone() } else { "" } for id in s.pages.keys_view() ], " ") }
+}
+/// The field for an address, in a tile without a page or in an empty window.
+pub fn Test.is_on_start_field(t: Test) -> bool { t.is_typing() && (t.on() == "Search or enter address" || t.on() == "Start URL or search") }
+pub fn Test.until_start_field(t: Test) -> bool needs { std.Unsafe, win.Win, Os } { t.wait(8000) { => t.is_on_start_field() } }
+/// For what a failed check saw.
+pub fn Test.scene_line(t: Test) -> str {
+    t.state { s => "panel ${s.panel} context ${s.context} page ${s.page()} on '${s.focused}' typing ${s.is_typing} tiles ${s.tiles.len()}" }
+}
+/// The part of the picture with this name.
+fn part_named(scene: ui.Scene<face.Msg>, name: str) -> Option<u64> {
+    for m in scene.slab.v.decl.marks {
+        let (at, long): (u32, u32) = if m.extra == ui.engine.MARK_LABEL || m.extra == ui.engine.MARK_IMAGE { (m.value_at, m.value_len) } else { m.field_label ?? (0, 0) }
+        if long.to_u64() == name.len() && std.text.from_utf8_lossy(scene.slab.v.decl.bytes.view_of()[at.to_u64()..(at + long).to_u64()]) == name { return .Some(m.node.to_u64()) }
+    }
+    .None
+}
+/// What is written in the part with this name. "" when there is none.
+pub fn Test.words_of(t: Test, name: str) -> str {
+    layer.peek(t.a) { l => if part_named(l.scene, name) is .Some(i) { words_in(l.scene, i, l.scene.slab.v.decl.end[i].to_u64()).trim().clone() } else { "" } }
+}
+pub fn Test.has(t: Test, name: str) -> bool { layer.peek(t.a) { l => part_named(l.scene, name).is_some() } }
+pub fn Test.until_has(t: Test, name: str) -> bool needs { std.Unsafe, win.Win, Os } { t.wait(8000) { => t.has(name) } }
+/// The page has a small picture, and it is on the graphics card.
+pub fn Test.has_picture(t: Test, page: str) -> bool {
+    t.state { s =>
+        let url = if s.trail.page(page) is .Some(n) { n.preview.clone() } else { "" }
+        url != "" && s.pictures.get_cloned_str(url) is .Some(i) && !i.is_none()
+    }
+}
+
+// ---------- suggestions ----------
+
+fn suggestions_of(s: face.State) -> start_panel.State { if s.panel == .Address { s.address.clone() } else { s.start.clone() } }
+pub fn Test.is_list_open(t: Test) -> bool { t.state { s => start_panel.is_open(s) } }
+pub fn Test.until_list(t: Test) -> bool needs { std.Unsafe, win.Win, Os } { t.wait(8000) { => t.is_list_open() } }
+/// The name of the chosen row, which is all that it says. "" when none is.
+pub fn Test.chosen_offer(t: Test) -> str {
+    t.state { s =>
+        let st = suggestions_of(s)
+        if st.chosen is .Some(i) && start_panel.is_open(s) { start_panel.name_of(st.items[i]) } else { "" }
+    }
+}
+
+// ---------- signs ----------
+
+/// The sign of private mode is there, or is gone.
+pub fn Test.until_private(t: Test, is_on: bool) -> bool needs { std.Unsafe, win.Win, Os } { t.wait(8000) { => t.has("Private mode active") == is_on } }
+/// What a key did, in the corner.
+pub fn Test.hud(t: Test) -> str { t.words_of("Shortcut HUD") }
+/// A line at the bottom that goes away by itself.
+pub fn Test.notice(t: Test) -> str { t.state { s => if s.notice_until > s.now { s.notice.clone() } else { "" } } }

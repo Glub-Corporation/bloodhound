@@ -1,0 +1,316 @@
+/// Bars and lines over the pages: find, the letters of links, where a tile goes, notices, and what a page says about itself.
+namespace bars_panel
+
+pub struct State {
+    /// What is looked for in the page. N and Shift+N go on with it after the bar was covered by something else.
+    query: str = ""
+}
+@derive(Eq)
+pub enum Msg { Query(str) }
+const FIND: str = "Find in page"
+
+/// The find bar gets the keyboard. It is there for as long as `context` is `.Find`.
+pub fn open(mut s: face.State) { s.focus_all(FIND) }
+pub fn on(mut s: face.State, move m: Msg) {
+    match move m {
+        .Query(text) => { s.bars.query = move text }
+    }
+}
+/// The keys of its own, after those that every dialog has. False when it has no use for this one.
+pub fn key(mut s: face.State, k: commands.Key) -> bool {
+    if s.context != .Find { return false }
+    match k.name {
+        "Escape" => {
+            s.bars.query = ""
+            desk.close_find(mut s)
+        }
+        "Enter" => {
+            let query = s.bars.query.clone()
+            desk.find(mut s, query, k.shift)
+        }
+        _ => return false
+    }
+    true
+}
+
+pub fn draw(mut v: ui.View<face.Msg>, s: face.State) {
+    if s.context == .Hints && s.hints.bar is .Some(edge) { draw_letters(mut v, s, edge) }
+    if s.waiting != "" || s.is_choosing_side { draw_sides(mut v, s) }
+    if s.captured != "" { draw_captured(mut v, s) }
+    if s.notice != "" && is_low(s.notice) { draw_notice(mut v, s, .Bottom) }
+    if s.is_private() { draw_private(mut v, s.look) }
+    if s.context == .Find { draw_find(mut v, s) }
+    if !has_key_bar(s) { draw_hud(mut v, s) }
+}
+/// Whether an overview shows its bar of keys, which lies over what a key did.
+pub fn has_key_bar(s: face.State) -> bool { s.overview == .Workspaces || (s.overview == .Tiles && !(s.panel is .Site)) }
+pub fn draw_hud(mut v: ui.View<face.Msg>, s: face.State) {
+    if s.hud is .Some(h) && s.panel != .Placing { draw_keys(mut v, h, s.look, !has_key_bar(s)) }
+}
+/// Notices over everything, also over a dialog.
+pub fn draw_corner(mut v: ui.View<face.Msg>, s: face.State) {
+    if s.notice != "" && !is_low(s.notice) { draw_notice(mut v, s, .Top) }
+}
+
+// ---------- find ----------
+
+fn draw_find(mut v: ui.View<face.Msg>, s: face.State) {
+    let l = s.look
+    let count = if s.pages.get_view_str(s.page()) is .Some(p) { p.matches.text(s.bars.query, s.now) } else { "" }
+    let bar = v.style(ui.Style { bg: .Some(kit.color(l.deep, 0.94)), border: .Some(kit.through(l.accent, 0.12, l.deep)), border_w: 1.0,
+        radius: 12.0, overlay: true, blocks_input: true })
+    let quiet = v.style(kit.words(l.muted, kit.SMALL, 16.0))
+    kit.at_edge(mut v, "find", .TopRight, 20.0) { mut v => kit.shaded(mut v, [60.0, 18.0, 0.38], true) { mut v =>
+        v.row("bar", ui.Box { w: .Hug, style: bar, pad: ui.Insets.xy(13.0, 9.0) }) { mut v =>
+            let is_on = l.seen.focus == v.scope_id().child("box").child("text") && !l.seen.focus.is_none()
+            let box = v.style(ui.Style { bg: .Some(kit.through(l.shade, 0.24, l.deep)), border: .Some(kit.through(l.accent, if is_on { 0.6 } else { 0.12 }, l.deep)),
+                border_w: 1.0, radius: 8.0 })
+            v.row("box", ui.Box { w: .Fixed { pt: 320.0 }, h: .Fixed { pt: 32.0 }, gap: 8.0, align: .Center, style: box,
+                pad: ui.Insets.xy(13.0, 0.0) }) { mut v =>
+                if is_on { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(-4.0, -4.0, 328.0, 40.0), fill: ui.Color.clear(),
+                    radius: 12.0, border_w: 2.0, border_color: kit.color(l.accent) }) }
+                kit.typing(mut v, "text", FIND, "", s.bars.query, 14.0, l) { move text => .Bars(.Query(move text)) }
+                v.row("count", ui.Box { w: .Fixed { pt: 92.0 }, justify: .End }) { mut v =>
+                    v.text("n", count, quiet)
+                    v.describe_live_polite()
+                }
+            }
+        }
+    } }
+}
+fn shadow(blur: f32, down: f32, share: f32) -> ui.Style {
+    ui.Style { shadow_blur: blur, shadow_dy: down, shadow_alpha: share }
+}
+
+// ---------- the letters of links ----------
+
+fn draw_letters(mut v: ui.View<face.Msg>, s: face.State, edge: face.Edge) {
+    let .Some(t) = tile_in_use(s) else { return }
+    let groups = hints.letters(s.hints.target)
+    let l = s.look
+    // As `kit.hint_bar` draws it.
+    let pairs = [[g.key.clone(), g.name.clone()] for g in groups]
+    let wide = 11.6 + 11.2 + kit.key_width(mut v, hints.BETWEEN)
+    for g in groups {
+        wide += 22.4 + 7.4 + v.measure_text(g.key, ui.Font.sized(kit.SMALL, ui.FACE_BOLD)) +
+            v.measure_text(g.name, ui.Font.sized(kit.SMALL, ui.FACE_SEMIBOLD))
+    }
+    let area = labels.Area { x: t.x, y: t.y, w: t.w, h: t.h }
+    let (x, y) = hints.letters_place(area, wide, 40.8, s.wide, edge == .Top)
+    v.row("letters-bar", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: x, top: y, right: 0.0, bottom: 0.0 } }) { mut v =>
+        kit.hint_bar(mut v, "bar", pairs,
+            if groups[0].is_current { 0 } else { 1 }, l)
+        v.describe_label("Letters on the page")
+        v.describe_live_polite()
+    }
+}
+fn tile_in_use(s: face.State) -> Option<face.Tile> {
+    for t in s.tiles { if t.is_active { return .Some(t.clone()) } }
+    .None
+}
+
+// ---------- the side of a new tile ----------
+
+/// Below this the words stand above the keys, and below the second the keys take more than one line.
+const NARROW: f32 = 864.0
+const VERY_NARROW: f32 = 576.0
+fn draw_sides(mut v: ui.View<face.Msg>, s: face.State) {
+    let l = s.look
+    let is_link = s.waiting != ""
+    let title = if is_link { "Choose tile direction" } else { "Choose search tile direction" }
+    let detail = if !is_link { "Then enter a URL or search" } else if s.trail.node(s.waiting) is .Some(n) { n.title.clone() } else { "" }
+    let is_narrow = s.wide <= NARROW
+    let box = v.style(ui.Style { bg: .Some(kit.color(l.deep, 0.96)), border: .Some(kit.through(l.second, 0.14, l.deep)), border_w: 1.0,
+        radius: kit.RADIUS_MD, overlay: true, blocks_input: false, fade_enter: true, ..shadow(54.0, 18.0, 0.42 * l.depth) })
+    let bold = kit.words(l.text, kit.SMALL, 18.0, ui.FACE_BOLD)
+    let quiet = kit.words(l.muted, kit.TINY, 16.5)
+    let across = std.num.min(608.0, s.wide - 32.0)
+    let room = if is_narrow { across - 29.2 } else { std.num.min(272.0, std.num.max(168.0,
+        std.num.max(v.measure_text(title, bold.font), v.measure_text(detail, quiet.font)) + 0.5)) }
+    let line = kit.cut(mut v, detail, quiet.font, room)
+    let s1 = v.style(bold)
+    let s2 = v.style(quiet)
+    kit.at_edge(mut v, "side", .Bottom, 16.0) { mut v =>
+        let g = if is_narrow { v.open_col("prompt", ui.Box { w: .Fixed { pt: across }, gap: 16.0, align: .Center, style: box,
+            pad: ui.Insets.xy(14.6, 12.2) }) } else { v.open_row("prompt", ui.Box { w: .Hug, gap: 16.0, align: .Center,
+            style: box, pad: ui.Insets.xy(14.6, 12.2) }) }
+        v.col("copy", ui.Box { w: .Fixed { pt: room }, align: if is_narrow { .Center } else { .Start } }) { mut v =>
+            v.text("title", title, s1)
+            v.text("detail", line, s2)
+        }
+        let is_folded = s.wide <= VERY_NARROW
+        let all = if is_folded { v.open_col("groups", ui.Box { w: .Hug, gap: 11.2, align: .Center }) } else {
+            v.open_row("groups", ui.Box { w: .Hug, gap: 11.2, align: .Center }) }
+        draw_group(mut v, "here", "Current", "Current tile action", [["Enter", if is_link { "Open here" } else { "Search here" }]], l)
+        if !is_folded {
+            let edge = v.style(ui.Style { bg: .Some(kit.over(l.deep, l.accent, 0.46)) })
+            v.rect("between", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fixed { pt: 36.0 }, style: edge })
+        }
+        draw_group(mut v, "new", "New tile", "New tile directions", [["H", "Left"], ["J", "Down"], ["K", "Up"], ["L", "Right"]], l)
+        v.end(move all)
+        v.end(move g)
+        v.describe_label("Tile spawn direction")
+        v.describe_live_polite()
+    }
+}
+fn draw_group(mut v: ui.View<face.Msg>, id: str, title: str, name: str, keys: [[str; 2]], l: theme.Look) {
+    let ink = v.style(kit.words(l.second, kit.SMALL, 18.0))
+    v.row(id, ui.Box { w: .Hug, gap: 9.6, align: .Center }) { mut v =>
+        kit.spaced(mut v, "title", title.upper(), kit.words(l.muted, kit.TINY, 16.5, ui.FACE_BOLD), 0.88)
+        v.describe_label(title)
+        v.row("keys", ui.Box { w: .Hug, gap: 12.0, align: .Center }) { mut v =>
+            for i in 0..keys.len() {
+                v.row_ix(i, ui.Box { w: .Hug, gap: 5.6, align: .Center }) { mut v =>
+                    kit.key(mut v, "key", keys[i][0], l)
+                    v.text("does", keys[i][1], ink)
+                }
+            }
+        }
+    }
+    v.describe_label(name)
+}
+
+// ---------- notices ----------
+
+/// What a key did is said at the bottom. A link from another app is told of at the top, where nobody takes it for that.
+fn is_low(text: str) -> bool { text != "" && !moves.is_about_a_link(text) }
+fn draw_notice(mut v: ui.View<face.Msg>, s: face.State, place: kit.Place) {
+    let l = s.look
+    let words = kit.words(l.text, kit.NORMAL, 19.5)
+    let room = std.num.min(704.0, s.wide - 32.0) - 30.8
+    let is_top = place == .Top
+    let box = v.style(ui.Style { bg: .Some(kit.color(l.ground)), border: .Some(kit.over(l.ground, l.second, if is_top { 0.28 } else { 0.18 })),
+        border_w: 1.0, radius: 9.6, overlay: true, blocks_input: false })
+    kit.at_edge(mut v, "notice", place, 16.0) { mut v =>
+        v.row("box", ui.Box { w: .Hug, style: box, pad: ui.Insets.xy(15.4, 10.6) }) { mut v => kit.block(mut v, "text", s.notice, words, room) }
+        v.describe_live_polite()
+    }
+}
+fn draw_captured(mut v: ui.View<face.Msg>, s: face.State) {
+    let l = s.look
+    let box = v.style(ui.Style { bg: .Some(kit.color(l.deep, 0.92)), border: .Some(kit.through(l.accent, 0.18, l.deep)), border_w: 1.0,
+        radius: 16.0, overlay: true, blocks_input: false })
+    let ring = v.style(ui.Style { bg: .Some(kit.through(l.accent, 0.08, l.deep)), border: .Some(kit.through(l.accent, 0.2, l.deep)), border_w: 1.0, radius: 14.0 })
+    let bold = v.style(kit.words(l.text, kit.SMALL, 16.0, ui.FACE_SEMIBOLD))
+    let quiet = kit.words(l.muted, kit.SMALL, 16.0)
+    let title = kit.cut(mut v, s.captured, quiet.font, 320.0)
+    let faint = v.style(quiet)
+    kit.at_edge(mut v, "captured", .Bottom, 16.0) { mut v => kit.shaded(mut v, [60.0, 18.0, 0.36], true) { mut v =>
+        v.row("box", ui.Box { w: .Hug, gap: 12.0, align: .Center, style: box, pad: ui.Insets.xy(17.0, 13.0) }) { mut v =>
+            v.row("ring", ui.Box { w: .Fixed { pt: 28.0 }, h: .Fixed { pt: 28.0 }, align: .Center, justify: .Center, style: ring }) { mut v =>
+                kit.symbol(mut v, "icon", "icon:plus", 16.0, l.text)
+            }
+            v.decorative()
+            v.col("words", ui.Box { w: .Hug }) { mut v =>
+                v.text("does", "Captured child page", bold)
+                v.text("title", title, faint)
+            }
+        }
+        v.describe_label("Child page capture")
+        v.describe_live_polite()
+    } }
+}
+fn draw_private(mut v: ui.View<face.Msg>, l: theme.Look) {
+    let box = v.style(ui.Style { bg: .Some(kit.color(l.ground, 0.92)), border: .Some(kit.over(l.ground, l.private, 0.6)), border_w: 1.0,
+        radius: 15.0, overlay: true, blocks_input: false, ..shadow(15.0, 10.0, 0.1) })
+    let ink = v.style(kit.words(l.text, kit.SMALL, 16.0, ui.FACE_SEMIBOLD))
+    kit.at_edge(mut v, "private", .TopRight, 16.0) { mut v =>
+        v.row("box", ui.Box { w: .Hug, style: box, pad: ui.Insets.xy(13.0, 7.0) }) { mut v => v.text("text",
+            "Private · Ctrl+Shift+N to exit", ink) }
+        v.describe_label("Private mode active")
+    }
+}
+/// What a key did.
+fn draw_keys(mut v: ui.View<face.Msg>, h: commands.Hud, l: theme.Look, is_over: bool) {
+    let box = v.style(ui.Style { bg: .Some(kit.color(l.deep, 0.86)), border: .Some(kit.through(l.accent, 0.12, l.deep)), border_w: 1.0,
+        radius: 12.0, overlay: is_over, blocks_input: false })
+    let cap = v.style(ui.Style { bg: .Some(kit.through(l.accent, 0.06, l.deep)), border: .Some(kit.through(l.accent, 0.2, l.deep)), border_w: 1.0, radius: 4.0 })
+    let code = v.style(kit.words(l.text, kit.TINY, 14.67, kit.FACE_CODE))
+    let words = kit.words(l.second, kit.SMALL, 16.0, ui.FACE_MEDIUM)
+    let does = kit.cut(mut v, h.action, words.font, 416.0)
+    let ink = v.style(words)
+    kit.at_edge(mut v, "keys-shown", .BottomRight, 16.0) { mut v => kit.shaded(mut v, [50.0, 18.0, 0.32], is_over) { mut v =>
+        v.row("box", ui.Box { w: .Hug, gap: 8.0, align: .Center, style: box, pad: ui.Insets.xy(13.0, 9.0) }) { mut v =>
+            v.row("cap", ui.Box { w: .Hug, style: cap, pad: ui.Insets.xy(9.0, 5.0) }) { mut v => v.text("keys", h.combo, code) }
+            v.text("does", does, ink)
+        }
+        v.describe_label("Shortcut HUD")
+        v.describe_live_polite()
+    } }
+}
+
+// ---------- on a tile ----------
+
+/// The border of a tile. What lies over its page starts inside of it.
+const EDGE: f32 = 3.0
+const LINE: f32 = 16.2
+/// What lies over the page in a tile: that it loads, the address of a link, that it is muted. None of it takes the mouse.
+/// Draw it in a box with the size and the place of the tile.
+pub fn draw_status(mut v: ui.View<face.Msg>, s: face.State, t: face.Tile) {
+    let .Some(p) = s.pages.get_view_str(t.page) else { return }
+    let wide = t.w - EDGE * 2.0
+    if p.status.is_loading(s.now) {
+        // The corners of the tile are round, and the line does not go past them.
+        let round = v.style(ui.Style { radius: 9.0, clip_children: true })
+        v.row("loading", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.all(EDGE) }) { mut v =>
+            v.row("in", ui.Box { w: .Fill, h: .Fill, style: round }) { mut v => kit.loading(mut v, "line", wide, s.look) }
+        }
+    }
+    // The overview shows small tiles to choose from, not pages to read.
+    if s.overview == .Tiles { return }
+    let is_muted = s.muted.ids.contains_str(t.page)
+    if is_muted { draw_muted(mut v, s.look) }
+    if p.status.shown_link(s.now) is .Some(link) { draw_link(mut v, link, is_muted, wide, s.look) }
+}
+fn chip(l: theme.Look) -> ui.Style {
+    ui.Style { bg: .Some(kit.color(l.ground)), border: .Some(kit.over(l.ground, l.second, 0.18)), border_w: 1.0, radius: 6.4,
+        overlay: true, blocks_input: false }
+}
+fn draw_muted(mut v: ui.View<face.Msg>, l: theme.Look) {
+    let box = v.style(chip(l))
+    let ink = v.style(kit.words(l.muted, kit.SMALL, LINE))
+    v.col("muted", ui.Box { w: .Fill, h: .Fill, align: .End, justify: .End, pad: ui.Insets { left: 0.0, top: 0.0,
+        right: EDGE + 24.0, bottom: EDGE + 9.6 } }) { mut v =>
+        v.row("box", ui.Box { w: .Hug, gap: 4.8, align: .Center, style: box, pad: ui.Insets.xy(9.0, 5.0) }) { mut v =>
+            kit.symbol(mut v, "icon", "icon:volume-x", 13.6, l.muted)
+            v.decorative()
+            v.text("text", page_status.MUTED, ink)
+        }
+    }
+}
+/// The site never gives up room. If even that is too long, its start goes: the end says whose it is.
+fn draw_link(mut v: ui.View<face.Msg>, link: page_status.Link, is_muted: bool, wide: f32, l: theme.Look) {
+    // Half a tile is always clear of a mouse in its bottom left corner.
+    let most = if link.on_right { wide * 0.5 - 33.6 } else { std.num.min(704.0, wide - 19.2) }
+    let room = std.num.max(most - 18.0, 0.0)
+    let plain = kit.words(l.muted, kit.SMALL, LINE)
+    let bold = kit.words(l.text, kit.SMALL, LINE, ui.FACE_BOLD)
+    let site = ending(mut v, link.address.site, bold.font, room)
+    let left = room - v.measure_text(site, bold.font)
+    let scheme = ending(mut v, link.address.scheme, plain.font, left)
+    left -= v.measure_text(scheme, plain.font)
+    let rest = if left < v.measure_text("…", plain.font) { "" } else { kit.cut(mut v, link.address.rest, plain.font, left) }
+    let faint = v.style(plain)
+    let strong = v.style(bold)
+    let box = v.style(ui.Style { shadow_blur: 10.0, shadow_dy: 2.0, shadow_alpha: 0.3 * l.depth, ..chip(l) })
+    v.col("link", ui.Box { w: .Fill, h: .Fill, align: if link.on_right { .End } else { .Start }, justify: .End, pad: ui.Insets {
+        left: EDGE + 9.6, top: 0.0, right: if link.on_right { EDGE + 24.0 } else { 0.0 }
+        bottom: EDGE + if is_muted { 41.6 } else { 9.6 } } }) { mut v =>
+        v.row("box", ui.Box { w: .Hug, style: box, pad: ui.Insets.xy(9.0, 5.0) }) { mut v =>
+            if scheme != "" { v.text("scheme", scheme, faint) }
+            if site != "" { v.text("site", site, strong) }
+            if rest != "" { v.text("rest", rest, faint) }
+        }
+        // Screen readers already read the link itself.
+        v.decorative()
+    }
+}
+/// As much of the end of `text` as fits.
+fn ending(mut v: ui.View<face.Msg>, text: str, font: ui.Font, room: f32) -> str {
+    let from: u64 = 0
+    while from < text.len() && v.measure_text(text[from..text.len()], font) > room {
+        from += 1
+        while from < text.len() && (text.byte(from) & 0xc0) == 0x80 { from += 1 }
+    }
+    text[from..text.len()].clone()
+}

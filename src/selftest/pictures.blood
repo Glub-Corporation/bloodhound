@@ -1,0 +1,338 @@
+/// `pictures`: the pictures of the public docs, taken from the real app with real keys and real sites.
+/// It needs the internet. Each `target/selftest/wiki-<name>.bmp` becomes `src/assets/<name>.webp` in
+/// `glub-browser-docs`. Look at them first: the sites are live, and change.
+/// `memory` shows what sleep saves with real sites.
+namespace glub.selftest
+
+/// Twice as many pixels as the interface needs, so the pictures stay sharp on any screen.
+const SCALE: f64 = 2.0
+/// Small enough that the interface is still readable once the docs shrink it to the width of their text.
+const WIDTH: i32 = 1280
+const HEIGHT: i32 = 800
+const KYOTO: str = "https://en.wikivoyage.org/wiki/Kyoto"
+const DISTRICTS: str = "document.getElementById('Districts')"
+const KYOTO_MAP: str = "document.querySelector('a[href$$=\"File:Kyotomap.png\"]')"
+const PHOTO: str = "[...document.images].find(i=>i.getBoundingClientRect().width>200)"
+const INFOBOX: str = "document.querySelector('.infobox')"
+
+/// Every surface starts at the monitor's own scale, so this runs again whenever a page may have opened.
+fn Test.sharpen(t: Test) needs { std.Unsafe, win.Win } {
+    layer.put(t.a, .Scale(SCALE.to_f32()))
+    for id in view.ids(t.a) {
+        let .Some(v) = view.find(t.a, id) else { continue }
+        let c = com.query(v.ctrl, slot.CTRL3_ID)
+        if com.float(c, slot.CTRL3_RASTERIZATION_SCALE) != SCALE {
+            let _ = com.set(c, slot.CTRL3_SET_SHOULD_DETECT_MONITOR_SCALE_CHANGES, false)
+            let _ = com.call_f64(c, slot.CTRL3_SET_RASTERIZATION_SCALE, SCALE)
+        }
+        com.release(c)
+    }
+}
+/// Pages made again after a Workspace opens need sharpening too, and time to load.
+fn Test.settle(t: Test, ms: u64) needs { std.Unsafe, win.Win, Os } {
+    let start = win.Win.now()
+    while win.Win.now() - start < ms {
+        t.sharpen()
+        t.idle(100)
+    }
+}
+/// Wait for a live site to load and settle.
+fn Test.live(t: Test, part: str) -> view.View needs { std.Unsafe, win.Win, Os } {
+    let _ = t.wait(25_000) { =>
+        t.sharpen()
+        if t.page(part) is .Some(v) { t.eval(v, "document.readyState") == "\"complete\"" } else { false }
+    }
+    t.idle(3500)
+    t.expect_page(part)
+}
+fn Test.type_address(t: Test, url: str, part: str) -> view.View needs { std.Unsafe, win.Win, Os } {
+    let _ = t.until_start_field()
+    t.type_text(url)
+    t.key(0x0D)
+    t.live(part)
+}
+/// t and a direction, then an address in the new tile.
+fn Test.beside(t: Test, direction: u32, url: str, part: str) -> view.View needs { std.Unsafe, win.Win, Os } {
+    t.key(0x54)
+    t.key(direction)
+    t.type_address(url, part)
+}
+/// The label f gives to the link whose address ends with `href`.
+fn Test.label_of(t: Test, v: view.View, href: str) -> str needs { std.Unsafe, win.Win, Os } {
+    t.text(v, "(()=>{const a=[...document.querySelectorAll('a[href$$=\"$href\"]')].map(a=>a.getBoundingClientRect()).filter(r=>r.width&&r.top>=0&&r.top<innerHeight)[0];const far=m=>{const r=m.getBoundingClientRect();return Math.hypot(r.right-a.left,(r.top+r.bottom)/2-Math.min(a.top+9,(a.top+a.bottom)/2))};return a&&[...document.querySelectorAll('[data-glub-hint]')].sort((m,n)=>far(m)-far(n))[0]?.textContent})()")
+}
+/// f and the label of a link. The direction is still to come.
+fn Test.pick(mut t: Test, from: view.View, href: str) needs { std.Unsafe, win.Win, Os } {
+    t.key(0x46)
+    t.idle(500)
+    let label = t.label_of(from, href)
+    t.check("$href has a label", !label.is_empty() && label != "null", page.url(from))
+    for b in std.bytes.of_str(label) { t.key(b.to_u32()) }
+}
+/// Scroll until the element the script finds is `above` pixels from the top.
+fn Test.bring_up(t: Test, v: view.View, element: str, above: u64) needs { std.Unsafe, win.Win, Os } {
+    let _ = t.eval(v, "scrollTo({top:($element).getBoundingClientRect().top+scrollY-$above,behavior:'instant'})")
+    t.idle(1200)
+    let _ = t.wait(10_000) { => t.is(v, "[...document.images].every(i=>{const r=i.getBoundingClientRect();return !r.width||r.bottom<0||r.top>innerHeight||(i.complete&&i.naturalWidth>0)})") }
+    t.idle(400)
+}
+/// Close a site's own banners, as a visitor would.
+fn Test.close_banners(t: Test, v: view.View) needs { std.Unsafe, win.Win, Os } {
+    for words in ["close|dismiss", "maybe later"] {
+        let _ = t.eval(v, "[...document.querySelectorAll('button,a,[role=button],[class*=close]')].filter(e=>/^\\W*($words)\\W*$$/i.test(e.innerText.trim()||e.title||e.ariaLabel||(e.className+'').match(/close/)?.[0]||'')&&e.getClientRects().length).slice(0,1).forEach(e=>e.click())")
+        t.idle(1200)
+    }
+}
+/// The site remembers that, so the next load comes without most of them.
+fn Test.load_without_banners(t: Test, v: view.View) needs { std.Unsafe, win.Win, Os } {
+    t.idle(3000)
+    t.close_banners(v)
+    t.key(0x52)
+    t.idle(5000)
+}
+/// From browsing to the Workspaces view.
+fn Test.zoom_out(t: Test) needs { std.Unsafe, win.Win, Os } {
+    for _ in 0..2u64 {
+        t.hold([VK_SHIFT], 0x57)
+        t.idle(1200)
+    }
+}
+fn Test.call_it(t: Test, key: u32, name: str) needs { std.Unsafe, win.Win, Os } {
+    t.key(key)
+    t.idle(400)
+    t.hold([VK_CONTROL], 0x41)
+    t.type_text(name)
+    t.key(0x0D)
+    t.idle(800)
+}
+/// A picture of what these keys open.
+fn Test.shot_after(t: Test, mods: Vec<u64>, vk: u32, name: str) needs { std.Unsafe, win.Win, Os } {
+    t.hold(mods, vk)
+    t.idle(1200)
+    t.shot(name)
+}
+
+pub fn Test.pictures(mut t: Test) needs { std.Unsafe, win.Win, Os } {
+    // A picture left from an earlier run would look like one from this run.
+    for f in files.list("target\\selftest") { if f.name.starts_with("wiki-") { let _ = try files.remove("target\\selftest\\${f.name}") } }
+    let _ = t.until_shell()
+    let _ = win.Win.set_window_pos(t.a.hwnd, 0, 0, 0, WIDTH * 2, HEIGHT * 2, 0x14)
+    t.sharpen()
+    let _ = t.until_panel(.Welcome)
+    t.idle(1500)
+    t.shot("wiki-welcome")
+    let _ = t.skip_welcome()
+    let shrine = t.a_trip()
+    t.more_of_the_journey(shrine)
+    t.three_workspaces()
+    t.panels()
+    t.one_page_large()
+    t.hold([VK_CONTROL, VK_SHIFT], 0x4E)
+    t.settle(3000)
+    t.hold([VK_CONTROL], 0x4C)
+    t.hold([VK_CONTROL], 0x41)
+    t.type_text("https://science.nasa.gov/mission/webb/")
+    t.key(0x0D)
+    let webb = t.live("science.nasa.gov")
+    let _ = t.eval(webb, "scrollTo(0,0)")
+    t.shot("wiki-private-mode")
+}
+/// One link at a time.
+fn Test.a_trip(mut t: Test) -> view.View needs { std.Unsafe, win.Win, Os } {
+    let guide = t.type_address(KYOTO, "wikivoyage.org/wiki/Kyoto")
+    t.load_without_banners(guide)
+    t.bring_up(guide, DISTRICTS, 20)
+    t.key(0x46)
+    t.idle(500)
+    t.shot("wiki-link-labels")
+    t.key(0x1B)
+    t.idle(300)
+    t.pick(guide, "/wiki/Kyoto/Arashiyama")
+    t.idle(400)
+    t.shot("wiki-link-direction")
+    t.key(0x4C)
+    let west = t.live("Kyoto/Arashiyama")
+    glub.focus(t.a, west.id)
+    t.key(0x52) // the small picture in Workspaces is taken when a page loads
+    t.idle(4000)
+    t.bring_up(guide, KYOTO_MAP, 10)
+    t.bring_up(west, PHOTO, 10)
+    t.shot("wiki-link-beside")
+    let shrine = t.beside(0x4A, "https://en.wikipedia.org/wiki/Fushimi_Inari-taisha", "Fushimi_Inari")
+    t.load_without_banners(shrine)
+    t.bring_up(west, PHOTO, 10)
+    t.bring_up(shrine, INFOBOX, 10)
+    t.close_banners(shrine) // another one follows the reader down the page
+    t.bring_up(shrine, INFOBOX, 10)
+    let asks = t.eval(shrine, "[...document.querySelectorAll('button,a')].some(e=>/^(give \\$$|donate now)/i.test(e.innerText.trim())&&(r=>r.width&&r.bottom>0&&r.top<innerHeight)(e.getBoundingClientRect()))")
+    t.check("no donation banner in the pictures", asks == "false", asks)
+    t.shot("wiki-tiles")
+    t.shot_after([VK_SHIFT], 0x57, "wiki-window-overview")
+    t.key(0x0D)
+    t.idle(900)
+    shrine
+}
+/// Pages that were opened beside this one and closed again, and two that end up in the Stash.
+fn Test.more_of_the_journey(mut t: Test, shrine: view.View) needs { std.Unsafe, win.Win, Os } {
+    for link in ["wiki/Torii", "wiki/Kami", "wiki/Shinto_shrine"] {
+        t.bring_up(shrine, "document.querySelector('p a[href$$=\"/$link\"]')", 120)
+        t.click_page(shrine, 6.0, t.number(shrine, "scrollY+200")) // closing a tile may leave another one active
+        t.pick(shrine, "/$link")
+        t.key(0x4C)
+        let _ = t.live(link)
+        t.key(0x52) // a page that loads very fast can miss its place in History the first time
+        t.idle(3500)
+        t.hold([VK_ALT], 0x57)
+        t.idle(1200)
+    }
+    for p in [["https://en.wikipedia.org/wiki/Cherry_blossom", "Cherry_blossom"], ["https://en.wikivoyage.org/wiki/Rail_travel_in_Japan", "Rail_travel"]] {
+        let _ = t.beside(0x4C, p[0], p[1])
+        t.hold([VK_SHIFT], 0x57)
+        t.idle(1000)
+        t.key(0x53)
+        t.idle(1000)
+        t.key(0x0D)
+        t.idle(1000)
+    }
+}
+fn Test.three_workspaces(mut t: Test) needs { std.Unsafe, win.Win, Os } {
+    t.zoom_out()
+    t.call_it(0x52, "Kyoto")
+    t.call_it(0x4E, "Night sky")
+    let _ = t.type_address("https://science.nasa.gov/mission/webb/", "science.nasa.gov")
+    let _ = t.beside(0x4C, "https://en.wikipedia.org/wiki/Orion_Nebula", "Orion_Nebula")
+    t.zoom_out()
+    t.call_it(0x4E, "Rust")
+    let _ = t.type_address("https://doc.rust-lang.org/book/ch04-01-what-is-ownership.html", "ch04-01")
+    let _ = t.beside(0x4C, "https://doc.rust-lang.org/std/vec/struct.Vec.html", "struct.Vec")
+    let _ = t.beside(0x4A, "https://doc.rust-lang.org/rust-by-example/scope/move.html", "scope/move")
+    t.zoom_out()
+    t.key(0x48)
+    t.key(0x48)
+    t.key(0x0D)
+    t.settle(1500)
+    t.key(0x0D)
+    t.settle(6000)
+    t.zoom_out()
+    t.settle(500)
+    t.shot("wiki-workspaces")
+    t.hold([VK_SHIFT], 0x57)
+    t.settle(1500)
+}
+fn Test.panels(mut t: Test) needs { std.Unsafe, win.Win, Os } {
+    t.hold([VK_SHIFT], 0x54)
+    t.idle(900)
+    t.key(0x4B)
+    t.idle(600)
+    t.shot("wiki-open-page-control")
+    t.key(0x1B)
+    t.idle(500)
+    t.shot_after([VK_SHIFT], 0x48, "wiki-history-map")
+    t.key(0x1B)
+    t.idle(500)
+    t.shot_after([VK_CONTROL], 0xBF, "wiki-key-list")
+    t.key(0x1B)
+    t.idle(500)
+    t.hold([VK_CONTROL], 0xBC)
+    let _ = t.until_on("Open themes")
+    t.key(0x0D)
+    t.idle(700)
+    t.shot_after([], 0x27, "wiki-themes") // the theme beside Glub's own, tried on
+    t.key(0x1B)
+    t.idle(500)
+}
+fn Test.one_page_large(mut t: Test) needs { std.Unsafe, win.Win, Os } {
+    let guide = t.expect_page(KYOTO)
+    for v in t.pages() { if page.url(v) == KYOTO { guide = v } }
+    t.click_page(guide, 6.0, 200.0)
+    t.hold([VK_ALT], 0x0D)
+    t.settle(1200)
+    t.hold([VK_SHIFT], 0x57)
+    t.idle(1000)
+    t.shot_after([], 0x49, "wiki-site-controls")
+    t.key(0x1B)
+    t.idle(400)
+    t.key(0x0D)
+    t.settle(1000)
+    t.hold([VK_SHIFT], 0x52)
+    t.settle(3500)
+    t.shot("wiki-reader")
+    t.hold([VK_SHIFT], 0x52)
+    t.settle(800)
+    t.hold([VK_ALT], 0x0D)
+    t.settle(800)
+}
+
+const LIVE_SITES: [str; 10] = [
+    "en.wikipedia.org/wiki/Kyoto", "github.com/microsoft/vscode", "www.theguardian.com/international", "developer.mozilla.org/en-US/docs/Web/JavaScript", "www.bbc.com/news",
+    "stackoverflow.com/questions", "www.nasa.gov", "doc.rust-lang.org/std/vec/struct.Vec.html", "www.reddit.com/r/rust", "en.wikivoyage.org/wiki/Japan",
+]
+/// Memory in MB that the processes of the engine have for themselves, and the part of it in RAM.
+struct Used { reserved: u64, in_ram: u64, processes: u64 }
+
+pub fn Test.memory(mut t: Test) needs { std.Unsafe, win.Win, Os } {
+    let _ = t.until_shell()
+    let _ = t.skip_welcome()
+    let is_first = true
+    for address in LIVE_SITES {
+        if !is_first {
+            t.key(0x54)
+            t.key(0x4C)
+            let _ = t.until_start_field()
+        }
+        is_first = false
+        t.type_text("https://$address")
+        t.key(0x0D)
+        t.idle(9000)
+    }
+    t.idle(20_000)
+    t.say_asleep()
+    let first = t.engine_memory()
+    // Hidden pages shrink a little by themselves. That is not what sleep saves.
+    t.idle(60_000)
+    let before = t.engine_memory()
+    sleep.set_after(t.a, 10_000)
+    t.idle(60_000)
+    t.say_asleep()
+    let after = t.engine_memory()
+    say("      MB loaded, a minute later still awake, and a minute later asleep | private: ${first.reserved} ${before.reserved} ${after.reserved} | in RAM: ${first.in_ram} ${before.in_ram} ${after.in_ram}")
+    t.check("sleeping pages take less memory", after.in_ram < before.in_ram, "${before.in_ram} ${after.in_ram}")
+    t.shot("memory")
+}
+fn Test.say_asleep(t: Test) needs { std.Unsafe, win.Win, Os } {
+    let asleep: u64 = 0
+    let all: u64 = 0
+    for id in view.ids(t.a) {
+        if id == glub.SHELL { continue }
+        let .Some(v) = view.find(t.a, id) else { continue }
+        all += 1
+        if sleep.is_asleep(v) { asleep += 1 }
+    }
+    say("      ${all - asleep} pages awake, $asleep asleep")
+}
+fn Test.engine_memory(t: Test) -> Used needs { std.Unsafe, win.Win, Os } {
+    let env = com.query(glub.env(t.a), slot.ENV8_ID)
+    let list = com.number(env, slot.ENV8_GET_PROCESS_INFOS)
+    let used = Used { reserved: 0, in_ram: 0, processes: com.number(list, slot.PROCESSES_COUNT) & 0xFFFF_FFFF }
+    for i in 0..used.processes {
+        let to = win.Win.alloc(8)
+        win.store(to, 0, 0)
+        let _ = com.call2(list, slot.PROCESSES_GET_VALUE_AT_INDEX, i, to)
+        let one = win.load(to, 0)
+        win.Win.free(to)
+        let h = Os.open_process(0x1000, 0, (com.number(one, slot.PROCESS_PROCESS_ID) & 0xFFFF_FFFF).to_u32())
+        com.release(one)
+        // PROCESS_MEMORY_COUNTERS_EX2: its own size first, what is private in the tenth place, and what of that is in RAM.
+        let sizes: Vec<u64> = Vec.filled(12, 0)
+        sizes[0] = 96
+        if h != 0 && Os.memory_of(h, mut sizes, 96) != 0 {
+            used.reserved += sizes[9] >> 20
+            used.in_ram += sizes[10] >> 20
+        }
+        if h != 0 { let _ = win.Win.close_handle(h) }
+    }
+    com.release(list)
+    com.release(env)
+    say("      ${used.processes} processes")
+    used
+}

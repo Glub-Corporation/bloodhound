@@ -1,0 +1,503 @@
+/// Everything that changes the Workspaces. What does not exist (any more) is left alone. The functions that make a page
+/// give back its id, or "" when they made none.
+///
+/// `State.roots` and the `roots` of the Workspace in use always say the same.
+namespace trail
+
+const START_TITLE: str = "New window"
+
+// Finding things.
+
+// A trail can be thousands of pages deep, so these keep a list of what is left to visit and do not call themselves.
+
+fn push_all(mut left: Vec<str>, ids: Vec<str>) { for i in 0..ids.len() { left.push(ids[ids.len() - 1 - i].clone()) } }
+
+fn holds(nodes: std.Map<str, Node>, root: str, id: str) -> bool {
+    let left: Vec<str> = [root.clone()]
+    while left.try_pop() is .Some(at) {
+        if at == id { return true }
+        if nodes.get_view_str(at) is .Some(n) { push_all(mut left, n.children) }
+    }
+    false
+}
+/// The Workspace a page belongs to, or "".
+pub fn State.area_of(s: State, id: str) -> str {
+    for a in s.areas.values_view() { for r in a.roots { if holds(s.nodes, r, id) { return a.id.clone() } } }
+    ""
+}
+/// Whether a page is in this branch and not inside something folded up.
+fn shows(nodes: std.Map<str, Node>, root: str, id: str) -> bool {
+    let left: Vec<str> = [root.clone()]
+    while left.try_pop() is .Some(at) {
+        let .Some(n) = nodes.get_view_str(at) else { continue }
+        if at == id { return !n.is_folder }
+        if !n.is_collapsed { push_all(mut left, n.children) }
+    }
+    false
+}
+fn first_page(nodes: std.Map<str, Node>, ids: Vec<str>) -> str {
+    let left: Vec<str> = []
+    push_all(mut left, ids)
+    while left.try_pop() is .Some(at) {
+        let .Some(n) = nodes.get_view_str(at) else { continue }
+        if !n.is_folder { return at }
+        if !n.is_collapsed { push_all(mut left, n.children) }
+    }
+    ""
+}
+/// The page a Workspace was left on, or its first one when that is gone.
+fn best_page(a: Area, nodes: std.Map<str, Node>) -> str {
+    if a.is_collapsed { return "" }
+    if a.active != "" { for r in a.roots { if shows(nodes, r, a.active) { return a.active.clone() } } }
+    first_page(nodes, a.roots)
+}
+fn mend_areas(mut areas: std.Map<str, Area>, nodes: std.Map<str, Node>) {
+    areas.for_each_mut { _, mut a => a.active = best_page(a, nodes) }
+}
+fn add_branch(nodes: std.Map<str, Node>, root: str, mut out: Vec<str>) {
+    let left: Vec<str> = [root.clone()]
+    while left.try_pop() is .Some(at) {
+        let .Some(n) = nodes.get_view_str(at) else { continue }
+        push_all(mut left, n.children)
+        out.push(at)
+    }
+}
+
+// Going from one page or Workspace to another.
+
+/// Puts the tiles of the Workspace in use away and brings those of another.
+fn change_area(mut s: State, id: str) {
+    let tiles = std.mem.replace(mut s.tiles, Layout {})
+    let _ = s.areas.modify(s.active_area.clone()) { mut a => a.tiles = tiles.clone() }
+    s.active_area = id.clone()
+    if s.areas.get_view_str(id) is .Some(a) { s.tiles = a.tiles.clone() }
+}
+/// Makes a page the one in use, in its own Workspace. With "" there is none, and no tiles either.
+fn activate(mut s: State, id: str) {
+    if s.page(id).is_some() {
+        let area = s.area_of(id)
+        if area != "" {
+            let _ = s.areas.modify(area) { mut a => a.active = id.clone() }
+            if area != s.active_area { change_area(mut s, area) }
+        }
+        s.tiles.show(id)
+    } else {
+        s.tiles = Layout {}
+    }
+    s.active = id.clone()
+    s.nodes.for_each_mut { key, mut n => n.is_active = key == id }
+    if s.areas.get_view_str(s.active_area) is .Some(a) { s.roots = a.roots.clone() }
+}
+/// After tiles came or went: the page of the active tile is the one in use.
+fn activate_tile(mut s: State) {
+    let page = s.tiles.active_page()
+    activate(mut s, if s.page(page).is_some() { page } else { "" })
+}
+
+pub fn State.set_active_page(mut s: State, id: str) { if s.page(id).is_some() { activate(mut s, id) } }
+pub fn State.focus_pane(mut s: State, pane: str) {
+    if s.page(s.tiles.page_in(pane)).is_none() { return }
+    s.tiles.focus(pane)
+    activate(mut s, s.tiles.page_in(pane))
+}
+pub fn State.focus_tile(mut s: State, way: Way) { s.focus_pane(s.tiles.beside(way)) }
+
+/// Workspaces.
+pub fn State.add_area(mut s: State) -> str {
+    let id = "area-${s.next_area}"
+    s.areas.insert(id.clone(), Area { id: id.clone(), title: "Area ${s.next_area}", created_at: s.next_area })
+    s.area_ids.push(id.clone())
+    s.next_area += 1
+    change_area(mut s, id)
+    activate(mut s, "")
+    id
+}
+pub fn State.set_active_area(mut s: State, id: str) {
+    if id == s.active_area { return }
+    let page = if s.areas.get_view_str(id) is .Some(a) { best_page(a, s.nodes) } else { return }
+    let _ = s.areas.modify(id) { mut a => a.active = page.clone() }
+    change_area(mut s, id)
+    activate(mut s, page)
+}
+pub fn State.rename_area(mut s: State, id: str, title: str) {
+    let t = title.trim()
+    if t != "" { let _ = s.areas.modify(id) { mut a => a.title = t.clone() } }
+}
+/// Closes a Workspace with everything in it, but never the last one.
+pub fn State.delete_area(mut s: State, id: str) {
+    if s.area_ids.len() <= 1 { return }
+    let index = s.area_ids.index_of(id) ?? return
+    let was_active = s.active_area == id
+    let next = s.area_ids[if index == 0 { 1 } else { 0 }].clone()
+    // The Workspace shown next keeps its own tiles.
+    if was_active { change_area(mut s, next) }
+    let .Some(value) = s.areas.shift_remove(id) else { return }
+    s.area_ids.remove(index) ?? return
+
+    let gone: Vec<str> = []
+    for r in value.roots { add_branch(s.nodes, r, mut gone) }
+    let nodes: Vec<Node> = []
+    for g in gone { if s.nodes.get_cloned_str(g) is .Some(n) { nodes.push(n) } }
+    let stashed = take_out(mut s, gone)
+    remember(mut s.closed, Closed { title: value.title.clone(), nodes, area: .Some(ClosedArea { index, value }), stashed })
+
+    if was_active {
+        s.active = s.tiles.active_page()
+        if s.active == "" { if s.areas.get_view_str(s.active_area) is .Some(a) { s.active = a.active.clone() } }
+    }
+    activate_or_first(mut s)
+}
+/// Keeps the page in use when it is still there, and otherwise takes the first of the Workspace.
+fn activate_or_first(mut s: State) {
+    let id = s.active.clone()
+    if id == "" || !s.nodes.contains_str(id) {
+        if s.areas.get_view_str(s.active_area) is .Some(a) { id = first_page(s.nodes, a.roots) }
+    }
+    activate(mut s, id)
+}
+/// Takes pages out of the history, the tiles in use and the Stash, and gives back what was in the Stash.
+fn take_out(mut s: State, ids: Vec<str>) -> Vec<Stashed> {
+    let gone: std.Set<str> = std.Set.new()
+    for id in ids { let _ = gone.insert(id.clone()) }
+    s.nodes.for_each_mut { id, mut n =>
+        // `retain` is slow to drop pages with a picture.
+        if gone.contains_str(id) { n.preview = "" } else { n.children.retain { c => !gone.contains_str(c) } }
+    }
+    s.nodes.retain { id, _ => !gone.contains_str(id) }
+    s.areas.for_each_mut { _, mut a => a.roots.retain { r => !gone.contains_str(r) } }
+    mend_areas(mut s.areas, s.nodes)
+    s.tiles.repair(s.nodes)
+    let stashed: Vec<Stashed> = []
+    for e in s.stashed { if gone.contains_str(e.page) { stashed.push(e.clone()) } }
+    s.stashed.retain { e => !gone.contains_str(e.page) }
+    stashed
+}
+
+// Opening pages. `typed` is an address, a site, or words to search for.
+
+fn new_page(mut s: State, parent: str, url: str, title: str) -> str {
+    let id = "trail-${s.next_node}"
+    s.nodes.insert(id.clone(), Node { id: id.clone(), title: title.clone(), url: url.clone(), parent: parent.clone(), created_at: s.next_node })
+    s.next_node += 1
+    if parent == "" {
+        let _ = s.areas.modify(s.active_area.clone()) { mut a =>
+            put(mut a.roots, 0, id.clone())
+            a.active = id.clone()
+            a.is_collapsed = false
+        }
+    } else {
+        let _ = s.nodes.modify(parent) { mut n =>
+            n.children.push(id.clone())
+            n.is_collapsed = false
+        }
+    }
+    id
+}
+/// Opens a page where the active one is.
+pub fn State.open_page(mut s: State, typed: str) -> str {
+    let id = new_page(mut s, "", address.from_typed(typed, s.search), address.title(typed))
+    activate(mut s, id)
+    id
+}
+/// Opens a page that another one led to, in its place.
+pub fn State.open_child(mut s: State, parent: str, typed: str) -> str {
+    let id = s.add_child(parent, typed)
+    if id != "" { activate(mut s, id) }
+    id
+}
+/// The same, but the page in use stays. The new one has no tile yet.
+pub fn State.add_child(mut s: State, parent: str, typed: str) -> str {
+    if !s.nodes.contains_str(parent) { return "" }
+    new_page(mut s, parent, address.from_typed(typed, s.search), address.title(typed))
+}
+/// Opens a page in a new tile beside the active one.
+pub fn State.open_tile(mut s: State, typed: str, way: Way) -> str {
+    let id = new_page(mut s, "", address.from_typed(typed, s.search), address.title(typed))
+    s.tiles.add(id, way)
+    activate(mut s, id)
+    id
+}
+/// Opens a tile to type in.
+pub fn State.open_start(mut s: State, way: Way) -> str {
+    let id = new_page(mut s, "", search.home(s.search), START_TITLE)
+    let _ = s.nodes.modify(id) { mut n => n.is_start = true }
+    s.tiles.add(id, way)
+    activate(mut s, id)
+    id
+}
+/// Gives a page a tile beside the active one, or goes to the tile it has.
+pub fn State.place_page(mut s: State, id: str, way: Way) {
+    if s.page(id).is_none() { return }
+    if s.tiles.pane_of(id) == "" { s.tiles.add(id, way) }
+    activate(mut s, id)
+}
+
+// What a page says about itself.
+
+pub fn State.set_url(mut s: State, id: str, typed: str) {
+    if s.page(id).is_none() { return }
+    let url = address.from_typed(typed, s.search)
+    let _ = s.nodes.modify(id) { mut n =>
+        // A picture of the page before this one would be misleading if the new one never loads.
+        if n.url != url { n.preview = "" }
+        n.url = url.clone()
+        n.is_start = false
+    }
+}
+/// Makes it a tile to type in again.
+pub fn State.reset_to_start(mut s: State, id: str) {
+    if s.page(id).is_none() { return }
+    let url = search.home(s.search)
+    let _ = s.nodes.modify(id) { mut n =>
+        n.url = url.clone()
+        n.title = START_TITLE.clone()
+        n.has_own_title = false
+        n.favicon = ""
+        n.preview = ""
+        n.is_start = true
+    }
+}
+/// The title and the icon the page says, "" for one it did not say. False when that changes nothing.
+pub fn State.set_info(mut s: State, id: str, title: str, favicon: str) -> bool {
+    let .Some(n) = s.page(id) else { return false }
+    let t = title.trim()
+    if t == "" || n.has_own_title { t = n.title.clone() }
+    let icon = if favicon == "" { n.favicon.clone() } else { favicon.clone() }
+    if t == n.title && icon == n.favicon { return false }
+    s.nodes.modify(id) { mut n =>
+        n.title = t.clone()
+        n.favicon = icon.clone()
+    }
+}
+/// A new picture of the page, or "" for none. False when that changes nothing.
+pub fn State.set_preview(mut s: State, id: str, picture: str) -> bool {
+    let p = address.preview(picture)
+    let .Some(n) = s.page(id) else { return false }
+    if n.preview == p { return false }
+    s.nodes.modify(id) { mut n => n.preview = p.clone() }
+}
+pub fn State.toggle_landmark(mut s: State, id: str, now: i64) {
+    if s.page(id).is_none() { return }
+    let _ = s.nodes.modify(id) { mut n => n.landmark = if n.landmark.is_some() { .None } else { .Some(Landmark { pinned_at: now, tags: [] }) } }
+}
+
+// Tiles that close, move and go to the Stash. The page stays in the history.
+
+/// `by_page`: the page closed itself, as a sign-in window does. Nobody will want it back.
+pub fn State.close_pane(mut s: State, pane: str, by_page: bool) {
+    let page = s.tiles.page_in(pane)
+    let columns = s.tiles.pages()
+    let tiles = describe_tiles(s.tiles, [page.clone()])
+    if !s.tiles.remove(pane) { return }
+    if s.page(page) is .Some(n) {
+        if !by_page && !n.is_start { remember(mut s.closed, Closed { title: n.title.clone(), active: page, columns, tiles }) }
+    }
+    activate_tile(mut s)
+}
+
+/// Moves a page, with all it led to, to the front of another Workspace.
+fn move_branch(mut s: State, id: str, to: str) {
+    s.nodes.for_each_mut { key, mut n =>
+        n.children.retain { c => c != id }
+        if key == id { n.parent = "" }
+    }
+    s.areas.for_each_mut { key, mut a =>
+        a.roots.retain { r => r != id }
+        if key == to {
+            put(mut a.roots, 0, id.clone())
+            a.is_collapsed = false
+        }
+    }
+    mend_areas(mut s.areas, s.nodes)
+    // Without a page in use, the Workspace that is left opens on its first page next time.
+    let .Some(a) = s.areas.get_view_str(s.active_area) else { return }
+    if a.active == s.active || a.is_collapsed { return }
+    let first = first_page(s.nodes, a.roots)
+    let _ = s.areas.modify(s.active_area.clone()) { mut a => a.active = first.clone() }
+}
+/// Moves a tile to another Workspace, and goes there.
+pub fn State.move_tile(mut s: State, pane: str, to: str) {
+    let page = s.tiles.page_in(pane)
+    if s.page(page).is_none() || to == s.active_area || !s.areas.contains_str(to) { return }
+    move_branch(mut s, page, to)
+    let _ = s.tiles.remove(pane)
+    change_area(mut s, to)
+    s.tiles.add(page, .Right)
+    activate(mut s, page)
+}
+/// Puts a tile away. Gives back its id in the Stash, which is an older one when that address was there already.
+pub fn State.stash_pane(mut s: State, pane: str, id: str, now: i64) -> str {
+    let page = s.tiles.page_in(pane)
+    let url = if s.page(page) is .Some(n) { address.identity(n.url) } else { return "" }
+    if id == "" { return "" }
+    for e in s.stashed { if e.id == id { return "" } }
+    let _ = s.tiles.remove(pane)
+    let stashed = unique_stash(s.stashed, s.nodes)
+    let found = ""
+    for e in stashed { if s.page(e.page) is .Some(n) { if found == "" && address.identity(n.url) == url { found = e.id.clone() } } }
+    if found == "" {
+        found = id.clone()
+        stashed.push(Stashed { id: id.clone(), page, from: s.active_area.clone(), at: now })
+    }
+    s.stashed = stashed
+    activate_tile(mut s)
+    found
+}
+/// Opens a stashed page in a Workspace, and goes there.
+pub fn State.restore_stashed(mut s: State, id: str, to: str) {
+    let page = ""
+    for e in s.stashed { if e.id == id { page = e.page.clone() } }
+    if s.page(page).is_none() || !s.areas.contains_str(to) { return }
+    let from = s.area_of(page)
+    if from != "" && from != to { move_branch(mut s, page, to) }
+    if to != s.active_area { change_area(mut s, to) }
+    if s.tiles.pane_of(page) == "" { s.tiles.add(page, .Right) }
+    s.stashed.retain { e => e.id != id }
+    activate(mut s, page)
+}
+pub fn State.delete_stashed(mut s: State, id: str) {
+    let i = s.stashed.find_index({ e => e.id == id }) ?? return
+    let entry = s.stashed.remove(i) ?? return
+    let title = if s.nodes.get_view_str(entry.page) is .Some(n) { n.title.clone() } else { "Stashed page" }
+    remember(mut s.closed, Closed { title, stashed: [entry] })
+}
+
+// Taking pages out of the history, and bringing back what was closed.
+
+/// Removes something that never was a page, so there is nothing to bring back.
+pub fn State.forget_page(mut s: State, id: str) {
+    let parent = if s.nodes.get_view_str(id) is .Some(n) { n.parent.clone() } else { return }
+    let gone: Vec<str> = []
+    add_branch(s.nodes, id, mut gone)
+    let _ = take_out(mut s, gone)
+    if s.active == "" {
+        activate(mut s, "")
+        return
+    }
+    if !s.nodes.contains_str(s.active) && s.page(parent).is_some() { s.active = parent }
+    activate_or_first(mut s)
+}
+
+struct Kept { parent: str, children: Vec<str> = [] }
+struct Visit { id: str, parent: str }
+fn visit(mut left: Vec<Visit>, ids: Vec<str>, parent: str) {
+    for i in 0..ids.len() { left.push(Visit { id: ids[ids.len() - 1 - i].clone(), parent: parent.clone() }) }
+}
+/// Which of the pages under `ids` stay, with what hangs under each. Gives back those with none above them.
+fn keep(nodes: std.Map<str, Node>, ids: Vec<str>, stays: std.Set<str>, mut kept: std.Map<str, Kept>) -> Vec<str> {
+    let top: Vec<str> = []
+    let left: Vec<Visit> = []
+    visit(mut left, ids, "")
+    while left.try_pop() is .Some(v) {
+        let .Some(n) = nodes.get_view_str(v.id) else { continue }
+        if kept.contains_str(v.id) { continue }
+        if !stays.contains_str(v.id) {
+            visit(mut left, n.children, v.parent)
+            continue
+        }
+        visit(mut left, n.children, v.id)
+        if v.parent == "" { top.push(v.id.clone()) } else {
+            let _ = kept.modify(v.parent.clone()) { mut k => k.children.push(v.id.clone()) }
+        }
+        kept.insert(v.id.clone(), Kept { parent: v.parent.clone() })
+    }
+    top
+}
+/// Takes every other page out. One that stays moves up to the nearest page above it that also stays.
+fn keep_only(mut s: State, stays: std.Set<str>) {
+    let kept: std.Map<str, Kept> = std.Map.new()
+    let areas = std.mem.take(mut s.areas)
+    areas.for_each_mut { _, mut a =>
+        a.roots = keep(s.nodes, a.roots, stays, mut kept)
+        if !kept.contains_str(a.active) { a.active = "" }
+    }
+    s.areas = areas
+    if s.areas.get_view_str(s.active_area) is .Some(a) { s.roots = a.roots.clone() }
+    s.nodes.retain { id, _ => kept.contains_str(id) }
+    s.nodes.for_each_mut { id, mut n =>
+        if kept.get_view_str(id) is .Some(k) {
+            n.parent = k.parent.clone()
+            n.children = k.children.clone()
+        }
+    }
+}
+/// Forgets every closed page, and the pictures of the open ones. What was put away on purpose stays: the Stash,
+/// landmarks, notes and folders.
+pub fn State.clear_history(mut s: State) {
+    let stays: std.Set<str> = std.Set.new()
+    let _ = stays.insert(s.active.clone())
+    for e in s.stashed { let _ = stays.insert(e.page.clone()) }
+    for id in s.area_ids {
+        if s.tiles_of(id) is .Some(l) { for p in l.panes.values_view() { let _ = stays.insert(p.page.clone()) } }
+    }
+    for n in s.nodes.values_view() { if n.is_folder || n.landmark.is_some() || n.note != "" { let _ = stays.insert(n.id.clone()) } }
+    // Pictures first: `retain` takes seconds to drop thousands of pages that still have one.
+    s.nodes.for_each_mut { _, mut n => n.preview = "" }
+    keep_only(mut s, stays)
+    // They remember closed pages too, and could bring them back.
+    s.closed = []
+}
+
+/// Brings back what was closed last, and gives its title. Steps with nothing left to bring back are passed over.
+pub fn State.reopen_closed(mut s: State) -> Option<str> {
+    while s.closed.try_pop() is .Some(c) { if bring_back(mut s, c) { return .Some(c.title.clone()) } }
+    .None
+}
+fn bring_back(mut s: State, c: Closed) -> bool {
+    for n in c.nodes { if s.nodes.contains_str(n.id) { return false } }
+    if c.area is .Some(a) { if s.areas.contains_str(a.value.id) { return false } }
+    let has_place = c.area.is_some() || c.branch.is_some()
+    if !c.nodes.is_empty() && !has_place { return false }
+
+    let now = s.active_area.clone()
+    let area = now.clone()
+    let active = s.active.clone()
+    let is_changed = false
+    let tiles = s.tiles.clone()
+    let _ = s.areas.modify(now) { mut a => a.tiles = tiles.clone() }
+    for n in c.nodes { s.nodes.insert(n.id.clone(), n.clone()) }
+
+    if c.area is .Some(a) {
+        let value = a.value.clone()
+        value.tiles.repair(s.nodes)
+        area = value.id.clone()
+        active = value.tiles.active_page()
+        s.areas.insert(area.clone(), value)
+        put(mut s.area_ids, a.index, area.clone())
+        is_changed = true
+    }
+    if c.branch is .Some(b) && !c.nodes.is_empty() {
+        let root = c.nodes[0].id.clone()
+        if !s.nodes.modify(b.parent, { mut n => put(mut n.children, b.index, root.clone()) }) {
+            let _ = s.nodes.modify(root) { mut n => n.parent = "" }
+            let home = if s.areas.contains_str(b.area) { b.area.clone() } else { now.clone() }
+            let _ = s.areas.modify(home) { mut a => put(mut a.roots, b.index, root.clone()) }
+        }
+        is_changed = true
+    }
+    for t in c.tiles {
+        let home = if s.page(t.page).is_some() { s.area_of(t.page) } else { "" }
+        // It may be open again already, from the history map for example.
+        if home == "" || is_open(s.areas, t.page) { continue }
+        let _ = s.areas.modify(home) { mut a => put_back(mut a.tiles, t, c.columns) }
+        if active != c.active {
+            area = home
+            active = t.page.clone()
+        }
+        is_changed = true
+    }
+    let stashed = s.stashed.clone()
+    for e in c.stashed { if s.nodes.contains_str(e.page) { stashed.push(e.clone()) } }
+    stashed = unique_stash(stashed, s.nodes)
+    if !is_changed && stashed.len() == s.stashed.len() { return false }
+
+    s.stashed = stashed
+    s.active_area = area.clone()
+    if s.areas.get_view_str(area) is .Some(a) { s.tiles = a.tiles.clone() }
+    activate(mut s, active)
+    true
+}
+fn is_open(areas: std.Map<str, Area>, page: str) -> bool {
+    for a in areas.values_view() { if a.tiles.pane_of(page) != "" { return true } }
+    false
+}

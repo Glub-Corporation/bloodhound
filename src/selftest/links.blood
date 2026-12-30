@@ -1,0 +1,195 @@
+/// Links and files that another program opens in Glub.
+namespace glub.selftest
+
+
+const PDF: str = "%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj\n3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 300 200]/Contents 4 0 R/Resources<</Font<</F1 5 0 R>>>>>>endobj\n4 0 obj<</Length 44>>stream\nBT /F1 24 Tf 40 100 Td (A PDF on this PC) Tj ET\nendstream endobj\n5 0 obj<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>endobj\ntrailer<</Root 1 0 R>>\n%%EOF\n"
+/// The app puts nothing behind the name of a program that it cannot start.
+const NOT_STARTED: i32 = -1
+const NOT_ENDED: i32 = -2
+
+/// Everything that is started from here on sees only this place.
+pub fn set_place(root: str) needs { std.Unsafe, win.Win, Os } {
+    let given = com.lend(root)
+    let _ = Os.set_variable(win.wide("GLUB_TEST_PLACES"), given)
+    win.Win.free(given)
+}
+
+/// What another program does with a link. Some of these ask for `--uninstall`: should that ever be obeyed, it
+/// must not find a real Glub.
+fn click_link(data: str, args: Vec<str>) -> u64 needs { std.Unsafe, win.Win, Os } {
+    set_place("$data.nowhere")
+    let all: Vec<str> = ["--data-dir=$data"]
+    for a in args { all.push(a.clone()) }
+    win.launch(win.exe_path(), all, .None) ?? 0
+}
+fn has_ended(process: u64) -> bool needs { win.Win } { win.Win.wait(process, 0) != 0x102 }
+/// Waits for a program that was started here to end, and says with what.
+pub fn Test.ending(t: Test, process: u64, ms: u64) -> i32 needs { std.Unsafe, win.Win, Os } {
+    if process == 0 { return NOT_STARTED }
+    let code: u32 = 0
+    let ended = t.wait(ms) { => has_ended(process) }
+    if ended { let _ = Os.exit_code(process, mut code) } else { let _ = Os.stop_process(process, 9) }
+    let _ = win.Win.close_handle(process)
+    if ended { code.to_i32() } else { NOT_ENDED }
+}
+/// Starts Glub with these arguments while this window is open, and waits for it to end.
+fn Test.second_start(t: Test, args: Vec<str>) -> i32 needs { std.Unsafe, win.Win, Os } {
+    let code = t.ending(click_link(t.dir, args), 15_000)
+    t.idle(700)
+    code
+}
+fn Test.says(t: Test, part: str) -> bool needs { std.Unsafe, win.Win, Os } { t.wait(8000) { => t.notice().contains(part) } }
+
+/// Waits for the Glub with this data folder to end.
+pub fn Test.wait_until_closed(t: Test, data: str, ms: u64) -> bool needs { std.Unsafe, win.Win, Os } {
+    let lock = install.instance_lock(data)
+    let closed = t.wait(ms) { => win.Win.wait(lock, 0) != 0x102 }
+    let _ = win.Win.release_mutex(lock)
+    let _ = win.Win.close_handle(lock)
+    closed
+}
+
+/// `links`: only this.
+pub fn Test.links_alone(mut t: Test) needs { std.Unsafe, win.Win, Os } {
+    let _ = t.start_page("/target?x=1")
+    t.outside_links()
+}
+pub fn Test.outside_links(mut t: Test) needs { std.Unsafe, win.Win, Os } {
+    // The app holds this for as long as it runs; here the test is the app.
+    let lock = install.instance_lock(t.dir)
+    let _ = win.Win.wait(lock, 0)
+    t.opened_from_outside()
+    t.documents()
+    t.links_in_private_mode()
+    t.other_folders()
+    t.first_start_with_a_link()
+    let _ = win.Win.release_mutex(lock)
+    let _ = win.Win.close_handle(lock)
+}
+
+fn Test.opened_from_outside(mut t: Test) needs { std.Unsafe, win.Win, Os } {
+    let before = t.sources()
+    let link = t.url("/target?mail")
+
+    // --- a web address ---
+    let code = t.second_start(["--open", link.clone()])
+    let new = t.expect_page("/target?mail")
+    let ok = t.says("Opened from another app on the right: a.localhost")
+    t.shot("links-1-opened")
+    let after = t.sources()
+    let kept = before.split(" ").all({ s => after.contains(s) })
+    t.check("a link from another program opens in a page of its own", code == 0 && ok && kept, "$code ; $before ; $after")
+    let is_right = true
+    if t.page("/target?x=1") is .Some(old) { is_right = t.rect(new).left >= t.rect(old).right }
+    t.check("it is on the right of the page in use", is_right, show_rect(t.rect(new)))
+    let has_keys = t.wait(3000) { => if t.page("/target?mail") is .Some(v) { v.id == focused(t) } else { false } }
+    t.check("the new page has the keyboard", has_keys, "${focused(t)}")
+
+    // --- what it must not open ---
+    let before = t.sources()
+    let refused: Vec<(str, Vec<str>)> = [
+        ("an address that turns into options", ["--open", link, "--uninstall", "--silent"]),
+        ("a script", ["--open", "javascript:alert(1)"]),
+        ("a program", ["--open", r"C:\Windows\System32\cmd.exe"]),
+        ("a file on a network", ["--open", r"\\localhost\c$\a.html"]),
+    ]
+    for (what, args) in refused {
+        let code = t.second_start(args)
+        t.check("$what is not opened", code == 0 && t.sources() == before, "$code ; ${t.sources()}")
+    }
+    t.check("and Glub says that it did not", t.says("did not open that"), t.notice())
+    t.shot("links-2-refused")
+    let code = t.second_start([])
+    t.check("a second start without a link opens nothing", code == 0 && t.sources() == before, "$code ; ${t.sources()}")
+    let taken = open.hand_over(t.a.hwnd, "edge://settings")
+    t.idle(700)
+    t.check("a forged message from another program is refused on arrival", taken && t.sources() == before, "$taken ; ${t.sources()}")
+}
+
+fn Test.documents(mut t: Test) needs { std.Unsafe, win.Win, Os } {
+    let docs = files.join(t.dir, "My files ü")
+    files.make_dirs(docs)
+    put_file(files.join(docs, "first.html"), "<!doctype html><meta charset=utf-8><title>First file</title><body style='margin:0;font:20px sans-serif'><h1>A page on this PC</h1><a href='second.html' style='position:absolute;left:20px;top:100px;width:200px;height:40px;background:#cdf'>second</a>")
+    put_file(files.join(docs, "second.html"), "<!doctype html><title>Second file</title><h1>Second</h1>")
+    put_file(files.join(docs, "paper.pdf"), PDF)
+    let path = files.join(docs, "first.html")
+    // Windows does not care how the letter of a drive is written.
+    let _ = t.second_start(["--open", "${std.text.lower(path[0..1])}${path[1..path.len()]}"])
+    let first = t.expect_page("first.html")
+    t.check("a web page on this PC opens, named after its file", t.says("first.html") && t.text(first, "document.title") == "First file", t.notice())
+    t.click_page(first, 60.0, 120.0)
+    let second = t.wait(8000) { => t.page("second.html").is_some() }
+    t.check("a link between two files works", second, t.sources())
+    if t.page("second.html") is .Some(v) { let _ = com.call(v.wv, slot.WV_GO_BACK) }
+    let back = t.wait(8000) { => t.page("first.html").is_some() }
+    t.check("and so does Back", back, t.sources())
+    let _ = t.second_start(["--open", files.join(docs, "paper.pdf")])
+    let _ = t.expect_page("paper.pdf")
+    t.idle(2500)
+    t.shot("links-3-files")
+
+    let web = t.open("/target?website")
+    let _ = t.eval(web, "location.href=${js.quote(page.url(first))}")
+    t.idle(1200)
+    t.check("a website cannot go to a file", t.page("/target?website").is_some(), t.sources())
+}
+pub fn put_file(path: str, text: str) needs { win.Win } { let _ = try files.write(path, std.bytes.of_str(text)) }
+
+fn Test.links_in_private_mode(mut t: Test) needs { std.Unsafe, win.Win, Os } {
+    t.hold([VK_CONTROL, VK_SHIFT], 0x4E)
+    t.idle(1500)
+    let private = t.sources()
+    let _ = t.second_start(["--open", t.url("/target?secret")])
+    let ok = t.says("Ctrl+Shift+N leaves private mode")
+    t.shot("links-4-private")
+    t.check("a link never opens in private mode", ok && t.sources() == private && t.pages_hit("?secret").is_empty(), t.sources())
+    t.hold([VK_CONTROL, VK_SHIFT], 0x4E)
+    let ok = t.wait(10_000) { => t.page("/target?secret").is_some() }
+    t.check("it is in the Workspace afterwards", ok, t.sources())
+}
+
+/// Other data folders, and a restart.
+fn Test.other_folders(mut t: Test) needs { std.Unsafe, win.Win, Os } {
+    let mine = t.sources()
+    let other = "${t.dir}.other"
+    files.make_dirs(other)
+    let _ = files.copy(files.join(t.dir, "workspace-v1.json"), files.join(other, "workspace-v1.json"))
+    let child = click_link(other, ["--open", t.url("/target?elsewhere")])
+    let ok = t.wait(25_000) { => !t.pages_hit("?elsewhere").is_empty() }
+    t.idle(2500)
+    let w = open.window_of(other)
+    if w != 0 { shot_of(w, "links-5-cold-start") }
+    t.check("Glub opens the link it was started with, and leaves a Glub with other data alone", ok && w != 0 && w != t.a.hwnd && t.sources() == mine, "$ok ; $w ; ${t.sources()}")
+    if w == 0 {
+        let _ = t.ending(child, 0)
+    } else {
+        let _ = win.Win.post(w, window.RESTART, 0, 0)
+        let _ = t.ending(child, 20_000)
+        let _ = t.wait(20_000) { => open.window_of(other) != 0 && open.window_of(other) != w }
+        let again = open.window_of(other)
+        let _ = t.wait(15_000) { => t.pages_hit("?elsewhere").len() > 1 }
+        t.idle(2500)
+        if again != 0 { let _ = win.Win.post(again, 0x10, 0, 0) }
+        let _ = t.wait_until_closed(other, 20_000)
+        let saved = std.text.from_utf8_lossy((files.read(files.join(other, "workspace-v1.json")) ?? []).view_of())
+        let n = js.str(js.parse(saved), "serializedState").split("?elsewhere\"").len() - 1
+        t.check("a restart does not open it again", again != 0 && again != w && n == 1, "$again ; $n")
+    }
+    files.remove_tree(other)
+}
+
+fn Test.first_start_with_a_link(mut t: Test) needs { std.Unsafe, win.Win, Os } {
+    let new = "${t.dir}.new-user"
+    let child = click_link(new, ["--open", t.url("/target?first")])
+    let _ = t.wait(20_000) { => open.window_of(new) != 0 }
+    let w = open.window_of(new)
+    t.idle(5000)
+    if w != 0 {
+        shot_of(w, "links-6-welcome")
+        let _ = win.Win.post(w, 0x10, 0, 0)
+    }
+    t.check("behind the welcome card a link waits", w != 0 && t.pages_hit("?first").is_empty(), "$w")
+    let _ = t.wait_until_closed(new, 20_000)
+    let _ = t.ending(child, 5000)
+    files.remove_tree(new)
+}

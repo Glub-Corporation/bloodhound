@@ -1,0 +1,70 @@
+namespace keys
+
+fn key(s: str) -> commands.Key {
+    let k = commands.Key { name: "" }
+    let at: u64 = 0
+    while s.len() - at > 2 && s.byte(at + 1) == '-' {
+        match s.byte(at) {
+            'C' => k.ctrl = true
+            'A' => k.alt = true
+            _ => k.shift = true
+        }
+        at += 2
+    }
+    k.name = s[at..s.len()].clone()
+    k
+}
+fn takes(s: str, m: Mode) -> bool { shortcut(key(s), m) }
+
+test "plain keys follow the mode" {
+    for k in ["j", "f", "i", "t", "S-T", "S-F", "S-H", "S-R", "S-B", "Escape", " ", "/", "Tab"] { assert takes(k, .Normal) }
+    for k in ["a", "b", "z", "q", "1", "Enter", "ArrowDown", "S-J"] { assert !takes(k, .Normal) }
+    for k in ["j", "f", " ", "Tab", "Enter", "Backspace"] { assert !takes(k, .Insert) }
+    assert takes("Escape", .Insert)
+    for k in ["j", "Escape", "Enter"] { assert !takes(k, .Passthrough) }
+    for k in ["a", "7", "Backspace", "Tab"] { assert takes(k, .Hints) }
+    assert !takes("Enter", .Hints)
+    assert takes("ArrowDown", .CenterNavigator)
+    assert !takes("ArrowLeft", .CenterNavigator)
+    assert takes("h", .TileDirection)
+    assert !takes("S-H", .TileDirection)
+    assert takes("n", .MindMap)
+    assert !takes("n", .TileOverview)
+    assert takes("x", .TileOverview)
+}
+
+test "modified keys work everywhere except undo while typing" {
+    for m in [Mode.Normal, Mode.Insert, Mode.Passthrough] {
+        for k in ["C-f", "C-k", "C-l", "A-h", "C-A-j", "A-S-L", "A-Enter", "A-w", "A-m", "A-S-M", "C-S-M", "C-A-m", "C-S-T"] { assert takes(k, m) }
+        for k in ["C-c", "C-v", "C-a", "C-w", "A-F4", "C-S-ArrowLeft", "C-S-L", "A-S-w", "C-t"] { assert !takes(k, m) }
+    }
+    assert takes("C-z", .Normal)
+    assert !takes("C-z", .Insert)
+    assert !takes("C-z", .Passthrough)
+}
+
+test "only alt p answers a site" {
+    assert permission_shortcut(key("A-p"))
+    for k in ["p", "S-P", "C-p", "C-A-p", "A-S-P", "A-o"] { assert !permission_shortcut(key(k)) }
+}
+
+test "settings and private mode are caught on pages" {
+    assert page_shortcut(key("C-,"))
+    assert page_shortcut(key("C-S-N"))
+    for k in [",", "C-n", "S-N", "C-A-,"] { assert !page_shortcut(key(k)) }
+}
+
+test "the keys of Windows get their names" {
+    provide { std.Unsafe } { provide { win.Win } {
+        let s: Vec<u8> = Vec.filled(256, 0)
+        assert from_vk(0x4A, 0x24, s) == key("j")
+        s[SHIFT] = 0x80
+        assert from_vk(0x54, 0x14, s) == key("S-T")
+        s[SHIFT] = 0
+        s[CONTROL] = 0x80
+        assert from_vk(0x4B, 0x25, s) == key("C-k")
+        s[MENU] = 0x80
+        assert from_vk(0x25, 0x4B, s) == key("C-A-ArrowLeft")
+        assert from_vk(0x4A, 0x24, s) == key("C-A-j")
+    } }
+}

@@ -1,0 +1,86 @@
+namespace help_panel.tests
+
+fn key(name: str) -> commands.Key { commands.Key { name: name.clone() } }
+fn opened(from: commands.Context) -> face.State {
+    let s = face.new_state()
+    s.is_ready = true
+    s.back_to = from
+    s.panel = .Help
+    help_panel.open(mut s)
+    s
+}
+fn scene(s: face.State) -> ui.Scene<face.Msg> {
+    let w = ui.Scene.open<face.Msg>(1024, s.wide, s.high)
+    w.prefer(.Instant)
+    w
+}
+fn panel() -> ui.Id { ui.Id.root().child("glub").child("help").child("middle").child("panel") }
+fn area() -> ui.Id { panel().child("body").child("list").child("area") }
+
+test "it is about the place it was opened from" {
+    assert opened(.Normal).help.context == .Normal
+    let s = opened(.TileOverview)
+    assert help_text.groups(s.help.context).heading() == "Window Overview controls"
+}
+test "J, K and the arrows scroll, and Escape closes" {
+    let s = opened(.TileOverview)
+    assert help_panel.key(mut s, key("j"))
+    assert s.look.seen.ahead == 72.0
+    assert help_panel.key(mut s, key("ArrowUp"))
+    assert help_panel.key(mut s, key("k"))
+    assert s.look.seen.ahead == -72.0
+    assert help_panel.key(mut s, key("Escape"))
+}
+test "T starts the tour, but not in private mode" {
+    let s = opened(.Normal)
+    assert help_panel.key(mut s, key("t"))
+    let hidden = opened(.Normal)
+    hidden.private = "private-1"
+    assert !help_panel.key(mut hidden, key("t"))
+}
+test "a long list scrolls in a low window, and never past its ends" {
+    let s = opened(.Normal)
+    s.wide = 920.0
+    s.high = 620.0
+    let w = scene(s)
+    screen_tests.frames(mut w, mut s)
+    let all = w.rect_of(panel()) ?? ui.Rect.zero()
+    assert all.h > 0.0 && all.h <= s.high * 0.9 + 0.5
+    // The keys along the bottom are in the panel, and not below it.
+    let bottom = w.rect_of(panel().child("bottom")) ?? ui.Rect.zero()
+    assert bottom.h > 40.0 && bottom.y + bottom.h <= all.y + all.h + 0.1
+    let _ = help_panel.key(mut s, key("j"))
+    screen_tests.frames(mut w, mut s)
+    assert w.scroll_of(area()) == 72.0
+    let _ = help_panel.key(mut s, key("k"))
+    let _ = help_panel.key(mut s, key("k"))
+    screen_tests.frames(mut w, mut s)
+    assert w.scroll_of(area()) == 0.0
+    assert s.look.seen.ahead == 0.0
+}
+test "every list is as high as it needs in a large window" {
+    for from in [commands.Context.Normal, .TileOverview, .Find, .CenterNavigator] {
+        let s = opened(from)
+        s.wide = 1920.0
+        s.high = 1200.0
+        let w = scene(s)
+        screen_tests.frames(mut w, mut s)
+        let range = w.scroll_range_of(area())
+        assert range is .Some(r) && r.most <= 0.5
+    }
+}
+test "nothing in it is a stop for Tab" {
+    let s = opened(.Normal)
+    let w = scene(s)
+    screen_tests.frames(mut w, mut s)
+    assert screen_tests.tab(mut w, mut s).is_none()
+}
+test "the key of the tour can be clicked where it stands" {
+    let s = opened(.Normal)
+    let w = scene(s)
+    screen_tests.frames(mut w, mut s)
+    let bottom = panel().child("bottom")
+    let press = w.rect_of(bottom.child("tour").child("press")) ?? ui.Rect.zero()
+    let shown = w.rect_of(bottom.child("keys").child("in").index(2)) ?? ui.Rect.zero()
+    assert shown.w > 0.0 && std.f32.abs(press.x - shown.x) < 1.5 && press.w >= shown.w - 1.5
+}

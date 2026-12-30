@@ -1,0 +1,375 @@
+/// What a key means, for where the user is.
+namespace commands
+
+/// Named as the browser names keys: `j`, `J`, `ArrowDown`, `Enter`, and a space for the space bar.
+@derive(Eq)
+pub struct Key { name: str, ctrl: bool = false, shift: bool = false, alt: bool = false, meta: bool = false, is_repeat: bool = false }
+
+/// What the keys are for at the moment. `MindMap` is the view of all Workspaces, `TileOverview` that of the open tiles.
+@derive(Copy, Eq, Show)
+pub enum Context { Normal, Insert, Hints, CenterNavigator, TileDirection, TileOverview, MindMap, Find, Help, History }
+
+@derive(Copy, Eq)
+pub enum Scroll { Up, Down, Left, Right, PageDown, PageUp, HalfDown, HalfUp }
+@derive(Copy, Eq)
+pub enum Edge { Top, Bottom, Left, Right }
+@derive(Copy, Eq)
+pub enum Zoom { In, Out, Reset }
+/// What gets letters: links, which open in a tile, or buttons and fields, which are used on the page itself.
+@derive(Copy, Eq)
+pub enum Target { Action, TileSpawn }
+
+@derive(Copy, Eq)
+pub enum Command {
+    ToggleHelp
+    ToggleSettings
+    TogglePrivateMode
+    ToggleHistory
+    ToggleDownloads
+    OpenSiteControls
+    /// Escape: takes back one step.
+    CloseSurface
+    FocusBrowser
+    OpenCenterNavigator
+    OpenCenterSearch
+    OpenMonitorPicker
+    OpenUrl
+    SearchInTile
+    StartRootTile
+    ReopenClosed
+    NewArea
+    RenameWorkspace
+    Scroll(Scroll)
+    ScrollTo(Edge)
+    BrowserBack
+    BrowserForward
+    Reload
+    ToggleReader
+    ToggleSiteBlocking
+    OpenFind
+    FindNext
+    FindPrevious
+    StartHints(Target)
+    ChooseTileDirection(trail.Way)
+    OpenTileSpawnInCurrent
+    FocusTile(trail.Way)
+    SwapTile(trail.Way)
+    ResizeTile(trail.Way)
+    CloseActiveTile
+    CloseOverviewTile
+    StartOverviewTileMove
+    StashOverviewTile
+    ToggleOverviewLayoutEditing
+    ResetTileSizes
+    ToggleTileFullscreen
+    ToggleMute
+    ToggleMuteOthers
+    ToggleTileOverview
+    ZoomOverviewIn
+    ZoomOverviewOut
+    MoveMindMapSelection(trail.Way)
+    ActivateMindMapSelection
+    ToggleOverviewLandmark
+    OpenOverviewSearch
+    CreateMindMapBranch
+    FocusMindMapRoot
+    ToggleWorkspaceStash
+    ToggleStashFocus
+    MoveOverviewSelection(trail.Way)
+    ActivateOverviewSelection
+    NextPage
+    PreviousPage
+    NavigateUpPath
+    Zoom(Zoom)
+    /// A capital letter or a digit, as a byte.
+    HintInput(u8)
+    HintBackspace
+    SwitchHints
+}
+
+/// The command of a key. `waiting` is the first key of a pair such as `gg`, or "".
+pub fn read(k: Key, context: Context, mut waiting: str) -> Option<Command> {
+    let first = std.mem.take(mut waiting)
+    let everywhere = global(k)
+    if everywhere.is_some() { return everywhere }
+    if k.name == "Escape" { return .Some(if context == .Insert { .FocusBrowser } else { .CloseSurface }) }
+    match context {
+        .Normal => browsing(k, first, mut waiting)
+        // The rest is for the page. With Alt nothing waits for a second key.
+        .Insert => if k.alt && !k.meta { browsing(k, "", mut waiting) } else { .None }
+        .Hints => hinting(k)
+        .TileDirection => choosing(k)
+        .TileOverview => in_tiles(k)
+        .MindMap => in_workspaces(k)
+        .Find => if k.name != "Enter" { .None } else if k.shift { .Some(.FindPrevious) } else { .Some(.FindNext) }
+        .CenterNavigator | .Help | .History => .None
+    }
+}
+
+fn global(k: Key) -> Option<Command> {
+    if !k.ctrl { return .None }
+    match std.text.ascii_lower_str(k.name) {
+        "/" | "?" => return .Some(.ToggleHelp)
+        "," => return .Some(.ToggleSettings)
+        "n" if k.shift => return .Some(.TogglePrivateMode)
+        "h" if !k.alt && !k.shift => return .Some(.ToggleHistory)
+        "k" => return .Some(.OpenCenterSearch)
+        "m" if k.alt || k.shift => return .Some(.OpenMonitorPicker)
+        _ => {}
+    }
+    if k.alt && !k.meta && !k.shift && way_of(k.name) is .Some(way) { return .Some(.SwapTile(way)) }
+    match std.text.ascii_lower_str(k.name) {
+        "f" => .Some(.OpenFind)
+        "l" if !k.shift => .Some(.OpenUrl)
+        // Ctrl+Z belongs to the text while the caret is in a field, so there is a second key that always works.
+        "z" => .Some(.ReopenClosed)
+        "t" if k.shift => .Some(.ReopenClosed)
+        _ => .None
+    }
+}
+
+/// H J K L and the arrows.
+pub fn way_of(name: str) -> Option<trail.Way> {
+    match name {
+        "h" | "H" | "ArrowLeft" => .Some(.Left)
+        "l" | "L" | "ArrowRight" => .Some(.Right)
+        "k" | "K" | "ArrowUp" => .Some(.Up)
+        "j" | "J" | "ArrowDown" => .Some(.Down)
+        _ => .None
+    }
+}
+
+fn muting(k: Key) -> Option<Command> {
+    if !k.alt || k.ctrl || k.meta || k.name != "m" && k.name != "M" { return .None }
+    .Some(if k.shift { .ToggleMuteOthers } else { .ToggleMute })
+}
+
+fn browsing(k: Key, first: str, mut waiting: str) -> Option<Command> {
+    let sound = muting(k)
+    if sound.is_some() { return sound }
+    if k.alt && !k.ctrl && !k.meta {
+        if way_of(k.name) is .Some(way) { return .Some(if k.shift { .ResizeTile(way) } else { .FocusTile(way) }) }
+        if k.shift { return .None }
+        return match k.name {
+            "w" | "W" => .Some(.CloseActiveTile)
+            "Enter" => .Some(.ToggleTileFullscreen)
+            "=" => .Some(.ResetTileSizes)
+            _ => .None
+        }
+    }
+    if k.alt || k.ctrl || k.meta { return .None }
+
+    if first != "" {
+        return match "$first${k.name}" {
+            "gg" => .Some(.ScrollTo(.Top))
+            "gu" => .Some(.NavigateUpPath)
+            "[[" => .Some(.PreviousPage)
+            "]]" => .Some(.NextPage)
+            _ => .None
+        }
+    }
+    match k.name {
+        "g" | "[" | "]" => {
+            waiting = k.name.clone()
+            .None
+        }
+        "h" => .Some(.BrowserBack)
+        "l" => .Some(.BrowserForward)
+        "r" => .Some(.Reload)
+        "R" => .Some(.ToggleReader)
+        "j" => .Some(.Scroll(.Down))
+        "k" => .Some(.Scroll(.Up))
+        "d" => .Some(.Scroll(.HalfDown))
+        "u" => .Some(.Scroll(.HalfUp))
+        " " => .Some(.Scroll(if k.shift { .PageUp } else { .PageDown }))
+        "G" => .Some(.ScrollTo(.Bottom))
+        "0" => .Some(.ScrollTo(.Left))
+        "$$" => .Some(.ScrollTo(.Right))
+        "/" => .Some(.OpenFind)
+        "n" => .Some(.FindNext)
+        "N" => .Some(.FindPrevious)
+        // Shift+F was the key for links once, and nothing else has it.
+        "f" | "F" => .Some(.StartHints(.TileSpawn))
+        "i" => .Some(.StartHints(.Action))
+        "H" => .Some(.ToggleHistory)
+        "B" => .Some(.ToggleSiteBlocking)
+        "t" => .Some(.StartRootTile)
+        "o" => .Some(.SearchInTile)
+        "+" => .Some(.Zoom(.In))
+        "-" => .Some(.Zoom(.Out))
+        "=" => .Some(.Zoom(.Reset))
+        _ => opening(k)
+    }
+}
+
+/// The capitals that open the same thing from a page and from both overviews.
+fn opening(k: Key) -> Option<Command> {
+    match k.name {
+        "T" => .Some(.OpenCenterNavigator)
+        "D" => .Some(.ToggleDownloads)
+        "W" => .Some(.ToggleTileOverview)
+        _ => .None
+    }
+}
+
+fn hinting(k: Key) -> Option<Command> {
+    if k.name == "Backspace" { return .Some(.HintBackspace) }
+    if k.name == "Tab" { return .Some(.SwitchHints) }
+    if k.name.len() != 1 { return .None }
+    let b = std.text.ascii_upper(k.name.byte(0))
+    if std.text.is_ascii_alpha(b) || std.text.is_ascii_digit(b) { .Some(.HintInput(b)) } else { .None }
+}
+
+fn choosing(k: Key) -> Option<Command> {
+    if k.alt || k.ctrl || k.meta || k.shift { return .None }
+    if k.name == "Enter" { return .Some(.OpenTileSpawnInCurrent) }
+    if way_of(k.name) is .Some(way) { .Some(.ChooseTileDirection(way)) } else { .None }
+}
+
+fn in_tiles(k: Key) -> Option<Command> {
+    let sound = muting(k)
+    if sound.is_some() { return sound }
+    let opened = opening(k)
+    if opened.is_some() { return opened }
+    let way = way_of(k.name)
+    if k.ctrl || k.meta || k.alt && k.shift { return .None }
+    if k.shift || k.alt {
+        let .Some(to) = way else { return .None }
+        return .Some(if k.shift { .SwapTile(to) } else { .ResizeTile(to) })
+    }
+    if way is .Some(to) { return .Some(.MoveOverviewSelection(to)) }
+    match std.text.ascii_lower_str(k.name) {
+        "-" => .Some(.ZoomOverviewOut)
+        "+" | "=" => .Some(.ZoomOverviewIn)
+        "x" | "delete" | "backspace" => .Some(.CloseOverviewTile)
+        "m" => .Some(.StartOverviewTileMove)
+        "s" => .Some(.StashOverviewTile)
+        "e" => .Some(.ToggleOverviewLayoutEditing)
+        "0" => .Some(.ResetTileSizes)
+        "enter" => .Some(.ActivateOverviewSelection)
+        "/" => .Some(.OpenOverviewSearch)
+        "p" => .Some(.ToggleOverviewLandmark)
+        "i" => .Some(.OpenSiteControls)
+        _ => .None
+    }
+}
+
+fn in_workspaces(k: Key) -> Option<Command> {
+    if k.alt || k.ctrl || k.meta { return .None }
+    let opened = opening(k)
+    if opened.is_some() { return opened }
+    if way_of(k.name) is .Some(way) { return .Some(.MoveMindMapSelection(way)) }
+    match std.text.ascii_lower_str(k.name) {
+        "-" => .Some(.ZoomOverviewOut)
+        "=" => .Some(.ZoomOverviewIn)
+        "+" => .Some(.FocusMindMapRoot)
+        "enter" => .Some(.ActivateMindMapSelection)
+        "/" => .Some(.OpenOverviewSearch)
+        "p" => .Some(.ToggleOverviewLandmark)
+        "n" => .Some(.CreateMindMapBranch)
+        "a" => .Some(.NewArea)
+        "r" => .Some(.RenameWorkspace)
+        "c" => .Some(.ToggleWorkspaceStash)
+        "s" => .Some(.ToggleStashFocus)
+        "x" | "delete" | "backspace" => .Some(.CloseOverviewTile)
+        _ => .None
+    }
+}
+
+// ---------- who gets a key ----------
+
+/// Where the user is when a key is pressed.
+@derive(Copy)
+pub struct Where {
+    context: Context
+    /// A dialog has the keyboard. Commands wait until it closes, except Escape and `closing`.
+    is_held: bool = false
+    /// The key that opened a dialog also closes it.
+    closing: Option<Command> = .None
+    /// The caret is in one of Glub's own fields.
+    is_typing: bool = false
+    /// There is a page in use.
+    has_page: bool = true
+}
+
+@derive(Copy, Eq)
+pub enum Press {
+    /// No command. A key that the window had already taken is gone then.
+    Nothing
+    /// Page Control reads this key itself.
+    ForNavigator
+    Run(Command)
+}
+
+/// Remembers the first key of a pair.
+pub struct Keys { waiting: str = "" }
+
+/// A key that the window took before anything in it could see it.
+pub fn Keys.taken(mut s: Keys, k: Key, at: Where) -> Press {
+    if at.is_held && k.name != "Escape" && !is_closing(k, at.closing) {
+        s.waiting = ""
+        return .Nothing
+    }
+    let c = read(k, at.context, mut s.waiting)
+    // These two work over Page Control too.
+    if at.context == .CenterNavigator && !(c is .Some(.ReopenClosed | .OpenMonitorPicker)) { return .ForNavigator }
+    run(c, at.has_page)
+}
+
+/// A key that went to Glub's own interface, where nothing used it.
+pub fn Keys.unused(mut s: Keys, k: Key, at: Where) -> Press {
+    if at.is_held && k.name != "Escape" {
+        s.waiting = ""
+        return .Nothing
+    }
+    if at.is_typing { return .Nothing }
+    run(read(k, at.context, mut s.waiting), at.has_page)
+}
+
+fn run(c: Option<Command>, has_page: bool) -> Press {
+    let .Some(command) = c else { return .Nothing }
+    if has_page || !needs_page(command) { .Run(command) } else { .Nothing }
+}
+
+fn is_closing(k: Key, closing: Option<Command>) -> bool {
+    // Letters alone belong to the dialog.
+    if !k.ctrl || closing.is_none() { return false }
+    let waiting = ""
+    read(Key { alt: false, meta: false, ..k.clone() }, .Normal, mut waiting) == closing
+}
+
+fn needs_page(c: Command) -> bool {
+    match c {
+        .Scroll(_) | .ScrollTo(_) | .Zoom(_) | .StartHints(_) | .HintInput(_) | .HintBackspace | .SwitchHints => true
+        .BrowserBack | .BrowserForward | .Reload | .NextPage | .PreviousPage | .NavigateUpPath => true
+        .ToggleReader | .ToggleSiteBlocking | .OpenSiteControls | .OpenFind | .FindNext | .FindPrevious => true
+        .FocusTile(_) | .SwapTile(_) | .ResizeTile(_) | .ResetTileSizes | .ToggleTileFullscreen | .CloseActiveTile => true
+        .OpenTileSpawnInCurrent | .StashOverviewTile | .ToggleOverviewLandmark | .OpenOverviewSearch => true
+        .ToggleMute | .ToggleMuteOthers => true
+        _ => false
+    }
+}
+
+/// What is said in the corner after a command: what it did, and its key.
+@derive(Eq)
+pub struct Hud { action: str, combo: str, shown_for: i64 = HUD_TIME }
+/// In milliseconds.
+pub const HUD_TIME: i64 = 1400
+
+pub fn hud(c: Command) -> Option<Hud> {
+    let said: [str; 2] = match c {
+        .SwapTile(_) => ["Swap tile with neighbor", "Ctrl+Alt+HJKL"]
+        .OpenCenterSearch => ["Search pages", "Ctrl+K"]
+        .OpenCenterNavigator => ["Open Page Control", "T"]
+        .ToggleTileOverview => ["Change spatial view", "W"]
+        .OpenMonitorPicker => ["Move and resize Glub", "Ctrl+Shift+M"]
+        .OpenUrl => ["Open URL", "Ctrl+L"]
+        .StartRootTile => ["New search tile", "t"]
+        .ToggleHelp => ["Keyboard controls", "Ctrl+?"]
+        .ToggleHistory => ["Browsing history", "H | Ctrl+H"]
+        .ToggleSettings => ["Settings", "Ctrl+,"]
+        .TogglePrivateMode => ["Toggle private mode", "Ctrl+Shift+N"]
+        _ => return .None
+    }
+    .Some(Hud { action: said[0].clone(), combo: said[1].clone() })
+}

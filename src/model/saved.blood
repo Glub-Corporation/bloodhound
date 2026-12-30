@@ -1,0 +1,747 @@
+/// The Workspaces as they are saved. Somebody may go back to an older Glub, so it has to be able to read what is
+/// written here, and what any older one has written is read here.
+namespace saved
+
+/// Whole numbers above this were not exact in earlier versions, so ids stay below it.
+const MAX_NUMBER: i64 = 9_007_199_254_740_991
+const MAX_CLOSED: u64 = 25
+const MAX_PICTURE: u64 = 120_000
+/// Everything is written after every change, so the pictures in it must stay a modest size.
+const MAX_PICTURES: u64 = 2_000_000
+
+// Writing
+
+/// JSON that is being written. It can be several megabytes, so all of it goes straight into one buffer.
+struct Out { b: std.bytes.Bytes }
+fn new_out(size: u64) -> Out {
+    let b = std.bytes.Bytes.with_capacity(size)
+    b.push_byte('{')
+    Out { b }
+}
+fn Out.next(mut o: Out) {
+    let last = o.b.byte(o.b.len() - 1)
+    if last != '{' && last != '[' { o.b.push_byte(',') }
+}
+fn Out.key(mut o: Out, key: str) {
+    o.next()
+    std.json.push_str(mut o.b, key)
+    o.b.push_byte(':')
+}
+fn Out.text(mut o: Out, key: str, s: str) { o.key(key); std.json.push_str(mut o.b, s) }
+/// A text that older versions expect to be `null` when there is none.
+fn Out.or_null(mut o: Out, key: str, s: str) { if s == "" { o.raw(key, "null") } else { o.text(key, s) } }
+fn Out.raw(mut o: Out, key: str, s: str) { o.key(key); o.b.push_str(s) }
+fn Out.int(mut o: Out, key: str, n: i64) { o.key(key); o.b.push_i64(n) }
+fn Out.flag(mut o: Out, key: str, on: bool) { o.raw(key, if on { "true" } else { "false" }) }
+/// The size of a tile, which is only written when somebody changed it.
+fn Out.share(mut o: Out, key: str, n: f64) { if n != 1.0 { o.raw(key, std.json.encode(n)) } }
+fn Out.texts(mut o: Out, key: str, items: [str]) {
+    o.list(key)
+    for s in items { o.next(); std.json.push_str(mut o.b, s) }
+    o.b.push_byte(']')
+}
+fn Out.object(mut o: Out, key: str) { o.raw(key, "{") }
+fn Out.list(mut o: Out, key: str) { o.raw(key, "[") }
+/// An object in a list.
+fn Out.item(mut o: Out) { o.next(); o.b.push_byte('{') }
+fn Out.end(mut o: Out) { o.b.push_byte('}') }
+fn Out.end_list(mut o: Out) { o.b.push_byte(']') }
+
+pub fn write(s: trail.State) -> str {
+    let o = new_out(200_000)
+    o.object("areas")
+    for a in s.areas.values_view() {
+        o.object(a.id)
+        // The one in use has what it holds in the state itself.
+        if a.id == s.active_area { area(mut o, a, s.roots, s.active, s.tiles) } else {
+            area(mut o, a, a.roots, a.active, a.tiles)
+        }
+        o.end()
+    }
+    o.end()
+    o.texts("areaIds", s.area_ids)
+    o.text("activeAreaId", s.active_area)
+    o.int("nextAreaNumber", s.next_area)
+    o.or_null("activeNodeId", s.active)
+    o.int("nextNodeNumber", s.next_node)
+    if s.shelf is .Some(x) { shelf(mut o, x) }
+    o.texts("linkBehaviorExclusions", s.excluded)
+    stashed(mut o, s.stashed)
+    tiles(mut o, s.tiles)
+    o.object("nodes")
+    let keeps = kept_pictures(s.nodes.values_view())
+    for i in 0..s.nodes.len() {
+        let n: view trail.Node = s.nodes.values_view()[i]
+        o.object(n.id)
+        node(mut o, n, keeps[i])
+        o.end()
+    }
+    o.end()
+    o.texts("rootIds", s.roots)
+    o.list("closed")
+    for c in s.closed { o.item(); closed(mut o, c); o.end() }
+    o.end_list()
+    o.end()
+    o.b.into_str() ?? ""
+}
+
+fn area(mut o: Out, a: trail.Area, roots: [str], active: str, layout: trail.Layout) {
+    o.text("id", a.id)
+    o.text("title", a.title)
+    o.or_null("icon", a.icon)
+    o.texts("rootIds", roots)
+    o.or_null("activeNodeId", active)
+    o.flag("isCollapsed", a.is_collapsed)
+    o.int("createdAt", a.created_at)
+    tiles(mut o, layout)
+    if a.import != "" { o.text("importId", a.import) }
+}
+fn tiles(mut o: Out, l: trail.Layout) {
+    o.object("tileLayout")
+    o.or_null("activePaneId", l.active)
+    o.texts("columnIds", l.order)
+    o.object("columns")
+    for c in l.columns.values_view() {
+        o.object(c.id)
+        o.or_null("activePaneId", c.active)
+        o.text("id", c.id)
+        o.texts("paneIds", c.panes)
+        o.share("widthWeight", c.width)
+        o.end()
+    }
+    o.end()
+    o.int("nextPaneNumber", l.next)
+    o.object("panes")
+    for p in l.panes.values_view() {
+        o.object(p.id)
+        o.int("createdAt", p.created_at)
+        o.text("id", p.id)
+        o.text("trailId", p.page)
+        o.share("heightWeight", p.height)
+        o.end()
+    }
+    o.end()
+    o.end()
+}
+fn node(mut o: Out, n: trail.Node, keeps_picture: bool) {
+    o.text("id", n.id)
+    o.text("kind", if n.is_folder { "folder" } else { "page" })
+    if n.is_folder { o.raw("url", "null") } else { o.text("url", n.url) }
+    o.text("title", n.title)
+    o.text("titleSource", if n.has_own_title { "custom" } else { "metadata" })
+    o.text("note", n.note)
+    o.or_null("favicon", if n.is_folder { "" } else { n.favicon })
+    o.or_null("icon", n.icon)
+    o.or_null("parentId", n.parent)
+    o.texts("children", n.children)
+    o.flag("isActive", n.is_active)
+    o.flag("isCollapsed", n.is_collapsed)
+    o.int("createdAt", n.created_at)
+    if n.landmark is .Some(l) {
+        o.object("landmark")
+        o.int("pinnedAt", l.pinned_at)
+        o.texts("tags", l.tags)
+        o.end()
+    }
+    if n.is_folder { return }
+    o.or_null("previewImage", if keeps_picture { n.preview } else { "" })
+    o.flag("openLinksInCurrentTrail", n.keeps_links)
+    if n.is_start { o.flag("isStartPage", true) }
+    if n.imported is .Some(i) {
+        o.object("imported")
+        o.text("id", i.id)
+        o.text("url", i.url)
+        o.end()
+    }
+}
+/// Newest first, so that a long history loses its oldest pictures and not the ones just taken.
+fn kept_pictures(nodes: [trail.Node]) -> Vec<bool> {
+    let keeps = Vec.filled(nodes.len(), false)
+    let newest: Vec<u64> = []
+    for i in 0..nodes.len() { if nodes[i].preview != "" && nodes[i].preview.len() <= MAX_PICTURE { newest.push(i) } }
+    newest.sort_by({ a, b => std.Ord.cmp(nodes[b].created_at, nodes[a].created_at) })
+    let used: u64 = 0
+    for i in newest {
+        used += nodes[i].preview.len()
+        if used > MAX_PICTURES { break }
+        keeps[i] = true
+    }
+    keeps
+}
+fn stashed(mut o: Out, items: [trail.Stashed]) {
+    o.list("stashedTiles")
+    for s in items {
+        o.item()
+        o.text("id", s.id)
+        o.text("trailId", s.page)
+        o.text("sourceAreaId", s.from)
+        o.int("stashedAt", s.at)
+        o.end()
+    }
+    o.end_list()
+}
+fn shelf(mut o: Out, s: trail.Shelf) {
+    o.object("bookmarks")
+    o.list("groups")
+    for g in s.groups {
+        o.item()
+        o.text("id", g.id)
+        o.list("links")
+        for b in g.links {
+            o.item()
+            o.text("folder", b.folder)
+            o.text("id", b.id)
+            o.text("importId", b.import)
+            o.text("title", b.title)
+            o.text("url", b.url)
+            o.end()
+        }
+        o.end_list()
+        o.text("title", g.title)
+        o.end()
+    }
+    o.end_list()
+    o.list("imports")
+    for i in s.imports {
+        o.item()
+        o.text("id", i.id)
+        o.int("importedAt", i.at)
+        o.text("source", i.source)
+        o.end()
+    }
+    o.end_list()
+    o.int("nextNumber", s.next)
+    o.end()
+}
+fn closed(mut o: Out, c: trail.Closed) {
+    o.text("title", c.title)
+    o.or_null("activeId", c.active)
+    o.list("columns")
+    for pages in c.columns {
+        o.next()
+        o.b.push_byte('[')
+        for p in pages { o.next(); std.json.push_str(mut o.b, p) }
+        o.end_list()
+    }
+    o.end_list()
+    // Without their pictures, which would take the place of those of open pages.
+    o.list("nodes")
+    for n in c.nodes { o.item(); node(mut o, n, false); o.end() }
+    o.end_list()
+    stashed(mut o, c.stashed)
+    o.list("tiles")
+    for t in c.tiles {
+        o.item()
+        o.share("heightWeight", t.height)
+        o.text("trailId", t.page)
+        o.share("widthWeight", t.width)
+        o.end()
+    }
+    o.end_list()
+    if c.branch is .Some(b) {
+        o.object("branch")
+        o.text("areaId", b.area)
+        o.int("index", b.index.to_i64())
+        o.or_null("parentId", b.parent)
+        o.end()
+    }
+    if c.area is .Some(a) {
+        o.object("area")
+        o.int("index", a.index.to_i64())
+        o.object("value")
+        area(mut o, a.value, a.value.roots, a.value.active, a.value.tiles)
+        o.end()
+        o.end()
+    }
+}
+
+// Reading. `None` is a part that is not as any version of Glub writes it.
+
+/// Nothing when the text is not a Workspace at all: then the caller starts with an empty one, and should keep the text
+/// before writing over it. `s` is for pages whose address turns out to be words.
+pub fn read(text: str, s: search.Setting) -> Option<trail.State> {
+    let v = js.parse(text)
+    let root_ids = read_texts(v, "rootIds") ?? return .None
+    let excluded = if has(v, "linkBehaviorExclusions") { read_texts(v, "linkBehaviorExclusions") ?? return .None } else { [] }
+    let tiles = read_tiles(v) ?? return .None
+    let stashed = if has(v, "stashedTiles") { read_stashed(v) ?? return .None } else { [] }
+    let all = read_nodes(v, s) ?? return .None
+    let next_node = read_number(v, "nextNodeNumber") ?? return .None
+    let active = read_or_null(v, "activeNodeId") ?? return .None
+
+    // The first versions had no Workspaces: all of it was what is the first one now.
+    let has_areas = has(v, "areas") || has(v, "areaIds") || has(v, "activeAreaId") || has(v, "nextAreaNumber")
+    let list: Vec<trail.Area> = []
+    let active_area = ""
+    let next_area: i64 = 2
+    if has_areas {
+        list = read_areas(v) ?? return .None
+        active_area = js.text(v, "activeAreaId") ?? return .None
+        next_area = read_number(v, "nextAreaNumber") ?? return .None
+    }
+    if list.is_empty() {
+        let first = trail.Area { id: "area-1", title: "Default", created_at: 1 }
+        if !has_areas { first.roots = root_ids; first.active = active.clone() }
+        list.push(first)
+    }
+
+    let roots: Vec<str> = []
+    for a in list { for r in a.roots { roots.push(r.clone()) } }
+    let nodes = reachable(move all, roots) ?? return .None
+    share_out(mut list, nodes)
+    for a in mut list {
+        a.tiles.repair(nodes)
+        if a.active == "" || visible(nodes, a, a.active) == "" { a.active = visible(nodes, a, "") }
+    }
+
+    let at: u64 = 0
+    for i in 0..list.len() { if list[i].id == active_area { at = i } }
+    active_area = list[at].id.clone()
+    if active != "" && visible(nodes, list[at], active) != "" { list[at].active = active }
+    active = list[at].active.clone()
+    let own = std.mem.replace(mut list[at].tiles, trail.Layout {})
+    let layout = if has_tiles(v, active_area) { open_tiles(move own, nodes, active) } else if has(v, "tileLayout") {
+        open_tiles(move tiles, nodes, active)
+    } else { one_tile(nodes, active) }
+    next_node = next_number(next_node, highest(nodes.keys_view(), "trail-") + 1) ?? return .None
+    let area_ids = [a.id.clone() for a in list]
+    next_area = next_number(next_area, std.num.max(2, highest(area_ids, "area-") + 1)) ?? return .None
+    nodes.modify(active) { mut n => n.is_active = true }
+
+    let areas: std.Map<str, trail.Area> = std.Map.new()
+    let own_roots = list[at].roots.clone()
+    for a in move list { areas.insert(a.id.clone(), a) }
+    .Some(trail.State {
+        stashed: kept_stash(stashed, nodes, areas)
+        areas
+        area_ids
+        active_area
+        next_area
+        nodes
+        roots: own_roots
+        active
+        next_node
+        tiles: layout
+        excluded: unique([address.site(x) for x in excluded if address.site(x) != ""])
+        shelf: trail.read_shelf(js.get(v, "bookmarks"))
+        closed: read_closed(v, s)
+        search: s.clone()
+    })
+}
+
+fn has(v: std.json.Value, key: str) -> bool { v.get_view(key).is_some() }
+/// A text, "" for null. Older versions wrote null and never left it out.
+fn read_or_null(v: std.json.Value, key: str) -> Option<str> {
+    let .Some(x) = v.get_view(key) else { return .None }
+    if x.is_null() { .Some("") } else { x.as_str() }
+}
+/// A number of any size. What is not whole loses its fraction.
+fn read_number(v: std.json.Value, key: str) -> Option<i64> {
+    let .Some(x) = v.get_view(key) else { return .None }
+    let n = x.as_f64() ?? return .None
+    .Some(x.as_i64() ?? std.f64.clamp(n, -9.2e18, 9.2e18).to_i64())
+}
+fn read_texts(v: std.json.Value, key: str) -> Option<Vec<str>> {
+    let .Some(x) = v.get_view(key) else { return .None }
+    texts_of(x)
+}
+fn texts_of(x: std.json.Value) -> Option<Vec<str>> {
+    let .List { items } = x else { return .None }
+    let out: Vec<str> = []
+    for i in 0..items.len() { out.push(items.get(i).as_str() ?? return .None) }
+    .Some(out)
+}
+fn is_flag(v: std.json.Value, key: str) -> bool { if v.get_view(key) is .Some(x) { x.is_bool() } else { false } }
+/// Whether it is missing or a text, or null where that is allowed.
+fn is_text_if_any(v: std.json.Value, key: str, or_null: bool) -> bool {
+    if v.get_view(key) is .Some(x) { x.is_str() || (or_null && x.is_null()) } else { true }
+}
+
+/// Missing sizes are the normal ones. Without a layout at all it is an empty one.
+fn read_tiles(v: std.json.Value) -> Option<trail.Layout> {
+    let .Some(x) = v.get_view("tileLayout") else { return .Some(trail.Layout {}) }
+    let out = trail.Layout {
+        order: read_texts(x, "columnIds") ?? return .None
+        active: read_or_null(x, "activePaneId") ?? return .None
+        next: read_number(x, "nextPaneNumber") ?? return .None
+    }
+    let .Some(columns) = x.get_view("columns") else { return .None }
+    let .Object { keys, values } = columns else { return .None }
+    for i in 0..keys.len() {
+        let c: view std.json.Value = values.get(i)
+        let id = js.str(c, "id")
+        if id != keys.get(i) { return .None }
+        let panes = read_texts(c, "paneIds") ?? return .None
+        let active = read_or_null(c, "activePaneId") ?? return .None
+        let width = read_share(c, "widthWeight") ?? return .None
+        out.columns.insert(id.clone(), trail.Column { id, panes, active, width })
+    }
+    let .Some(panes) = x.get_view("panes") else { return .None }
+    let .Object { keys, values } = panes else { return .None }
+    for i in 0..keys.len() {
+        let p: view std.json.Value = values.get(i)
+        let id = js.str(p, "id")
+        if id != keys.get(i) { return .None }
+        let page = js.text(p, "trailId") ?? return .None
+        let created_at = read_number(p, "createdAt") ?? return .None
+        let height = read_share(p, "heightWeight") ?? return .None
+        out.panes.insert(id.clone(), trail.Pane { id, page, created_at, height })
+    }
+    .Some(out)
+}
+fn read_share(v: std.json.Value, key: str) -> Option<f64> {
+    if v.get_view(key) is .Some(x) { x.as_f64() } else { .Some(1.0) }
+}
+fn read_stashed(v: std.json.Value) -> Option<Vec<trail.Stashed>> {
+    let .Some(list) = v.get_view("stashedTiles") else { return .None }
+    let .List { items } = list else { return .None }
+    let out: Vec<trail.Stashed> = []
+    for i in 0..items.len() {
+        let x: view std.json.Value = items.get(i)
+        out.push(trail.Stashed {
+            id: js.text(x, "id") ?? return .None
+            page: js.text(x, "trailId") ?? return .None
+            from: js.text(x, "sourceAreaId") ?? return .None
+            at: read_number(x, "stashedAt") ?? return .None
+        })
+    }
+    .Some(out)
+}
+fn read_nodes(v: std.json.Value, s: search.Setting) -> Option<std.Map<str, trail.Node>> {
+    let .Some(nodes) = v.get_view("nodes") else { return .None }
+    let .Object { keys, values } = nodes else { return .None }
+    let out: std.Map<str, trail.Node> = std.Map.with_capacity(keys.len())
+    for i in 0..keys.len() {
+        let n = read_node(values.get(i), s) ?? return .None
+        if n.id != keys.get(i) { return .None }
+        out.insert(n.id.clone(), n)
+    }
+    .Some(out)
+}
+fn read_node(v: std.json.Value, s: search.Setting) -> Option<trail.Node> {
+    let kind = "page"
+    if v.get_view("kind") is .Some(k) { if !k.is_null() { kind = k.as_str() ?? return .None } }
+    let is_folder = kind == "folder"
+    if !is_folder && kind != "page" { return .None }
+    let url = if is_folder { read_or_null(v, "url") } else { js.text(v, "url") }
+    let favicon = read_or_null(v, "favicon") ?? return .None
+    let source = if is_folder { "custom" } else { "metadata" }
+    if v.get_view("titleSource") is .Some(x) { source = x.as_str() ?? return .None }
+    if source != "custom" && source != "metadata" { return .None }
+    if !is_text_if_any(v, "note", false) { return .None }
+    if !is_text_if_any(v, "icon", true) || !is_text_if_any(v, "previewImage", true) { return .None }
+    if !is_flag(v, "isActive") || !is_flag(v, "isCollapsed") { return .None }
+    for key in ["openLinksInCurrentTrail", "isStartPage"] { if has(v, key) && !is_flag(v, key) { return .None } }
+    let landmark: Option<trail.Landmark> = .None
+    if v.get_view("landmark") is .Some(l) {
+        let pinned_at = read_number(l, "pinnedAt") ?? return .None
+        landmark = .Some(trail.Landmark { pinned_at, tags: read_texts(l, "tags") ?? return .None })
+    }
+    let out = trail.Node {
+        id: js.text(v, "id") ?? return .None
+        title: js.text(v, "title") ?? return .None
+        has_own_title: source == "custom"
+        note: address.trim(js.str(v, "note"))
+        icon: address.icon(js.str(v, "icon"))
+        parent: read_or_null(v, "parentId") ?? return .None
+        children: read_texts(v, "children") ?? return .None
+        is_collapsed: js.is(v, "isCollapsed", true)
+        created_at: read_number(v, "createdAt") ?? return .None
+        is_folder
+    }
+    let typed = url ?? return .None
+    if is_folder { return .Some(out) }
+    out.url = address.from_typed(typed, s)
+    out.favicon = favicon
+    out.preview = address.preview(js.str(v, "previewImage"))
+    out.keeps_links = js.is(v, "openLinksInCurrentTrail", true)
+    out.landmark = landmark
+    if v.get_view("imported") is .Some(i) {
+        if js.text(i, "id") is .Some(id) {
+            if js.text(i, "url") is .Some(url) { out.imported = .Some(trail.Imported { id, url }) }
+        }
+    }
+    .Some(out)
+}
+fn read_area(v: std.json.Value) -> Option<trail.Area> {
+    if !is_text_if_any(v, "icon", true) || !is_text_if_any(v, "activeNodeId", true) { return .None }
+    if !is_flag(v, "isCollapsed") { return .None }
+    .Some(trail.Area {
+        id: js.text(v, "id") ?? return .None
+        title: js.text(v, "title") ?? return .None
+        icon: js.str(v, "icon")
+        roots: read_texts(v, "rootIds") ?? return .None
+        active: js.str(v, "activeNodeId")
+        is_collapsed: js.is(v, "isCollapsed", true)
+        created_at: read_number(v, "createdAt") ?? return .None
+        tiles: read_tiles(v) ?? return .None
+        import: js.str(v, "importId")
+    })
+}
+/// The Workspaces in their order. One that is not in the order was closed.
+fn read_areas(v: std.json.Value) -> Option<Vec<trail.Area>> {
+    let .Some(areas) = v.get_view("areas") else { return .None }
+    let .Object { keys, values } = areas else { return .None }
+    let all: std.Map<str, trail.Area> = std.Map.new()
+    for i in 0..keys.len() {
+        let a = read_area(values.get(i)) ?? return .None
+        if a.id != keys.get(i) { return .None }
+        a.title = address.trim(a.title)
+        if a.title == "" { a.title = "Area" }
+        a.icon = address.icon(a.icon)
+        all.insert(a.id.clone(), a)
+    }
+    let out: Vec<trail.Area> = []
+    for id in read_texts(v, "areaIds") ?? return .None { if all.remove(id) is .Some(a) { out.push(a) } }
+    .Some(out)
+}
+fn has_tiles(v: std.json.Value, area: str) -> bool {
+    let .Some(areas) = v.get_view("areas") else { return false }
+    let .Some(a) = areas.get_view(area) else { return false }
+    has(a, "tileLayout")
+}
+
+fn unique(items: [str]) -> Vec<str> {
+    let seen: std.Set<str> = std.Set.with_capacity(items.len())
+    let out: Vec<str> = []
+    for x in items { if seen.insert_str_view(x) { out.push(x.clone()) } }
+    out
+}
+fn is_page(nodes: std.Map<str, trail.Node>, id: str) -> bool {
+    if nodes.get_view_str(id) is .Some(n) { !n.is_folder } else { false }
+}
+
+const NEW: u8 = 0
+const ABOVE: u8 = 1
+const DONE: u8 = 2
+/// The pages below `roots`, each after those that hang below it. Nothing when a page hangs below itself.
+/// One page can lead to the next thousands of times, so the way down is kept in a list and not in nested calls.
+fn reachable(move all: std.Map<str, trail.Node>, roots: [str]) -> Option<std.Map<str, trail.Node>> {
+    let known: std.Set<str> = std.Set.with_capacity(all.len())
+    for id in all.keys_view() { known.insert(id.clone()) }
+    all.for_each_mut { _, mut n => n.children = unique([c.clone() for c in n.children if known.contains_str(c)]) }
+    let state: Vec<u8> = Vec.filled(all.len(), NEW)
+    let order: Vec<str> = []
+    let way: Vec<(u64, u64)> = []
+    for root in roots {
+        let .Some(r) = all.index_of_str_opt(root) else { continue }
+        if state[r] == DONE { continue }
+        state[r] = ABOVE
+        way.push((r, 0))
+        while way.len() > 0 {
+            let last = way.len() - 1
+            let (at, next) = way[last]
+            let n: view trail.Node = all.values_view()[at]
+            if next == n.children.len() {
+                state[at] = DONE
+                order.push(n.id.clone())
+                way.truncate(last)
+                continue
+            }
+            way[last] = (at, next + 1)
+            let c = all.index_of_str_opt(n.children[next]) ?? continue
+            if state[c] == ABOVE { return .None }
+            if state[c] == NEW {
+                state[c] = ABOVE
+                way.push((c, 0))
+            }
+        }
+    }
+    let out: std.Map<str, trail.Node> = std.Map.with_capacity(order.len())
+    for id in order { if all.remove(id) is .Some(n) { out.insert(id.clone(), n) } }
+    .Some(out)
+}
+
+/// Gives every page to one Workspace, the first that has it. A page that hangs below another one of its Workspace is
+/// not at the top of it as well.
+fn share_out(mut areas: Vec<trail.Area>, nodes: std.Map<str, trail.Node>) {
+    let is_taken: Vec<bool> = Vec.filled(nodes.len(), false)
+    for a in mut areas {
+        let tops: Vec<u64> = []
+        for r in unique(a.roots) { if nodes.index_of_str_opt(r) is .Some(i) { tops.push(i) } }
+        let is_below: Vec<bool> = Vec.filled(nodes.len(), false)
+        let below: Vec<u64> = []
+        for t in tops { push_below(nodes, t, mut is_below, mut below) }
+        a.roots = []
+        for t in tops {
+            if is_below[t] { continue }
+            let seen: std.Set<u64> = std.Set.new()
+            let branch: Vec<u64> = [t]
+            let is_free = true
+            let i: u64 = 0
+            while is_free && i < branch.len() {
+                let at = branch[i]
+                i += 1
+                if is_taken[at] { is_free = false }
+                for c in nodes.values_view()[at].children {
+                    if nodes.index_of_str_opt(c) is .Some(k) { if seen.insert(k) { branch.push(k) } }
+                }
+            }
+            if !is_free { continue }
+            for n in branch { is_taken[n] = true }
+            a.roots.push(nodes.keys_view()[t].clone())
+        }
+    }
+}
+/// Marks everything below page `top`.
+fn push_below(nodes: std.Map<str, trail.Node>, top: u64, mut is_below: Vec<bool>, mut todo: Vec<u64>) {
+    todo.push(top)
+    while (try todo.pop()) is .Ok(at) {
+        for c in nodes.values_view()[at].children {
+            let i = nodes.index_of_str_opt(c) ?? continue
+            if is_below[i] { continue }
+            is_below[i] = true
+            todo.push(i)
+        }
+    }
+}
+
+/// `want`, when it is a page that can be seen in the Workspace, and not inside something folded up. Without `want` it is
+/// the first such page. "" when there is none.
+fn visible(nodes: std.Map<str, trail.Node>, a: trail.Area, want: str) -> str {
+    if a.is_collapsed { return "" }
+    let seen: std.Set<u64> = std.Set.new()
+    let todo: Vec<u64> = []
+    push_reversed(nodes, a.roots, mut todo)
+    while (try todo.pop()) is .Ok(at) {
+        if !seen.insert(at) { continue }
+        let n: view trail.Node = nodes.values_view()[at]
+        if !n.is_folder && (want == "" || n.id == want) { return n.id.clone() }
+        if !n.is_collapsed { push_reversed(nodes, n.children, mut todo) }
+    }
+    ""
+}
+fn push_reversed(nodes: std.Map<str, trail.Node>, ids: [str], mut out: Vec<u64>) {
+    for i in 0..ids.len() { if nodes.index_of_str_opt(ids[ids.len() - 1 - i]) is .Some(k) { out.push(k) } }
+}
+
+/// The tiles on the screen: as they were, with the page that is in use in one of them.
+fn open_tiles(move l: trail.Layout, nodes: std.Map<str, trail.Node>, active: str) -> trail.Layout {
+    l.order = unique(l.order)
+    l.columns.for_each_mut { _, mut c => c.panes = unique(c.panes) }
+    l.repair(nodes)
+    let highest = std.num.max(highest(l.panes.keys_view(), "tile-pane-"), highest(l.columns.keys_view(), "tile-column-"))
+    l.next = next_number(l.next, highest + 1) ?? return one_tile(nodes, active)
+    if active == "" { return l }
+    for p in l.panes.values_view() { if p.page == active { l.active = p.id.clone(); return l } }
+    let shown = l.active.clone()
+    l.panes.modify(shown) { mut p => p.page = active.clone() }
+    l
+}
+fn one_tile(nodes: std.Map<str, trail.Node>, active: str) -> trail.Layout {
+    let l = trail.Layout {}
+    if !is_page(nodes, active) { return l }
+    let pane = "tile-pane-1"
+    let column = "tile-column-1"
+    l.order.push(column.clone())
+    l.columns.insert(column.clone(), trail.Column { id: column, panes: [pane.clone()], active: pane.clone() })
+    l.panes.insert(pane.clone(), trail.Pane { id: pane.clone(), page: active.clone(), created_at: 1 })
+    l.active = pane
+    l.next = 2
+    l
+}
+
+/// The highest number that was given out with this start, as in `trail-12`.
+fn highest(ids: [str], start: str) -> i64 {
+    let out: i64 = 0
+    for id in ids { if id.starts_with(start) { out = std.num.max(out, digits(id, start.len())) } }
+    out
+}
+/// The number that `s` has from byte `from` to its end, or 0.
+fn digits(s: str, from: u64) -> i64 {
+    let n: i64 = 0
+    for i in from..s.len() {
+        let b = s.byte(i)
+        if b < '0' || b > '9' { return 0 }
+        n = n * 10 + (b - '0').to_i64()
+        if n > MAX_NUMBER { return 0 }
+    }
+    n
+}
+/// The number for the next one: the saved one, unless it would be given out twice. Nothing when there is none left.
+fn next_number(saved: i64, least: i64) -> Option<i64> {
+    if least >= MAX_NUMBER { return .None }
+    .Some(if saved < least || saved >= MAX_NUMBER { least } else { saved })
+}
+
+/// Without those whose page or Workspace is gone, and each address once.
+fn kept_stash(
+    items: [trail.Stashed], nodes: std.Map<str, trail.Node>, areas: std.Map<str, trail.Area>
+) -> Vec<trail.Stashed> {
+    let ids: std.Set<str> = std.Set.new()
+    let urls: std.Set<str> = std.Set.new()
+    let out: Vec<trail.Stashed> = []
+    for s in items {
+        let .Some(n) = nodes.get_view_str(s.page) else { continue }
+        if n.is_folder || !areas.contains_str(s.from) || !ids.insert(s.id.clone()) { continue }
+        if !urls.insert(address.identity(n.url)) { continue }
+        out.push(trail.Stashed { at: std.num.max(0, s.at), ..s.clone() })
+    }
+    out
+}
+
+/// What was closed. Each is checked by itself: a bad one must never cost the Workspace.
+fn read_closed(v: std.json.Value, s: search.Setting) -> Vec<trail.Closed> {
+    let out: Vec<trail.Closed> = []
+    let .Some(list) = v.get_view("closed") else { return out }
+    let .List { items } = list else { return out }
+    for i in 0..items.len() { if read_closing(items.get(i), s) is .Some(c) { out.push(c) } }
+    out.drop_front(out.len() - std.num.min(out.len(), MAX_CLOSED))
+    out
+}
+fn read_closing(v: std.json.Value, s: search.Setting) -> Option<trail.Closed> {
+    let out = trail.Closed {
+        title: js.text(v, "title") ?? return .None
+        active: read_or_null(v, "activeId") ?? return .None
+        stashed: read_stashed(v) ?? return .None
+    }
+    let .Some(columns) = v.get_view("columns") else { return .None }
+    let .List { items } = columns else { return .None }
+    for i in 0..items.len() { out.columns.push(texts_of(items.get(i)) ?? return .None) }
+    let .Some(tiles) = v.get_view("tiles") else { return .None }
+    let .List { items } = tiles else { return .None }
+    for i in 0..items.len() {
+        let t: view std.json.Value = items.get(i)
+        let page = js.text(t, "trailId") ?? return .None
+        let height = read_share(t, "heightWeight") ?? return .None
+        out.tiles.push(trail.ClosedTile { page, height, width: read_share(t, "widthWeight") ?? return .None })
+    }
+    let .Some(nodes) = v.get_view("nodes") else { return .None }
+    let .List { items } = nodes else { return .None }
+    for i in 0..items.len() { out.nodes.push(read_node(items.get(i), s) ?? return .None) }
+    let places = tree_places(out.nodes) ?? return .None
+    if v.get_view("branch") is .Some(b) {
+        let index = read_index(b) ?? return .None
+        let area = js.text(b, "areaId") ?? return .None
+        out.branch = .Some(trail.Branch { area, index, parent: read_or_null(b, "parentId") ?? return .None })
+    }
+    if v.get_view("area") is .Some(a) {
+        let index = read_index(a) ?? return .None
+        let .Some(value) = a.get_view("value") else { return .None }
+        let area = read_area(value) ?? return .None
+        for r in area.roots { if !places.contains_str(r) { return .None } }
+        out.area = .Some(trail.ClosedArea { index, value: area })
+    }
+    .Some(out)
+}
+/// Where each page is in the list. Nothing unless every page hangs below one other page at most, and none below itself.
+fn tree_places(nodes: [trail.Node]) -> Option<std.Map<str, u64>> {
+    let places: std.Map<str, u64> = std.Map.new()
+    for i in 0..nodes.len() { places.insert(nodes[i].id.clone(), i) }
+    if places.len() != nodes.len() { return .None }
+    let seen: std.Set<str> = std.Set.new()
+    for i in 0..nodes.len() {
+        for c in nodes[i].children {
+            // Pages are written down from the top, so a child always comes after its parent.
+            let at = places.get_cloned_str(c) ?? return .None
+            if at <= i || !seen.insert(c.clone()) { return .None }
+        }
+    }
+    .Some(places)
+}
+fn read_index(v: std.json.Value) -> Option<u64> {
+    let .Some(x) = v.get_view("index") else { return .None }
+    let n = x.as_f64() ?? return .None
+    if n < 0.0 || n != std.f64.trunc(n) { .None } else { .Some(std.f64.min(n, 9e15).to_u64()) }
+}
+

@@ -1,0 +1,289 @@
+namespace history_panel_tests
+
+/// "Default" with the pages of a test. The last page added is in use.
+fn state() -> face.State {
+    let s = face.new_state()
+    s.is_ready = true
+    s.now = 1_798_500_000_000
+    s
+}
+fn add(mut s: face.State, name: str, parent: str) -> str {
+    let id = samples.page(mut s.trail, "https://$name.test", "$name.test", parent)
+    s.trail.active = id.clone()
+    id
+}
+fn open(mut s: face.State) {
+    s.panel = .History
+    s.context = .History
+    history_panel.open(mut s)
+}
+fn press(mut s: face.State, name: str) -> bool { history_panel.key(mut s, commands.Key { name: name.clone() }) }
+fn say(s: face.State) -> str { history_view.name_of(s, s.history.map.chosen) }
+fn visit(mut s: face.State, page: str, from: str, how: visits.How, at: i64) {
+    s.visits.add(visits.Visit { id: "visit-$at", page: page.clone(), area: "area-1", from: from.clone(), url: "https://$at.test/",
+        canonical: "https://$at.test/", title: "", at, how })
+}
+/// The stations of all columns, one text for each column.
+fn shown(s: face.State) -> Vec<str> {
+    let m: view history_layout.Map = s.history.map
+    let out: Vec<str> = []
+    for c in m.columns {
+        let names: Vec<str> = []
+        for i in 0..c.count { names.push(if s.trail.page(m.child(c.from, i)) is .Some(n) { n.title.clone() } else { "Workspace" }) }
+        out.push(std.text.join(names, " "))
+    }
+    out
+}
+
+test "arrows go through the map, Space hides a route, and L shows it again" {
+    let s = state()
+    let root = add(mut s, "root", "")
+    let child = add(mut s, "child", root)
+    open(mut s)
+    assert(shown(s) == ["Workspace", "root.test", "child.test"])
+    assert(s.history.map.chosen == child && say(s) == "child.test, no recorded visit")
+    assert(press(mut s, "ArrowLeft") && say(s) == "root.test, expanded, no recorded visit")
+    assert(press(mut s, " ") && say(s) == "root.test, collapsed, no recorded visit")
+    assert(shown(s) == ["Workspace", "root.test"] && s.history.map.folded.get_cloned_str(root) == .Some(1))
+    assert(press(mut s, "l") && shown(s).len() == 3 && s.history.map.chosen == root)
+    assert(press(mut s, "ArrowRight") && s.history.map.chosen == child)
+    assert(press(mut s, "Enter"))
+    assert(press(mut s, "Escape"))
+}
+test "Workspaces are the first stations, and HJKL goes between their routes" {
+    let s = state()
+    let one = add(mut s, "one", "")
+    let _ = samples.next_area(mut s.trail, "Area 2")
+    let _ = add(mut s, "two", "")
+    open(mut s)
+    assert(press(mut s, "h") && say(s) == "Area 2, expanded, Workspace, 1 route")
+    assert(press(mut s, "k") && say(s) == "Default, expanded, Workspace, 1 route")
+    // There is nothing before the first one, and a Workspace is no page to open.
+    assert(press(mut s, "h") && press(mut s, "k") && say(s) == "Default, expanded, Workspace, 1 route")
+    assert(!press(mut s, "Enter"))
+    assert(press(mut s, "l") && s.history.map.chosen == one)
+    assert(!press(mut s, "x"))
+}
+test "a search chooses pages, and Escape ends it before it closes" {
+    let s = state()
+    let alpha = add(mut s, "alpha", "")
+    let _ = add(mut s, "below", alpha)
+    let target = add(mut s, "target", "")
+    samples.go_to(mut s.trail, alpha)
+    open(mut s)
+    let x = s.history.x
+    assert(press(mut s, "f") && s.history.is_searching && s.history.x == x)
+    s.is_typing = true
+    for k in ["h", "j", "k", "l", " ", "f"] { assert(!press(mut s, k)) }
+    assert(s.history.map.chosen == alpha)
+    history_panel.on(mut s, .Search(" TARGET.test "))
+    assert(s.history.map.chosen == target && s.history.found == [target.clone()])
+    // Only the first page of a branch is found.
+    history_panel.on(mut s, .Search("below"))
+    assert(s.history.found.is_empty() && s.history.map.chosen == target)
+    history_panel.on(mut s, .Search("test"))
+    assert(s.history.found == [alpha.clone(), target.clone()] && s.history.map.chosen == alpha)
+    assert(press(mut s, "ArrowDown") && s.history.map.chosen == target)
+    assert(press(mut s, "ArrowDown") && s.history.found_at == 1)
+    assert(press(mut s, "ArrowUp") && s.history.map.chosen == alpha)
+    assert(press(mut s, "Enter") && s.history.is_searching)
+    assert(press(mut s, "Escape") && !s.history.is_searching && s.history.query == "")
+}
+test "the pages beside a route stay, with all that it led to, and L takes the first" {
+    let s = state()
+    let root = add(mut s, "root", "")
+    for i in 1..8u64 { let _ = add(mut s, "child-$i", root) }
+    let _ = add(mut s, "second", "")
+    samples.go_to(mut s.trail, root)
+    open(mut s)
+    let all = "child-1.test child-2.test child-3.test child-4.test child-5.test child-6.test child-7.test"
+    assert(shown(s) == ["Workspace", "root.test second.test", all.clone()])
+    let _ = press(mut s, "ArrowRight")
+    assert(say(s) == "child-1.test, no recorded visit" && shown(s) == ["Workspace", "root.test second.test", all])
+}
+test "the chosen station stays level with the middle, and the map as high as it was" {
+    let s = state()
+    let roots: Vec<str> = []
+    for i in 0..4u64 { roots.push(add(mut s, "root-$i", "")) }
+    for i in 0..12u64 { let _ = add(mut s, "bottom-$i", roots[3]) }
+    samples.go_to(mut s.trail, roots[0])
+    open(mut s)
+    let high = s.history.map.height()
+    let y = s.history.y
+    for _ in 0..3u64 {
+        let _ = press(mut s, "ArrowDown")
+        assert(s.history.map.height() == high && s.history.y == y)
+    }
+    assert(s.history.map.chosen == roots[3] && s.history.map.columns[1].at == 3)
+    // The larger picture of the chosen page pushes the others away.
+    assert(history_layout.offset(3, 3.0, 1.0) == 0.0 && history_layout.offset(2, 3.0, 1.0) == -136.0 && history_layout.offset(1, 3.0, 1.0) == -214.0)
+}
+test "visits by the same route are counted, and one in a tile of its own is marked" {
+    let s = state()
+    let source = add(mut s, "source", "")
+    let spawned = add(mut s, "spawned", source)
+    let plain = add(mut s, "plain", source)
+    visit(mut s, spawned, source, .Branch, 1)
+    visit(mut s, spawned, source, .InPlace, 2)
+    visit(mut s, plain, source, .InPlace, 3)
+    visit(mut s, plain, spawned, .Popup, 4)
+    open(mut s)
+    assert(s.history.map.link(spawned) == history_layout.Link { count: 2, is_new: true })
+    assert(s.history.map.link(plain) == history_layout.Link { count: 1, is_new: false })
+}
+test "a station says when its page was visited" {
+    let s = state()
+    let page = add(mut s, "timed", "")
+    let clock = std.time.Timestamp { ns: s.now * 1_000_000 }
+    let zone = (try std.sys.win_zone_offset(clock)).ok() ?? 0
+    // Half past ten in the morning here, wherever that is.
+    let day = 86_400_000
+    s.now = s.now / day * day + 15 * 3_600_000 - zone * 1000
+    let at = s.now - 4 * 3_600_000 - 1_800_000
+    assert(history_layout.when(at, s.now) == "Today 10:30 AM")
+    assert(history_layout.when(at + 7_200_000, s.now) == "Today 12:30 PM")
+    assert(history_layout.when(at - day, s.now) == "Yesterday 10:30 AM")
+    assert(history_layout.when(1_784_457_000_000, s.now).starts_with("Jul 19 "))
+    assert(history_layout.when_in_full(1_784_457_000_000).starts_with("Jul 19, 2026, "))
+    visit(mut s, page, "", .Typed, at)
+    open(mut s)
+    assert(say(s) == "timed.test, last visited ${history_layout.when_in_full(at)}")
+}
+test "a site is named without www, and also when its address is no address" {
+    assert(history_layout.host("https://www.pond.test/frogs") == "pond.test")
+    assert(history_layout.host("pond.test/frogs") == "pond.test")
+    assert(history_layout.host("") == "New page")
+}
+test "new pages appear while it is open, and a chosen page that went is replaced" {
+    let s = state()
+    let one = add(mut s, "one", "")
+    open(mut s)
+    let at = s.history.opened_at
+    let two = add(mut s, "two", one)
+    history_panel.on(mut s, .Look(at - 1))
+    assert(shown(s).len() == 2)
+    history_panel.on(mut s, .Look(at))
+    assert(shown(s).len() == 3 && s.history.map.chosen == one)
+    s.history.map.choose(two, s.now)
+    s.trail = trail.new_state()
+    history_panel.on(mut s, .Look(at))
+    assert(say(s) == "Default, Workspace, 0 routes")
+}
+test "without a Workspace there is nothing to go through" {
+    let s = state()
+    s.trail.area_ids = []
+    open(mut s)
+    for k in ["j", "k", "h", "l", " "] { assert(press(mut s, k)) }
+    assert(!press(mut s, "Enter") && s.history.map.chosen == "")
+    let w = scene(mut s)
+    assert(w.rect_of(panel().child("none")).is_some())
+}
+
+// ---------- on the screen ----------
+
+fn scene(mut s: face.State) -> ui.Scene<face.Msg> {
+    let w = ui.Scene.open<face.Msg>(2048, s.wide, s.high)
+    w.prefer(.Instant)
+    screen_tests.frames(mut w, mut s)
+    w
+}
+fn panel() -> ui.Id { ui.Id.root().child("glub").child("history").child("middle").child("panel") }
+fn station(page: str) -> ui.Id { panel().child("map").child("view").child("station-$page").child("in") }
+fn press_at(mut w: ui.Scene<face.Msg>, mut s: face.State, x: f32, y: f32) {
+    w.input_with(mut s, .Move { x, y }, face.draw, face.on)
+    w.input_with(mut s, .Down { x, y }, face.draw, face.on)
+}
+fn middle(w: ui.Scene<face.Msg>, id: ui.Id) -> [f32; 2] {
+    let r = w.rect_of(id) ?? ui.Rect.zero()
+    [r.x + r.w / 2.0, r.y + r.h / 2.0]
+}
+
+test "History has the keyboard itself, and its key bar counts as a part of it" {
+    let s = state()
+    let _ = add(mut s, "one", "")
+    open(mut s)
+    assert(s.desk.lets_go && s.wanted is .None)
+    let w = scene(mut s)
+    let (from, end) = dialog_keys.part_on_top(w, s)
+    let .Some(at) = w.slab.v.decl.find(panel()) else { return assert(false) }
+    assert(from <= at.to_u64() && end >= w.slab.v.decl.end[at.to_u64()].to_u64())
+}
+test "a click chooses a station, which goes to the middle, and shows what it led to" {
+    let s = state()
+    let one = add(mut s, "one", "")
+    let below = add(mut s, "below", one)
+    let two = add(mut s, "two", "")
+    open(mut s)
+    let w = scene(mut s)
+    let _ = w.rect_of(station(two)) ?? return assert(false)
+    assert(w.rect_of(station(below)).is_none())
+    let was = middle(w, station(one))
+    press_at(mut w, mut s, was[0], was[1])
+    w.input_with(mut s, .Up { x: was[0], y: was[1] }, face.draw, face.on)
+    screen_tests.frames(mut w, mut s)
+    assert(s.history.map.chosen == one && w.rect_of(station(below)).is_some())
+    let r = w.rect_of(station(one)) ?? return assert(false)
+    let view_of = w.rect_of(panel().child("map").child("view")) ?? return assert(false)
+    // The marker is in the middle, the picture beside it.
+    assert(std.f32.abs(r.x + 6.0 - view_of.x - view_of.w / 2.0) <= 0.5)
+    assert(std.f32.abs(r.y + r.h / 2.0 - view_of.y - view_of.h / 2.0) <= 0.5)
+}
+test "the wheel scrolls the map, which stops at its ends" {
+    let s = state()
+    let root = add(mut s, "root", "")
+    for i in 0..30u64 { let _ = add(mut s, "child-$i", root) }
+    open(mut s)
+    let w = scene(mut s)
+    let x = s.history.x
+    let y = s.history.y
+    let at = middle(w, panel().child("map").child("view"))
+    w.input_with(mut s, .Move { x: at[0], y: at[1] }, face.draw, face.on)
+    w.input_with(mut s, .Wheel { x: at[0], y: at[1], dy: 100.0 }, face.draw, face.on)
+    assert(s.history.x == x && s.history.y == y + 100.0)
+    history_panel.on(mut s, .Scroll { x: -99999.0, y: 99999.0 })
+    let f = history_panel.frame(s)
+    assert(s.history.x == 0.0 && s.history.y == s.history.map.height() - f.high)
+    screen_tests.frames(mut w, mut s)
+    assert(w.rect_of(station(root)).is_none())
+}
+test "a scroll bar goes along with the mouse, and beside its thumb the map goes on by almost what it shows" {
+    let s = state()
+    let root = add(mut s, "root", "")
+    for i in 0..30u64 { let _ = add(mut s, "child-$i", root) }
+    open(mut s)
+    let w = scene(mut s)
+    let area = w.rect_of(panel().child("map").child("down")) ?? return assert(false)
+    let b = history_panel.bar(s, true)
+    let x = area.x + 5.0
+    let y = area.y + b.at + b.thumb / 2.0
+    let from = s.history.y
+    press_at(mut w, mut s, x, y)
+    w.input_with(mut s, .Move { x, y: y + 20.0 }, face.draw, face.on)
+    w.input_with(mut s, .Move { x, y: y + 30.0 }, face.draw, face.on)
+    let to = from + 30.0 * b.most / (b.room - b.thumb)
+    assert(std.f32.abs(s.history.y - to) < 0.1 && s.history.grip == .Some(from))
+    w.input_with(mut s, .Up { x, y: y + 30.0 }, face.draw, face.on)
+    assert(s.history.grip.is_none())
+    history_panel.on(mut s, .Scroll { x: 0.0, y: -99999.0 })
+    history_panel.on(mut s, .Grip { is_down: true, at: 400.0 })
+    assert(s.history.y == history_panel.frame(s).high * 0.875 && s.history.grip.is_none())
+    history_panel.on(mut s, .Grip { is_down: true, at: 3.0 })
+    assert(s.history.y == history_panel.frame(s).high * 0.875 - 40.0)
+}
+test "of thousands of pages only those in view are drawn" {
+    let s = state()
+    let root = add(mut s, "root", "")
+    let first = add(mut s, "first", root)
+    let ids: Vec<str> = [first.clone()]
+    for i in 0..5000u64 { ids.push(add(mut s, "child-$i", root)) }
+    samples.go_to(mut s.trail, first)
+    open(mut s)
+    let w = scene(mut s)
+    let count: u64 = 0
+    for id in ids { if w.rect_of(station(id)).is_some() { count += 1 } }
+    assert(count > 3 && count < 20)
+    // As far down as it goes.
+    s.history.map.choose(ids[5000], s.now)
+    screen_tests.frames(mut w, mut s)
+    assert(w.rect_of(station(ids[5000])).is_some() && w.rect_of(station(first)).is_none())
+}

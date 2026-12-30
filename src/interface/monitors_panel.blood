@@ -1,0 +1,331 @@
+/// Moving the window to another monitor, and moving and sizing it with the keyboard.
+///
+/// Both are one step after the other: a window that was moved to a monitor can be placed there. `.Monitors` is the map of
+/// the monitors and `.Placing` the bar. The window itself moves at once, so the bar only says what it is.
+namespace monitors_panel
+
+pub struct State {
+    /// In the order of their numbers. Empty until the answer is there, and then nothing is drawn.
+    displays: Vec<Monitor> = []
+    selected: u64 = 0
+    /// The window is on its way to another monitor.
+    is_moving: bool = false
+    /// The size of the window, for the bar.
+    size: Option<[i64; 2]> = .None
+}
+@derive(Eq)
+pub struct Monitor { index: u64, name: str, is_current: bool, display: placement.Display }
+@derive(Copy, Eq)
+pub enum Msg {
+    /// Moves the window to the monitor with this id.
+    Choose(i64)
+    /// Leaves the window where it is now.
+    Keep
+}
+
+/// A fresh one, for when it opens. The answers to `Monitors` or `Place` fill it in.
+pub fn open(mut s: face.State) {
+    s.monitors = State {}
+    // The keys work without a control that has the keyboard, and Enter is for the selected monitor.
+    s.wanted = .None
+}
+pub fn on(mut s: face.State, move m: Msg) {
+    match m {
+        .Choose(id) => {
+            if s.monitors.is_moving { return }
+            s.monitors.is_moving = true
+            // From here Escape in the bar puts the window back.
+            place(mut s, .Start)
+            s.ask(.ToMonitor(id.to_u64()))
+        }
+        .Keep => finish(mut s, .Keep)
+    }
+}
+/// The keys of its own. False when it has no use for this one.
+pub fn key(mut s: face.State, k: commands.Key) -> bool {
+    if s.panel == .Placing { placing_key(mut s, k) } else { picker_key(mut s, k) }
+}
+fn picker_key(mut s: face.State, k: commands.Key) -> bool {
+    if k.name == "Escape" {
+        desk.close(mut s)
+        return true
+    }
+    let count = s.monitors.displays.len()
+    if count == 0 { return false }
+    let is_plain = !k.ctrl && !k.alt && !k.meta
+    if is_plain {
+        if commands.way_of(k.name) is .Some(way) {
+            let by = match way { .Right | .Down => 1, .Left | .Up => count - 1 }
+            s.monitors.selected = (s.monitors.selected + by) % count
+            return true
+        }
+    }
+    let at: u64 = match k.name {
+        "Enter" => s.monitors.selected
+        "1" => 0, "2" => 1, "3" => 2, "4" => 3, "5" => 4, "6" => 5, "7" => 6, "8" => 7, "9" => 8
+        _ => return false
+    }
+    if at >= count { return false }
+    on(mut s, .Choose(s.monitors.displays[at].display.id))
+    true
+}
+fn placing_key(mut s: face.State, k: commands.Key) -> bool {
+    // There is nothing to go to with Tab.
+    if k.name == "Tab" { return true }
+    if k.ctrl || k.alt || k.meta { return false }
+    if commands.way_of(k.name) is .Some(way) {
+        place(mut s, if k.shift { .Size(way) } else { .Move(way) })
+        return true
+    }
+    // The Enter that chose the monitor can still be down.
+    if k.is_repeat { return false }
+    match k.name {
+        "c" | "C" => place(mut s, .Center)
+        "f" | "F" => place(mut s, .Fill)
+        "Enter" => finish(mut s, .Keep)
+        "Escape" => finish(mut s, .Undo)
+        _ => return false
+    }
+    true
+}
+fn place(mut s: face.State, step: placement.Step) { s.ask(.Place { step, opens: false }) }
+fn finish(mut s: face.State, step: placement.Step) {
+    place(mut s, step)
+    desk.placed(mut s)
+}
+
+pub fn heard(mut s: face.State, move h: ask.Heard) {
+    if s.panel != .Monitors && s.panel != .Placing { return }
+    match move h {
+        .Monitors(all) => {
+            let had = !s.monitors.displays.is_empty()
+            s.monitors.displays = all
+            s.monitors.selected = 0
+            // After a move that did not work, the first one, as the list may have changed.
+            if had { return }
+            for i in 0..s.monitors.displays.len() { if s.monitors.displays[i].is_current { s.monitors.selected = i } }
+        }
+        .OnMonitor(is_there) => {
+            if !s.monitors.is_moving { return }
+            if is_there { place(mut s, .Look) } else {
+                s.monitors.is_moving = false
+                s.ask(.Monitors)
+            }
+        }
+        .Placed { step, size, .. } => {
+            let is_moved = s.panel == .Monitors && step == .Look
+            if size.is_some() { s.monitors.size = size }
+            if !is_moved { return }
+            s.monitors.is_moving = false
+            if size.is_none() { desk.close(mut s) } else { s.panel = .Placing }
+        }
+        _ => {}
+    }
+}
+
+pub fn draw(mut v: ui.View<face.Msg>, s: face.State) {
+    if s.panel == .Placing { draw_bar(mut v, s) } else if !s.monitors.displays.is_empty() { draw_picker(mut v, s) }
+}
+
+// ---------- the monitors ----------
+
+const PAD: f32 = 24.0
+/// The name of the panel and the keys along its bottom, with the lines around them.
+const AROUND: f32 = 110.0
+const SQUARE: f32 = 24.0
+
+fn draw_picker(mut v: ui.View<face.Msg>, s: face.State) {
+    let l = s.look
+    let wide = std.num.min(1152.0, s.wide - 48.0)
+    // In a small window the map gets smaller too, so that all of it can be seen.
+    let map = placement.monitors([m.display for m in s.monitors.displays])
+    let (w, h): (f32, f32) = (map.width.to_f32(), map.height.to_f32())
+    let room_w = wide - 4.0 - PAD * 2.0
+    let room_h = s.high - 48.0 - AROUND - PAD * 2.0
+    let scale = std.num.max(std.num.min(1.0, std.num.min(room_w / w, room_h / h)), 0.1)
+    let least: f32 = if s.high <= 760.0 { 0.0 } else { 320.0 }
+    let panel = kit.Panel { title: "Choose a monitor", icon: "icon:monitor", w: .Fixed { pt: wide }, airy: true
+        above: "Window placement" }
+    kit.backdrop(mut v, "monitors", l, .Close) { mut v =>
+        kit.panel(mut v, "panel", panel, l) { mut v =>
+            v.col("body", ui.Box { min_h: least, align: .Center, pad: ui.Insets.all(PAD), style: v.style(kit.body_style(l)) }) { mut v =>
+                draw_map(mut v, s, map, scale)
+            }
+            kit.key_hints(mut v, [["HJKL", "Move"], ["1-9 | Enter", "Choose"], ["Esc", "Close"]], l)
+        }
+        v.describe_label("Move window to monitor")
+    }
+}
+fn draw_map(mut v: ui.View<face.Msg>, s: face.State, map: placement.Picker, scale: f32) {
+    let l = s.look
+    let (w, h): (f32, f32) = (map.width.to_f32() * scale, map.height.to_f32() * scale)
+    let floor = ground(l)
+    let back = v.style(ui.Style { bg: .Some(kit.color(floor)), border: .Some(kit.border(l)), border_w: 1.0, radius: 16.0 })
+    v.stack("map", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, style: back }) { mut v =>
+        paper(mut v, 0.0, 0.0, w - 2.0, h - 2.0, floor, l)
+        for i in 0..map.displays.len() {
+            let b = scaled(map.displays[i].bounds, scale)
+            put(mut v, "at$i", b.x + 1.0, b.y + 1.0) { mut v => draw_monitor(mut v, s, i, map.displays[i], b) }
+        }
+        // Over its neighbors, which the ring reaches into.
+        let b = scaled(map.displays[std.num.min(s.monitors.selected, map.displays.len() - 1)].bounds, scale)
+        v.stack("ring", ui.Box.fill()) { mut v =>
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(b.x - 3.0, b.y - 3.0, b.w + 8.0, b.h + 8.0), fill: ui.Color.clear(), radius: 18.0
+                border_w: 3.0, border_color: kit.color(l.accent) })
+        }
+        v.decorative()
+    }
+    v.describe_label("Monitor layout")
+}
+/// What the monitors lie on.
+fn ground(l: theme.Look) -> u32 { theme.mix(kit.floor(l), l.deep, 0.72) }
+/// The faint squares of the map, in a part of it that starts at `x` and `y`.
+fn paper(mut v: ui.View<face.Msg>, x: f32, y: f32, w: f32, h: f32, base: u32, l: theme.Look) {
+    let ink = kit.over(base, l.second, 0.025)
+    let at = (std.f32.floor(x / SQUARE) + 1.0) * SQUARE - x
+    while at < w {
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(1.0 + at, 1.0, 1.0, h), fill: ink })
+        at += SQUARE
+    }
+    at = (std.f32.floor(y / SQUARE) + 1.0) * SQUARE - y
+    while at < h {
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(1.0, 1.0 + at, w, 1.0), fill: ink })
+        at += SQUARE
+    }
+}
+fn draw_monitor(mut v: ui.View<face.Msg>, s: face.State, i: u64, d: placement.Display, b: ui.Rect) {
+    let l = s.look
+    let m: view Monitor = s.monitors.displays[i]
+    let is_selected = i == s.monitors.selected
+    // Colors are mixed here and not laid over each other: Blood lays them on brighter than they should be.
+    let plain = theme.mix(ground(l), l.panel, 0.68)
+    let chosen = theme.mix(ground(l), l.accent, 0.12)
+    let floor = if is_selected { chosen } else { plain }
+    let base = ui.Style { border_w: 1.0, radius: kit.RADIUS_MD, clip_children: true, bg: .Some(kit.color(plain)), border: .Some(kit.border(l))
+        hover_bg: .Some(kit.over(ground(l), l.panel2, 0.78)), hover_border: .Some(kit.border_hover(l)) }
+    let box = v.style(if is_selected {
+        ui.Style { bg: .Some(kit.color(chosen)), border: .Some(kit.color(l.accent)), border_w: 1.0, radius: kit.RADIUS_MD
+            clip_children: true, shadow_blur: 42.0, shadow_dy: 16.0, shadow_alpha: 0.38 * l.depth }
+    } else if m.is_current { ui.Style { border: .Some(kit.over(plain, l.link, 0.56)), ..base } } else { base })
+    let what = "${m.index} ${m.name}${if m.is_current { " Current" } else { "" }}"
+    v.stack("monitor", ui.Box { w: .Hug }) { mut v =>
+        kit.ring(mut v, l, kit.RADIUS_MD, 5.0)
+        v.stack("face", ui.Box { w: .Fixed { pt: b.w }, h: .Fixed { pt: b.h }, style: box }) { mut v =>
+            let inner = ui.Rect.new(0.0, 0.0, b.w - 2.0, b.h - 2.0)
+            if is_selected { paper(mut v, b.x, b.y, inner.w, inner.h, chosen, l) } else {
+                if m.is_current { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(1.0, 1.0, 3.0, b.h - 2.0), fill: kit.color(l.link) }) }
+                // What the taskbar leaves.
+                let work = part(d.work, inner)
+                put(mut v, "work", work.x + 1.0, work.y + 1.0) { mut v =>
+                    v.rect("area", ui.Box { w: .Fixed { pt: work.w }, h: .Fixed { pt: work.h }, style: v.style(ui.Style { radius: 8.0, border_w: 1.0
+                        border: .Some(kit.over(plain, l.accent, 0.14)), bg: .Some(kit.color(l.accent, 0.015)) }) })
+                    v.decorative()
+                }
+            }
+            let at = part(d.preview, inner)
+            put(mut v, "window", at.x + 1.0, at.y + 1.0) { mut v => draw_window(mut v, s, at, floor, is_selected) }
+            if !is_selected { draw_words(mut v, m, b.w, l) }
+        }
+    }
+    v.on_click(.Monitors(.Choose(d.id)))
+    v.describe_label(what)
+}
+/// The window as it would be on this monitor, with its tiles in the selected one.
+fn draw_window(mut v: ui.View<face.Msg>, s: face.State, at: ui.Rect, floor: u32, has_tiles: bool) {
+    let l = s.look
+    let box = v.style(ui.Style { bg: .Some(kit.over(floor, l.canvas, 0.92)), border: .Some(kit.over(l.canvas, l.accent, 0.52)), border_w: 1.0, radius: 6.0
+        clip_children: true, shadow_blur: 24.0, shadow_dy: 8.0, shadow_alpha: 0.34 * l.depth })
+    v.stack("frame", ui.Box { w: .Fixed { pt: at.w }, h: .Fixed { pt: at.h }, style: box }) { mut v =>
+        if has_tiles {
+            let places = placement.preview(s.trail, placement.view(s.trail, false, s.offset, s.full))
+            let inner = ui.Rect.new(0.0, 0.0, at.w - 2.0, at.h - 2.0)
+            for i in 0..places.len() {
+                let r = part(places[i].rect, inner)
+                put(mut v, "tile$i", r.x + 1.0, r.y + 1.0) { mut v => draw_tile(mut v, s, places[i].page, r) }
+            }
+        }
+    }
+    v.decorative()
+}
+fn draw_tile(mut v: ui.View<face.Msg>, s: face.State, page: str, r: ui.Rect) {
+    let l = s.look
+    let .Some(node) = s.trail.page(page) else { return }
+    let box = v.style(ui.Style { bg: .Some(kit.color(l.panel)), clip_children: true })
+    let edge = v.style(ui.Style { border: .Some(kit.over(l.panel, l.deep, 0.74)), border_w: 1.0 })
+    v.stack("tile", ui.Box { w: .Fixed { pt: r.w }, h: .Fixed { pt: r.h }, style: box }) { mut v =>
+        let picture = s.picture(node.preview)
+        if picture.is_none() {
+            let style = kit.words(l.second, 9.0, 9.0, ui.FACE_SEMIBOLD)
+            v.row("name", ui.Box { w: .Fill, h: .Fill, align: .Center, pad: ui.Insets.xy(5.0, 0.0) }) { mut v =>
+                v.text("title", kit.cut(mut v, node.title, style.font, r.w - 10.0), v.style(style))
+            }
+        } else {
+            v.image_styled("picture", ui.Size { w: r.w, h: r.h }, picture, v.style(ui.Style {}))
+            // The page is not the thing to look at here.
+            v.rect("shade", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { bg: .Some(kit.color(0, 0.1)) }) })
+        }
+        v.rect("edge", ui.Box { w: .Fill, h: .Fill, style: edge })
+    }
+}
+fn draw_words(mut v: ui.View<face.Msg>, m: Monitor, wide: f32, l: theme.Look) {
+    let work = m.display.work
+    let quiet = ui.Style { font: ui.Font.sized(12.0, kit.FACE_CODE), color: .Some(kit.color(l.muted)) }
+    let bold = kit.words(l.text, 14.0, 20.0, ui.FACE_SEMIBOLD)
+    let room = std.num.max(wide - 82.0, 0.0)
+    v.row("words", ui.Box { w: .Fill, h: .Fill, gap: 12.0, align: .Center, pad: ui.Insets.xy(13.0, 0.0) }) { mut v =>
+        v.row("number", ui.Box { w: .Fixed { pt: 44.0 }, justify: .Center }) { mut v =>
+            v.text("n", "${m.index}", v.style(ui.Style { font: ui.Font.sized(12.0, kit.FACE_KEYS), ..quiet }))
+        }
+        v.col("about", ui.Box { w: .Fixed { pt: room }, gap: 4.0 }) { mut v =>
+            v.row("name", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                v.text("t", kit.cut(mut v, m.name, bold.font, if m.is_current { room - 80.0 } else { room }), v.style(bold))
+                if m.is_current { kit.state(mut v, "current", "Current", .Current, l) }
+            }
+            v.text("work", kit.cut(mut v, "${whole(work.width)} x ${whole(work.height)} @ ${whole(work.x)}, ${whole(work.y)}", quiet.font, room), v.style(quiet))
+        }
+    }
+    v.decorative()
+}
+fn whole(n: f64) -> i64 { n.to_i64() }
+fn scaled(r: placement.Rect, by: f32) -> ui.Rect {
+    ui.Rect.new(r.x.to_f32() * by, r.y.to_f32() * by, r.width.to_f32() * by, r.height.to_f32() * by)
+}
+/// From parts of something to points in it.
+fn part(r: placement.Rect, of: ui.Rect) -> ui.Rect {
+    ui.Rect.new(r.x.to_f32() * of.w, r.y.to_f32() * of.h, r.width.to_f32() * of.w, r.height.to_f32() * of.h)
+}
+/// At this place in the stack around it.
+@inline
+fn put(mut v: ui.View<face.Msg>, id: str, x: f32, y: f32, body: |mut ui.View<face.Msg>| -> ()) {
+    v.col(id, ui.Box { w: .Hug, pad: ui.Insets { left: x, top: y, right: 0.0, bottom: 0.0 } }) { mut v => body(mut v) }
+}
+
+// ---------- moving and sizing ----------
+
+const PLACING: [[str; 2]; 6] = [["HJKL", "Move"], ["Shift+HJKL", "Resize"], ["C", "Center"], ["F", "Fill the monitor"], ["Enter", "Keep"], ["Esc", "Put back"]]
+
+/// Only a bar, so that the pages show how the window works out at each size.
+fn draw_bar(mut v: ui.View<face.Msg>, s: face.State) {
+    let l = s.look
+    let .Some(size) = s.monitors.size else { return }
+    // One line, or two in a window that is too narrow for it.
+    let lines: Vec<Vec<[str; 2]>> = if s.wide < 810.0 { [PLACING[0..3].to_vec(), PLACING[3..6].to_vec()] } else { [PLACING.to_vec()] }
+    v.stack("placing", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { overlay: true, blocks_input: true }) }) { mut v =>
+        v.rect("beside", ui.Box.fill())
+        v.on_click(.Monitors(.Keep))
+        v.decorative()
+        kit.at_edge(mut v, "bottom", .Bottom, 16.0) { mut v =>
+            kit.floating(mut v, "bar", .Placing, .Hug, l) { mut v =>
+                v.row("size", ui.Box { w: .Hug, h: .Fill, align: .Center, min_w: 120.0, pad: ui.Insets { left: 17.6, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+                    v.text("t", "${size[0]} × ${size[1]}", v.style(kit.words(l.text, kit.SMALL, 18.0, ui.FACE_SEMIBOLD)))
+                    v.describe_live_polite()
+                }
+                v.col("keys", ui.Box { w: .Hug, align: .Center, pad: ui.Insets.xy(0.0, if lines.len() > 1 { 8.0 } else { 0.0 }) }) { mut v =>
+                    for i in 0..lines.len() { kit.key_row(mut v, "line$i", lines[i], if lines.len() > 1 { 30.0 } else { 51.2 }, l, .Hug) }
+                }
+            }
+            v.describe_dialog()
+            v.describe_label("Move and resize Glub")
+        }
+    }
+}

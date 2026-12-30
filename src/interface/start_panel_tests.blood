@@ -1,0 +1,280 @@
+namespace start_panel
+
+/// The page in use, two others that are open, one of them in the Workspace Garden, and a visited page.
+fn with_pages() -> face.State {
+    let s = face.new_state()
+    s.is_ready = true
+    s.now = 1_798_500_000_000
+    let _ = s.trail.open_page("https://pond.test/")
+    let _ = s.trail.set_info(s.trail.active.clone(), "Pond", "")
+    let garden = s.trail.add_area()
+    s.trail.rename_area(garden, "Garden")
+    let _ = s.trail.open_page("https://frogs.test/pond")
+    let _ = s.trail.set_info(s.trail.active.clone(), "Frogs", "")
+    s.trail.set_active_area("area-1")
+    let _ = s.trail.open_tile("https://here.test/", .Right)
+    s.visits.add(visits.Visit { id: "visit-1", page: "gone", area: "area-1", from: "", url: "https://old.test/pond",
+        canonical: "https://old.test/pond", title: "old.test/pond", at: s.now - 1000, how: .Typed })
+    s
+}
+fn at_box() -> face.State {
+    let s = with_pages()
+    s.panel = .Address
+    open(mut s)
+    s
+}
+/// An empty tile beside the pages.
+fn at_tile() -> face.State {
+    let s = with_pages()
+    let _ = s.trail.open_start(.Right)
+    open(mut s)
+    s
+}
+fn is_box(s: face.State) -> bool { s.panel == .Address }
+fn field(s: face.State) -> str { if is_box(s) { "" } else { s.page() } }
+fn type_text(mut s: face.State, text: str) {
+    let page = field(s)
+    let in_box = is_box(s)
+    on(mut s, in_box, .Typed { page, text: text.clone() })
+}
+fn press(mut s: face.State, name: str) -> bool { key(mut s, commands.Key { name: name.clone() }) }
+fn state(s: face.State) -> State {
+    let from: view State = if is_box(s) { s.address } else { s.start }
+    State { typed: from.typed.clone(), items: from.items.clone(), at: from.at.clone(), asked: from.asked.clone(), chosen: from.chosen, is_closed: from.is_closed }
+}
+fn chosen(s: face.State) -> str {
+    let st = state(s)
+    if st.is_open() && st.chosen is .Some(i) { st.items[i].title.clone() } else { "" }
+}
+fn wanted(s: face.State) -> Wanted { state(s).wanted(field(s), true) }
+/// Both kinds of fields work the same.
+fn at(in_box: bool) -> face.State { if in_box { at_box() } else { at_tile() } }
+
+test "the address box opens with the address of the page, selected" {
+    let s = at_box()
+    assert s.address.text("") == "https://here.test/"
+    assert s.wanted == .Some("URL or search") && s.wants_all
+}
+test "an empty tile is ready to type in, without what was typed there before" {
+    let s = at_tile()
+    assert s.wanted == .Some("Search or enter address") && !s.wants_all
+    type_text(mut s, "flash")
+    type_text(mut s, "flas")
+    assert s.start.text(s.page()) == "flas"
+    open(mut s)
+    assert s.start.text(s.page()) == ""
+    let empty = face.new_state()
+    assert name(empty) == "Start URL or search"
+}
+test "nothing is offered before somebody types" {
+    for in_box in [true, false] {
+        let s = at(in_box)
+        assert !is_open(s)
+        assert !press(mut s, "ArrowDown")
+        assert !is_open(s)
+    }
+}
+test "the rows say which pages are open already" {
+    for in_box in [true, false] {
+        let s = at(in_box)
+        type_text(mut s, "po")
+        assert is_open(s) && chosen(s) == ""
+        let rows = ["${x.title}|${x.address}|${describe(x)}" for x in state(s).items]
+        assert rows.len() == 3
+        assert rows.contains("Pond|pond.test|Go to open page")
+        assert rows.contains("Frogs|frogs.test/pond|Go to open page in Garden")
+        assert rows.contains("old.test/pond|old.test/pond|History")
+    }
+}
+test "up and down move, and above the first row is the typed text again" {
+    for in_box in [true, false] {
+        let s = at(in_box)
+        type_text(mut s, "po")
+        let items = state(s).items
+        assert press(mut s, "ArrowDown")
+        assert chosen(s) == items[0].title
+        for _ in 0..5u64 { let _ = press(mut s, "ArrowDown") }
+        assert chosen(s) == items[2].title
+        for _ in 0..5u64 { let _ = press(mut s, "ArrowUp") }
+        assert is_open(s) && chosen(s) == ""
+        assert state(s).text(field(s)) == "po"
+    }
+}
+test "Enter opens the chosen row" {
+    for in_box in [true, false] {
+        let s = at(in_box)
+        type_text(mut s, "po")
+        let _ = press(mut s, "ArrowDown")
+        let _ = press(mut s, "ArrowDown")
+        assert wanted(s) == .Row(state(s).items[1].clone())
+        assert press(mut s, "Enter")
+    }
+}
+test "a row that nobody chose is never opened" {
+    for in_box in [true, false] {
+        let s = at(in_box)
+        type_text(mut s, " po ")
+        assert wanted(s) == .Text("po")
+        // Typing on is a new question, so an earlier choice no longer counts.
+        type_text(mut s, "po")
+        let _ = press(mut s, "ArrowDown")
+        type_text(mut s, "pon")
+        assert wanted(s) == .Text("pon")
+        type_text(mut s, "  ")
+        assert wanted(s) == .Nothing && press(mut s, "Enter")
+    }
+}
+test "Escape closes the list before anything else" {
+    for in_box in [true, false] {
+        let s = at(in_box)
+        type_text(mut s, "po")
+        let _ = press(mut s, "ArrowDown")
+        assert press(mut s, "Escape")
+        assert !is_open(s)
+        assert wanted(s) == .Text("po")
+        let first = state(s).items[0].title.clone()
+        assert press(mut s, "ArrowDown")
+        assert chosen(s) == first
+        assert press(mut s, "Escape")
+        // The second one closes the box, and leaves the field of a tile.
+        assert press(mut s, "Escape") == !is_box(s)
+    }
+}
+test "keys it has no use for are left alone" {
+    for in_box in [true, false] {
+        let s = at(in_box)
+        type_text(mut s, "po")
+        assert !key(mut s, commands.Key { name: "ArrowDown", alt: true })
+        assert !press(mut s, "ArrowLeft")
+        assert chosen(s) == ""
+        type_text(mut s, "x")
+        assert !press(mut s, "ArrowDown") && !press(mut s, "ArrowUp")
+    }
+}
+test "the list closes when the field is left" {
+    let s = at_tile()
+    type_text(mut s, "po")
+    assert is_open(s)
+    leave(mut s)
+    assert !is_open(s)
+}
+test "Escape over a page goes back to the page" {
+    let s = with_pages()
+    s.searched = s.page()
+    open(mut s)
+    type_text(mut s, "po")
+    assert press(mut s, "Escape") && s.searched == s.page()
+    assert press(mut s, "Escape") && s.searched == ""
+    let page = s.page()
+    assert s.todo.len() == 1
+    assert s.todo[0] is .Focus(id) && id == page
+}
+test "a suggestion takes the search away from the page it was over" {
+    let s = with_pages()
+    s.searched = s.page()
+    open(mut s)
+    type_text(mut s, "po")
+    let _ = press(mut s, "ArrowDown")
+    let _ = press(mut s, "Enter")
+    assert s.searched == ""
+}
+test "a tile has its own text, apart from the others" {
+    let s = at_tile()
+    type_text(mut s, "po")
+    let first = s.page()
+    let _ = s.trail.open_start(.Down)
+    open(mut s)
+    assert s.start.text(first) == "po" && s.start.text(s.page()) == ""
+    assert !s.start.is_open_at(s.page())
+}
+test "bookmarks are offered to somebody new, and not in private mode or during the tour" {
+    let s = at_tile()
+    assert has_offer(s, false) && !has_offer(s, true)
+    s.private = "p"
+    assert !has_offer(s, false)
+    s.private = ""
+    s.tour = .Some(face.Tour { home: trail.new_state() })
+    assert !has_offer(s, false)
+    s.tour = .None
+    let _ = s.trail.import_bookmarks(trail.Plan { source: "Chrome", at: s.now, areas: [], groups: [
+        trail.Group { id: "", title: "Bar", links: [trail.Bookmark { id: "", title: "Bread", url: "https://bread.example/" }] }] })
+    assert !has_offer(s, false)
+    let many = at_tile()
+    for i in 0..20u64 { let _ = many.trail.open_page("https://pond.test/$i") }
+    assert !has_offer(many, false)
+}
+
+// ---------- with the mouse and the keyboard ----------
+
+fn paint(s: face.State, mut v: ui.View<face.Msg>) {
+    v.stack("glub", ui.Box { w: .Fill, h: .Fill }) { mut v => if is_box(s) { draw_address(mut v, s) } else { draw_tile(mut v, s, false) } }
+}
+fn step(mut w: ui.Scene<face.Msg>, mut s: face.State) {
+    let shell = ui.FakeShell {}
+    w.invalidate()
+    for _ in 0..3u64 {
+        let _ = w.step_with(s, mut shell, ui.OutlineText {}, paint)
+        kit.follow(mut w, mut s.look)
+    }
+}
+fn scene(mut s: face.State) -> ui.Scene<face.Msg> {
+    s.tiles = [face.Tile { pane: "a", page: s.page(), x: 0.0, y: 0.0, w: s.wide, h: s.high, is_active: true }]
+    let w = ui.Scene.open<face.Msg>(1024, s.wide, s.high)
+    w.prefer(.Instant)
+    step(mut w, mut s)
+    let id = screen_tests.named(w, name(s))
+    w.input_with(mut s, .Focus { id }, paint, face.on)
+    if s.wants_all { w.input_with(mut s, kit.select_all(), paint, face.on) }
+    step(mut w, mut s)
+    w
+}
+fn tab(mut w: ui.Scene<face.Msg>, mut s: face.State) {
+    for i in dialog_keys.press(mut w, mut s, commands.Key { name: "Tab" }).then { w.input_with(mut s, i, paint, face.on) }
+    step(mut w, mut s)
+}
+fn enter(mut w: ui.Scene<face.Msg>, mut s: face.State, text: str) {
+    w.input_with(mut s, .Commit { text: text.clone() }, paint, face.on)
+    step(mut w, mut s)
+}
+
+test "typing takes the place of the selected address, and opens the list" {
+    let s = at_box()
+    let w = scene(mut s)
+    enter(mut w, mut s, "po")
+    assert s.address.text("") == "po" && s.address.is_open()
+}
+test "a row opens with the mouse without taking the keyboard from the field" {
+    for in_box in [true, false] {
+        let s = at(in_box)
+        let w = scene(mut s)
+        enter(mut w, mut s, "po")
+        let field = w.focused()
+        let top = ui.Id.root().child("glub")
+        let list = if is_box(s) { top.child("address").child("middle").child("place") } else { top.child("start").child("pane").child("suggestions") }
+        let r = w.rect_of(list.child("list").child("rows").child("area").child("row2")) ?? ui.Rect.zero()
+        assert r.h > 40.0
+        let (px, py) = (r.x + 100.0, r.y + 10.0)
+        w.input_with(mut s, .Move { x: px, y: py }, paint, face.on)
+        step(mut w, mut s)
+        assert chosen(s) == ""
+        w.input_with(mut s, .Down { x: px, y: py }, paint, face.on)
+        w.input_with(mut s, .Focus { id: kit.focus_after_press(w, field) }, paint, face.on)
+        step(mut w, mut s)
+        assert w.focused() == field
+        assert is_open(s)
+        s.searched = "something"
+        w.input_with(mut s, .Up { x: px, y: py }, paint, face.on)
+        assert is_box(s) || s.searched == ""
+    }
+}
+test "Tab goes to the button and the offer, and not through the suggestions" {
+    let s = at_tile()
+    let w = scene(mut s)
+    enter(mut w, mut s, "po")
+    tab(mut w, mut s)
+    assert w.focused() == screen_tests.named(w, "Go")
+    leave(mut s)
+    step(mut w, mut s)
+    tab(mut w, mut s)
+    assert w.focused() == screen_tests.named(w, "Bring bookmarks over from another browser")
+}

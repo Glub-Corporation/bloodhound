@@ -1,0 +1,378 @@
+/// The field for an address or a search, with suggestions: in a tile without a page, over a page, and as the address box.
+namespace start_panel
+
+pub struct State {
+    /// What was typed, by page. "" is the field of the whole window, and the address box.
+    typed: std.Map<str, str> = std.Map.new()
+    /// The list, the field it belongs to and the text it is for. It is made once for each change of the text, so it holds
+    /// still while somebody chooses from it.
+    items: Vec<suggest.Suggestion> = []
+    at: str = ""
+    asked: str = ""
+    chosen: Option<u64> = .None
+    is_closed: bool = false
+}
+@derive(Eq)
+pub enum Msg {
+    Typed { page: str, text: str }
+    /// The button at the end of the field.
+    Go(str)
+    Pick(u64)
+    Import
+}
+
+const TILE_FIELD: str = "Search or enter address"
+const WINDOW_FIELD: str = "Start URL or search"
+const BOX_FIELD: str = "URL or search"
+/// Whoever has that many pages does not need to be asked about bookmarks.
+const MAX_PAGES_FOR_OFFER: u64 = 20
+
+// ---------- what it does ----------
+
+/// The address box when that is the panel in front, with the address of the page to change it. Otherwise the field of the
+/// page in use, or of the whole window, without what was typed there before. For a field that is there already,
+/// `s.focus(start_panel.name(s))` is enough.
+pub fn open(mut s: face.State) {
+    s.index.refresh(s.trail, s.visits)
+    if s.panel == .Address {
+        s.address = State {}
+        if s.trail.page(s.trail.active) is .Some(n) { let _ = s.address.typed.insert("", n.url.clone()) }
+        s.focus_all(BOX_FIELD)
+        return
+    }
+    let page = s.page()
+    let _ = s.start.typed.shift_remove(page)
+    s.start.close()
+    s.focus(name(s))
+}
+/// Its field has lost the keyboard. The list would lie over what Tab goes to next.
+pub fn leave(mut s: face.State) {
+    s.start.close()
+    s.address.close()
+}
+/// The accessible name of the field that `key` and `focus` are about.
+pub fn name(s: face.State) -> str {
+    if s.panel == .Address { BOX_FIELD } else if s.page() == "" { WINDOW_FIELD } else { TILE_FIELD }
+}
+/// The list is open, so Escape has to come to the field and not only leave it.
+pub fn is_open(s: face.State) -> bool { if s.panel == .Address { s.address.is_open() } else { s.start.is_open() } }
+
+pub fn on(mut s: face.State, is_address: bool, move m: Msg) {
+    match move m {
+        .Typed { page, text } => {
+            let items = s.index.find(text, s.trail, s.visits, s.now)
+            if is_address { s.address.type_in(page, text, move items) } else { s.start.type_in(page, text, move items) }
+        }
+        .Go(page) => {
+            let typed = if is_address { s.address.typed_in(page) } else { s.start.typed_in(page) }
+            go(mut s, is_address, page, typed)
+        }
+        .Pick(i) => {
+            let items = if is_address { s.address.items.clone() } else { s.start.items.clone() }
+            if i < items.len() { go(mut s, is_address, "", .Row(items[i].clone())) }
+        }
+        .Import => desk.open(mut s, .Import)
+    }
+}
+/// The keys of its own, after those that every dialog has. False when it has no use for this one.
+pub fn key(mut s: face.State, k: commands.Key) -> bool {
+    let is_address = s.panel == .Address
+    let page = if is_address { "" } else { s.page() }
+    let is_plain = !k.alt && !k.ctrl && !k.meta && !k.shift
+    if is_plain && (if is_address { s.address.move_to(page, k.name) } else { s.start.move_to(page, k.name) }) { return true }
+    if k.name == "Enter" {
+        let wanted = if is_address { s.address.wanted(page, is_plain) } else { s.start.wanted(page, is_plain) }
+        go(mut s, is_address, page, wanted)
+        return true
+    }
+    if k.name != "Escape" || is_address { return false }
+    if s.searched != "" && s.searched == page {
+        s.searched = ""
+        desk.stop_typing(mut s)
+        s.todo.push(.Focus(page))
+    } else { desk.stop_typing(mut s) }
+    true
+}
+
+/// What Enter opens.
+@derive(Eq)
+enum Wanted { Nothing, Text(str), Row(suggest.Suggestion) }
+fn go(mut s: face.State, is_address: bool, page: str, w: Wanted) {
+    match w {
+        .Nothing => {}
+        .Text(typed) => if is_address || page == "" { desk.open_typed(mut s, typed) } else { desk.open_in(mut s, page, typed) }
+        .Row(x) => {
+            if !is_address { s.searched = "" }
+            desk.open_suggestion(mut s, x)
+        }
+    }
+}
+
+pub fn State.text(st: State, page: str) -> str { st.typed.get_cloned_str(page) ?? "" }
+fn State.type_in(mut st: State, page: str, text: str, move items: Vec<suggest.Suggestion>) {
+    let _ = st.typed.insert(page.clone(), text.clone())
+    st.items = move items
+    st.at = page.clone()
+    st.asked = text.clone()
+    st.chosen = .None
+    st.is_closed = false
+}
+fn State.close(mut st: State) {
+    st.is_closed = true
+    st.chosen = .None
+}
+// The field can also be emptied from outside, and then the list is not about its text any more.
+fn State.fits(st: State, page: str) -> bool { st.items.len() > 0 && st.at == page && st.asked == st.text(page) }
+fn State.is_open(st: State) -> bool { !st.is_closed && st.fits(st.at) }
+fn State.is_open_at(st: State, page: str) -> bool { st.at == page && st.is_open() }
+fn State.typed_in(st: State, page: str) -> Wanted {
+    let text = st.text(page).trim().clone()
+    if text == "" { .Nothing } else { .Text(text) }
+}
+fn State.wanted(st: State, page: str, is_plain: bool) -> Wanted {
+    if is_plain && st.is_open_at(page) && st.chosen is .Some(i) { .Row(st.items[i].clone()) } else { st.typed_in(page) }
+}
+/// Up and Down in the list, and Escape, which closes it. False when it has no use for the key.
+fn State.move_to(mut st: State, page: str, key: str) -> bool {
+    let is_open = st.is_open_at(page)
+    match key {
+        "ArrowDown" => {
+            if !is_open && !(st.is_closed && st.fits(page)) { return false }
+            let last = st.items.len() - 1
+            st.chosen = .Some(if st.chosen is .Some(i) { std.num.min(i + 1, last) } else { 0 })
+            st.is_closed = false
+        }
+        "ArrowUp" => {
+            if !is_open { return false }
+            // Above the first row is the typed text again.
+            st.chosen = if st.chosen is .Some(i) && i > 0 { .Some(i - 1) } else { .None }
+        }
+        "Escape" => {
+            if !is_open { return false }
+            st.close()
+        }
+        _ => return false
+    }
+    true
+}
+
+fn has_offer(s: face.State, is_over_page: bool) -> bool {
+    if is_over_page || s.is_private() || s.tour.is_some() || s.trail.nodes.len() >= MAX_PAGES_FOR_OFFER { return false }
+    if s.trail.shelf is .Some(x) { x.imports.len() == 0 } else { true }
+}
+
+// ---------- what it looks like ----------
+
+fn say(is_address: bool, move m: Msg) -> face.Msg { if is_address { .Address(m) } else { .Start(m) } }
+
+/// Nothing moves when the list comes and goes, because it is below the panel and not in it.
+const BOX_TOP: f32 = 0.12
+const BOX_WIDE: f32 = 672.0
+/// The address box.
+pub fn draw_address(mut v: ui.View<face.Msg>, s: face.State) {
+    let l = s.look
+    let wide = std.num.min(BOX_WIDE, s.wide - 48.0)
+    kit.backdrop_from(mut v, "address", l, .Close, s.high * BOX_TOP, 0.88) { mut v =>
+        v.col("place", ui.Box { w: .Fixed { pt: wide }, gap: 8.0 }) { mut v =>
+            kit.panel(mut v, "panel", kit.Panel { title: "Search or enter address", icon: "icon:earth", w: .Fixed { pt: wide },
+                name: "Open address", tight: true }, l) { mut v =>
+                let body = v.style(kit.body_style(l))
+                v.col("body", ui.Box { style: body, pad: ui.Insets { left: 16.0, top: 5.6, right: 16.0, bottom: 8.8 } }) { mut v =>
+                    draw_entry(mut v, s)
+                }
+                kit.key_hints(mut v, [["↑ ↓", "Choose"], ["Enter", "Open"], ["Esc", "Close"]], l)
+            }
+            if s.address.is_open_at("") { draw_list(mut v, s, s.address, true, wide, s.high * 0.88 - 208.0) }
+        }
+    }
+}
+fn draw_entry(mut v: ui.View<face.Msg>, s: face.State) {
+    let l = s.look
+    v.col("entry", ui.Box {}) { mut v =>
+        let is_on = l.seen.focus == v.scope_id().child("line").child("text") && !l.seen.focus.is_none()
+        v.row("line", ui.Box { min_h: 49.4, gap: 12.0, align: .Center }) { mut v =>
+            kit.symbol(mut v, "icon", "icon:search", 16.0, if is_on { l.accent } else { l.muted })
+            v.decorative()
+            kit.typing(mut v, "text", BOX_FIELD, TILE_FIELD, s.address.text(""), 16.0, l, { move text =>
+                .Address(.Typed { page: "", text: move text })
+            }, false)
+        }
+        draw_under(mut v, if is_on { kit.color(l.accent) } else { kit.border_strong(l) })
+    }
+}
+fn draw_under(mut v: ui.View<face.Msg>, ink: ui.Color) {
+    let s = v.style(ui.Style { bg: .Some(ink) })
+    v.rect("under", ui.Box { h: .Fixed { pt: 1.0 }, style: s })
+}
+
+/// The space around the field inside a tile: its border, and a little of the window between that and the page.
+const EDGE: f32 = 3.0
+const GAP: f32 = 4.0
+/// The field in a tile, or in the whole window when there is no tile. Draw it in a box with the size and the place of
+/// the tile. `pane` is that tile, and "" is the one in use.
+pub fn draw_tile(mut v: ui.View<face.Msg>, s: face.State, is_over_page: bool, pane: str = "") {
+    let t = tile_of(s, pane)
+    let edge: f32 = if t.pane == "" { 0.0 } else if is_over_page { EDGE } else { EDGE + GAP }
+    let l = s.look
+    let ground = v.style(ui.Style { bg: .Some(kit.color(l.canvas)), radius: if is_over_page && t.pane != "" { 9.0 } else { 0.0 },
+        overlay: true, blocks_input: true })
+    v.row("start", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.all(edge) }) { mut v =>
+        v.stack("pane", ui.Box { w: .Fill, h: .Fill, style: ground }) { mut v =>
+            draw_field(mut v, s, t.page, is_over_page, t.w - edge * 2.0, t.h - edge * 2.0)
+        }
+    }
+    v.describe_label(if t.pane == "" { "Start browsing" } else { "New window search" })
+}
+fn tile_of(s: face.State, pane: str) -> face.Tile {
+    for t in s.tiles { if if pane == "" { t.is_active } else { t.pane == pane } { return t.clone() } }
+    face.Tile { pane: "", page: "", x: 0.0, y: 0.0, w: s.wide, h: s.high }
+}
+/// `w` by `h` is what there is room for.
+fn draw_field(mut v: ui.View<face.Msg>, s: face.State, page: str, is_over_page: bool, w: f32, h: f32) {
+    let l = s.look
+    let pad = (s.wide * 0.05).max(20.0).min(48.0)
+    let wide = std.num.min(640.0, w - pad * 2.0)
+    let title = (s.wide * 0.04).max(21.6).min(28.0)
+    let offers = has_offer(s, is_over_page)
+    let above = 16.8 + 7.2 + title * 1.5 + 20.0
+    let high = above + FIELD + 12.0 + 17.3 + if offers { 28.0 + 30.7 } else { 0.0 }
+    let top = (h - high) / 2.0
+    let left = (w - wide) / 2.0
+    v.row("content", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left, top: std.num.max(top, 0.0), right: 0.0,
+        bottom: 0.0 } }) { mut v =>
+        v.col("in", ui.Box { w: .Fixed { pt: wide }, align: .Center }) { mut v =>
+            kit.spaced(mut v, "kicker", if is_over_page { "THIS TILE" } else { "NEW WINDOW" }, kit.words(l.accent, 11.2, 16.8, ui.FACE_BOLD), 2.0)
+            v.describe_label(if is_over_page { "This tile" } else { "New window" })
+            v.rect("gap-a", ui.Box { h: .Fixed { pt: 7.2 } })
+            kit.spaced(mut v, "title", "Where to?", kit.words(l.text, title, title * 1.5, ui.FACE_BOLD), title * -0.025)
+            v.describe_heading()
+            v.rect("gap-b", ui.Box { h: .Fixed { pt: 20.0 } })
+            draw_line(mut v, s, page)
+            v.rect("gap-c", ui.Box { h: .Fixed { pt: 12.0 } })
+            let quiet = v.style(kit.words(l.muted, 11.2, 17.3))
+            v.text("hint", if is_over_page { "Type a URL or search phrase, then press Enter. Esc goes back to the page" }
+                else { "Type a URL or search phrase, then press Enter" }, quiet)
+            if offers {
+                v.rect("gap-d", ui.Box { h: .Fixed { pt: 28.0 } })
+                draw_offer(mut v, l)
+            }
+        }
+    }
+    if !s.start.is_open_at(page) { return }
+    // The field is about in the middle of its tile. A short tile scrolls the list instead of cutting it.
+    let under = std.num.max(top, 0.0) + above + FIELD + 6.4
+    let most = std.num.min(std.num.max(96.0, h / 2.0 - 40.0), std.num.max(h - under, 48.0))
+    v.row("suggestions", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left, top: under, right: 0.0, bottom: 0.0 } }) { mut v =>
+        draw_list(mut v, s, s.start, false, wide, most)
+    }
+}
+const FIELD: f32 = 52.0
+fn draw_line(mut v: ui.View<face.Msg>, s: face.State, page: str) {
+    let l = s.look
+    let text = s.start.text(page)
+    let is_window = page == ""
+    v.col("field", ui.Box {}) { mut v =>
+        let is_on = l.seen.focus == v.scope_id().child("line").child("text") && !l.seen.focus.is_none()
+        v.row("line", ui.Box { min_h: FIELD - 1.0, gap: 12.0, align: .Center, pad: ui.Insets { left: 3.2, top: 7.2, right: 3.2,
+            bottom: 6.4 } }) { mut v =>
+            kit.symbol(mut v, "icon", "icon:search", 16.8, l.accent)
+            v.decorative()
+            kit.typing(mut v, "text", if is_window { WINDOW_FIELD } else { TILE_FIELD },
+                if is_window { "Search or enter URL" } else { TILE_FIELD }, text, 16.0, l) { move text =>
+                .Start(.Typed { page: page.clone(), text: move text })
+            }
+            draw_go(mut v, l, page, text.trim() != "")
+        }
+        draw_under(mut v, if is_on { kit.color(l.accent) } else { kit.over(l.canvas, l.accent, 0.28) })
+    }
+}
+fn draw_go(mut v: ui.View<face.Msg>, l: theme.Look, page: str, is_on: bool) {
+    let wash = if is_on { kit.over(l.canvas, l.accent, 0.1) } else { ui.Color.clear() }
+    let box = v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(wash), pressed_bg: .Some(wash),
+        radius: kit.RADIUS_XS })
+    v.row("go", ui.Box { w: .Fixed { pt: 32.0 }, h: .Fixed { pt: 32.0 }, align: .Center, justify: .Center, style: box }) { mut v =>
+        kit.ring(mut v, l, kit.RADIUS_XS)
+        kit.symbol(mut v, "icon", "icon:arrow-right", 16.8, if is_on { l.accent } else { theme.mix(l.canvas, l.accent, 0.28) })
+        v.decorative()
+    }
+    v.on_click(.Start(.Go(page.clone())))
+    v.describe_label("Go")
+    if !is_on { v.describe(ui.DISABLED, "") }
+}
+fn draw_offer(mut v: ui.View<face.Msg>, l: theme.Look) {
+    let label = "Bring bookmarks over from another browser"
+    let words = kit.words(l.muted, 13.0, 19.5)
+    let wide = v.measure_text(label, words.font)
+    let ink = v.style(ui.Style { hover_color: .Some(kit.color(l.text)), inherit_hover: true, ..words })
+    let on = v.style(kit.words(l.text, 13.0, 19.5))
+    let under = v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(kit.color(l.text)), inherit_hover: true })
+    let under_on = v.style(ui.Style { bg: .Some(kit.color(l.text)) })
+    v.stack("offer", ui.Box { w: .Hug, pad: ui.Insets.xy(12.0, 5.6) }) { mut v =>
+        let is_on = l.seen.focus == v.scope_id() && !l.seen.focus.is_none()
+        kit.ring(mut v, l, kit.RADIUS_SM)
+        v.text("label", label, if is_on { on } else { ink })
+        v.col("low", ui.Box { w: .Hug, pad: ui.Insets { left: 0.0, top: 18.5, right: 0.0, bottom: 0.0 } }) { mut v =>
+            v.rect("under", ui.Box { w: .Fixed { pt: wide }, h: .Fixed { pt: 1.0 }, style: if is_on { under_on } else { under } })
+        }
+    }
+    v.on_click(.Start(.Import))
+    v.describe_label(label)
+}
+
+// ---------- the list ----------
+
+const ROW_PAD: f32 = 4.8
+fn draw_list(mut v: ui.View<face.Msg>, s: face.State, st: State, is_address: bool, wide: f32, most: f32) {
+    let l = s.look
+    let high: f32 = ROW_PAD * 2.0
+    for x in st.items { high += if x.title == x.address { 44.0 } else { 47.1 } }
+    let box = v.style(ui.Style { blocks_input: true, ..kit.popup(l) })
+    let room = std.num.max(std.num.min(high + 2.0, most), 0.0)
+    v.col("list", ui.Box { w: .Fixed { pt: wide }, h: .Fixed { pt: room }, style: box, pad: ui.Insets.all(1.0) }) { mut v =>
+        let inside = wide - 2.0 - ROW_PAD * 2.0 - 22.4 - if high + 2.0 > most { kit.BAR_ROOM } else { 0.0 }
+        kit.scroll(mut v, "rows", l, ui.Insets.all(ROW_PAD), 0.0, .Fill) { mut v =>
+            for i in 0..st.items.len() { draw_item(mut v, st.items[i], i, st.chosen == .Some(i), is_address, inside, l) }
+        }
+    }
+    v.describe_label("Suggestions")
+}
+/// All that a row says.
+pub fn name_of(x: suggest.Suggestion) -> str {
+    if x.title == x.address { "${x.title} ${describe(x)}" } else { "${x.title} ${x.address} ${describe(x)}" }
+}
+// Pointing at a row does not choose it: the list can open under a resting mouse, and Enter must then still mean the typed
+// text. There are no site icons: loading one would tell that site what is being typed here.
+fn draw_item(mut v: ui.View<face.Msg>, x: suggest.Suggestion, i: u64, is_chosen: bool, is_address: bool, inside: f32, l: theme.Look) {
+    let ink = match x.kind { .Open => l.good, .Landmark => l.mark, _ => l.muted }
+    let quiet = kit.words(ink, kit.SMALL, 18.0)
+    let label = kit.cut(mut v, describe(x), quiet.font, inside * 0.45)
+    let room = inside - 16.0 - 24.0 - v.measure_text(label, quiet.font)
+    let style = v.style(quiet)
+    let about = if x.title == x.address { "" } else { x.address.clone() }
+    kit.row(mut v, "row$i", name_of(x), .Pick, is_chosen, l, say(is_address, .Pick(i))) { mut v =>
+        kit.symbol(mut v, "icon", icon_of(x.kind), 16.0, ink)
+        v.decorative()
+        v.row("copy", ui.Box { w: .Fixed { pt: room } }) { mut v => kit.row_words(mut v, "words", x.title, about, room, l, 0.0,
+            ui.FACE_REGULAR) }
+        v.text("label", label, style)
+    }
+    kit.no_stop(mut v)
+}
+fn icon_of(k: suggest.Kind) -> str {
+    match k {
+        .Open => "icon:app-window"
+        .Stash => "icon:archive"
+        .Landmark => "icon:diamond"
+        .Bookmark => "icon:bookmark"
+        .History => "icon:clock-3"
+    }
+}
+fn describe(x: suggest.Suggestion) -> str {
+    match x.kind {
+        .Open => if x.workspace == "" { "Go to open page" } else { "Go to open page in ${x.workspace}" }
+        .Stash => "Bring back from Stash"
+        .Landmark => "Landmark"
+        .Bookmark => "Bookmark"
+        .History => "History"
+    }
+}

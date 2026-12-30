@@ -1,0 +1,76 @@
+/// Closing pages and bringing them back, also after a restart. Part of the plain run, after its own restart.
+namespace glub.selftest
+
+/// The addresses of the open tiles from left to right, as they were last saved.
+fn Test.saved_tiles(t: Test) -> str needs { std.Unsafe, win.Win } {
+    let whole = js.parse(glub.files_of(t.a).load_workspace() ?? "")
+    let tiles = js.get(whole, "tileLayout")
+    let nodes = js.get(whole, "nodes")
+    let out: Vec<str> = []
+    let columns = js.get(tiles, "columnIds")
+    for i in 0..columns.len() {
+        let panes = js.get(js.get(js.get(tiles, "columns"), nth(columns, i).as_str() ?? ""), "paneIds")
+        for n in 0..panes.len() {
+            let trail = js.str(js.get(js.get(tiles, "panes"), nth(panes, n).as_str() ?? ""), "trailId")
+            let url = js.str(js.get(nodes, trail), "url")
+            let parts = url.split("/")
+            if parts.len() > 3 { out.push(std.text.join([p.clone() for p in parts.view_of()[3..parts.len()]], "/")) } else { out.push("") }
+        }
+    }
+    std.text.join(out, " ")
+}
+fn Test.until_tiles(t: Test, want: str) -> bool needs { std.Unsafe, win.Win, Os } { t.wait(8000) { => t.saved_tiles() == want } }
+/// End the app as a person would, and start it again on the same data.
+fn Test.relaunch(mut t: Test) needs { std.Unsafe, win.Win, Os } {
+    let _ = t.close()
+    let _ = t.restart()
+    let _ = t.wait(8000) { => views_in_ui(t) > 0 || t.is_on_start_field() }
+    t.idle(1500)
+}
+
+fn Test.reopening(mut t: Test) needs { std.Unsafe, win.Win, Os } {
+    // A Workspace with nothing else in it.
+    for _ in 0..2u64 {
+        t.hold([VK_SHIFT], 0x57)
+        t.idle(700)
+    }
+    t.key(0x4E)
+    t.idle(300)
+    t.type_text("Reopen")
+    t.key(0x0D)
+    let _ = t.until_start_field()
+    t.type_text(t.url("/target?one"))
+    t.key(0x0D)
+    let _ = t.expect_page("/target?one")
+    let _ = t.open_right("/target?two")
+    let three = t.open_right("/target?three")
+    let _ = t.eval(three, "location.href='/target?three=later'") // its trail
+    let _ = t.expect_page("/target?three=later")
+    let open: Vec<str> = ["", "target?one", "target?one target?two", "target?one target?two target?three=later"]
+    t.check("three pages stand side by side", t.until_tiles(open[3]), t.saved_tiles())
+
+    for n in 0..3u64 {
+        t.hold([VK_ALT], 0x57) // Alt+W
+        if n == 0 {
+            let told = t.wait(3000) { => t.hud().contains("Ctrl+Shift+T Reopen Target") }
+            t.shot("6-closed")
+            t.check("closing a page says how to get it back", told, t.hud())
+        }
+        t.check("Alt+W closes the page on the right", t.until_tiles(open[2 - n]), t.saved_tiles())
+    }
+
+    t.relaunch()
+    let _ = t.until_start_field()
+    for back in 1..4u64 {
+        t.hold([VK_CONTROL, VK_SHIFT], 0x54) // Ctrl+Shift+T, with the caret in the start field the first time
+        t.check("Ctrl+Shift+T brings pages back newest first, after a restart too", t.until_tiles(open[back]), t.saved_tiles())
+    }
+    let again = t.expect_page("/target?three=later")
+    t.shot("6-reopened")
+    let r = t.rect(again)
+    let drawn = t.pixel(r.right - 60, r.top + 200) // clear of the message in the corner
+    t.check("a page brought back is drawn", drawn == 0xFFFFFF, "$drawn ${show_rect(r)}")
+    t.hold([VK_CONTROL, VK_SHIFT], 0x54)
+    let hud = t.hud()
+    t.check("one press too many changes nothing and says so", t.saved_tiles() == open[3] && hud.contains("Nothing left"), "${t.saved_tiles()} $hud")
+}

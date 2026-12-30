@@ -1,0 +1,78 @@
+/// The pages of the keyboard part. A login like that of big sites: each field in a web component of its
+/// own, the links in another.
+namespace glub.selftest
+
+const PAGE_LOGIN: str = r##"<!doctype html><title>Login</title><body style='margin:0;font:16px sans-serif;height:3000px'>
+            <button style='position:absolute;left:20px;top:20px;width:200px;height:40px'>Continue</button><login-form></login-form>
+            <iframe src='http://b.localhost:{port}/frame' style='position:absolute;left:20px;top:330px;width:300px;height:100px;border:0'></iframe>
+            <script>addEventListener('message',e=>window.__frameVal=e.data.v);
+            const at=y=>'position:absolute;left:20px;width:300px;height:40px;top:'+y+'px';
+            customElements.define('text-field',class extends HTMLElement{connectedCallback(){const r=this.attachShadow({mode:'open'});r.innerHTML=`<input style='box-sizing:border-box;width:100%;height:100%' placeholder=${this.getAttribute('name')}>`;r.firstChild.oninput=e=>window['__'+this.getAttribute('name')]=e.target.value}});
+            customElements.define('login-form',class extends HTMLElement{connectedCallback(){this.attachShadow({mode:'open'}).innerHTML=`<text-field tabindex=0 name=email style='${at(80)}'></text-field><text-field tabindex=0 name=password style='${at(140)}'></text-field><a href='/target?forgot' style='${at(200)}'>Forgot password?</a><a href='/target?signup' style='${at(250)}'>Sign up</a>`}});</script>"##
+/// What gave letters to nothing on real sites: tags cut off below their second row, a closed menu, links
+/// under the header, text for screen readers. And what got none, or one far from its words.
+const PAGE_LETTERS: str = r##"<!doctype html><title>Letters</title><style>body{margin:0;font:16px/20px sans-serif;height:3000px}body>*{position:absolute}#tags{left:20px;top:100px;width:120px;height:40px;overflow:hidden}#tags a{display:block;height:20px}#head{left:0;top:0;width:600px;height:50px;background:#cdf}#menu{left:20px;top:60px;opacity:0;pointer-events:none}#reader{width:1px;height:1px;overflow:hidden;top:200px}#tall{left:300px;top:60px;padding:40px 50px;background:#eef}#tab{left:20px;top:200px;cursor:pointer}</style>
+            <a href='/target?under' style='left:20px;top:10px'>Under the header</a><div id=head></div><div id=menu><a href='/target?menu'>In a closed menu</a></div>
+            <div id=tags><a href='/target?tag1'>One</a><a href='/target?tag2'>Two</a><a href='/target?tag3'>Three</a><a href='/target?tag4'>Four</a></div><div id=reader><a href='/target?reader'>Skip</a></div>
+            <a id=tall href='/target?blank' target=_blank>Tall</a><div id=tab onpointerup='window.__tab=1'><span>Only a pointer</span></div><a href='#here' style='left:20px;top:240px'>On this page</a>"##
+/// A list as mail has it: the row can be pressed, and each cell shows the pointer and has a tabindex.
+const PAGE_MAIL: str = r##"<!doctype html><title>Mail</title><style>body{margin:20px;font:14px sans-serif}table{width:900px;border-collapse:collapse}tr{cursor:pointer;height:40px;outline:1px solid #ddd}td{padding:0 6px}.grip{width:10px;cursor:move}.grip i{display:block;height:20px;cursor:pointer}[role=button],[role=checkbox]{display:inline-block;width:20px;height:20px;background:#ccd;border-radius:4px}</style>
+            <button>Compose</button> <a href='/target?inbox'>Inbox</a><table>{}</table><script>for(const r of document.querySelectorAll('tr'))r.onclick=e=>window.__opened=r.id;for(const b of document.querySelectorAll('[role=button],[role=checkbox]'))b.onclick=e=>{e.stopPropagation();window.__pressed=b.ariaLabel+b.closest('tr').id}</script>"##
+const PAGE_MAIL_ROW: str = r##"<tr id=m{n} tabindex=-1><td class=grip tabindex=-1><i></i></td><td tabindex=-1><div role=checkbox tabindex=-1 aria-label=select></div></td><td tabindex=-1><span role=button tabindex=-1 aria-label=star></span></td><td tabindex=-1>Wren {n}</td><td role=gridcell tabindex=-1><div role=link tabindex=-1 style='width:500px'><div role=link tabindex=-1 style='width:500px;line-height:20px'>Message {n}</div>{}</div></td><td role=gridcell tabindex=-1>Dec {n}</td></tr>"##
+/// A comment: the picture and the name lead to the same page, the time to another.
+const PAGE_COMMENTS: str = r##"<!doctype html><title>Comments</title><style>body{margin:30px;font:14px/20px sans-serif}section{display:flex;gap:8px;margin-bottom:60px}i{display:block;width:32px;height:32px;border-radius:16px;background:#7a9}</style>{}"##
+const PAGE_COMMENT: str = r##"<section><a href='/target?user={name}'><i></i></a><div><a href='/target?user={name}'>{name}</a> <a href='/target?comment={n}'>5h ago</a><p>Less lock-in.</p></div></section>"##
+/// Posts with an invisible link over all of each, above the title, and the comments in a web component.
+const PAGE_POSTS: str = r##"<!doctype html><title>Posts</title><style>body{margin:0;font:14px/20px sans-serif;height:3000px}a{text-decoration:none}x-post{display:block;position:relative;margin:20px 40px;width:700px}.all{position:absolute;inset:0}.sr{display:block;position:absolute;width:1px;height:1px;overflow:hidden;white-space:nowrap}.by{position:relative;display:flex;gap:8px;width:200px}i{display:block;width:24px;height:24px;border-radius:12px;background:#7a9}h3{margin:8px 0;font-size:18px}.pic{position:relative;height:200px;background:#235}</style>
+            <script>customElements.define('x-post',class extends HTMLElement{connectedCallback(){this.attachShadow({mode:'open'}).innerHTML=`<slot></slot><div style='position:relative;margin:10px 60px'><a href='${this.id}' style='display:inline-block;padding:6px 14px;border-radius:16px;background:#dde'>18</a></div>`}})</script>{}"##
+const PAGE_POST: str = r##"<x-post id='/target?post={p}'><a class=all href='/target?post={p}'><span class=sr>Levelling test {p}</span></a><div class=by><a href='/target?r={p}'><i></i></a><a href='/target?r={p}'>r/{p}</a></div><h3>{}</h3><div class=pic></div></x-post>"##
+const PAGE_MUSIC: str = r##"<!doctype html><title>Music</title><body style='margin:0;font:16px sans-serif'><h1>Pond radio</h1>
+            <iframe src='http://b.localhost:{port}/keyboard/player' allow=autoplay style='width:600px;height:300px;border:0'></iframe>
+            <script>addEventListener('message',e=>window.__player=e.data)</script>"##
+/// Controls as players have them, shown by a script while the mouse moves; and others, by the style sheet.
+const PAGE_VIDEO: str = r##"<!doctype html><title>Video</title><style>body{margin:0;font:16px sans-serif}#player{position:relative;width:500px;height:280px;background:#246}video{width:100%;height:100%}#bar{position:absolute;left:0;right:0;bottom:0;padding:16px;opacity:0;transition:opacity .1s}.awake #bar{opacity:1}#card{margin:20px;padding:20px;width:300px;background:#dde}#tools{opacity:0}#card:hover #tools{opacity:1}#menu{position:absolute;left:560px;top:20px;opacity:0;pointer-events:none}</style>
+            <div id=player><video></video><div id=bar><button>Play</button> <button>Settings</button></div></div><div id=card>A post <span id=tools><button>Save</button></span></div><div id=menu><button>In a closed menu</button></div>
+            <script>let t;player.onmousemove=()=>{player.className='awake';clearTimeout(t);t=setTimeout(()=>player.className='',1500)};for(const b of document.querySelectorAll('button'))b.onclick=()=>window.__pressed=b.innerText</script>"##
+/// A tone too quiet to hear, but a sound to the engine.
+const PAGE_PLAYER: str = r##"<!doctype html><body style='margin:0;background:#eef'><song-player></song-player><script>
+            const rate=8000,n=rate*20,w=new DataView(new ArrayBuffer(44+n*2));const t=(o,s)=>[...s].forEach((c,i)=>w.setUint8(o+i,c.charCodeAt(0)));
+            t(0,'RIFF');w.setUint32(4,36+n*2,true);t(8,'WAVEfmt ');w.setUint32(16,16,true);w.setUint16(20,1,true);w.setUint16(22,1,true);w.setUint32(24,rate,true);w.setUint32(28,rate*2,true);w.setUint16(32,2,true);w.setUint16(34,16,true);t(36,'data');w.setUint32(40,n*2,true);
+            for(let i=0;i<n;i++)w.setInt16(44+i*2,Math.sin(i/3)*40,true);
+            customElements.define('song-player',class extends HTMLElement{connectedCallback(){const r=this.attachShadow({mode:'open'});r.innerHTML=`<div class=player style='padding:20px'><audio controls style='width:400px'></audio><br><button aria-label=Previous>|<</button><button aria-label=Next>>|</button></div>`;
+            const a=r.querySelector('audio');let song=1;a.src=URL.createObjectURL(new Blob([w],{type:'audio/wav'}));a.loop=true;
+            const say=()=>parent.postMessage({playing:!a.paused,song,at:a.currentTime},'*');const [back,next]=r.querySelectorAll('button');
+            back.onclick=()=>{song--;say()};next.onclick=()=>{song++;say()};setInterval(say,100)}})</script>"##
+
+fn keyboard_page(path: str, port: u32) -> str {
+    match path {
+        "/keyboard/login" => filled(PAGE_LOGIN, port)
+        "/keyboard/letters" => PAGE_LETTERS
+        "/keyboard/mail" => {
+            let rows = ""
+            for n in 1..13u64 {
+                let picture = if n == 2 { "<div style='height:30px'>pond.jpg</div>" } else { "" }
+                rows.push(PAGE_MAIL_ROW.replace("{n}", "$n").replace("{}", picture))
+            }
+            PAGE_MAIL.replace("<table>{}", "<table>$rows")
+        }
+        "/keyboard/comments" => {
+            let all = PAGE_COMMENTS.replace("</style>{}", "</style>")
+            let n: u64 = 0
+            for name in ["wren", "otter", "wren"] {
+                all.push(PAGE_COMMENT.replace("{name}", name).replace("{n}", "$n"))
+                n += 1
+            }
+            all
+        }
+        "/keyboard/posts" => {
+            let all = PAGE_POSTS.replace("</script>{}", "</script>")
+            all.push(PAGE_POST.replace("{p}", "one").replace("<h3>{}", "<h3><a href='/target?post=one'><b>Levelling test one</b></a>"))
+            all.push(PAGE_POST.replace("{p}", "two").replace("<h3>{}", "<h3><b>The title is no link here</b>"))
+            all
+        }
+        "/keyboard/music" => filled(PAGE_MUSIC, port)
+        "/keyboard/video" => PAGE_VIDEO
+        "/keyboard/player" => PAGE_PLAYER
+        _ => ""
+    }
+}

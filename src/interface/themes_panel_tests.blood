@@ -1,0 +1,359 @@
+namespace themes_panel.tests
+
+fn opened() -> face.State {
+    let s = face.new_state()
+    s.is_ready = true
+    s.now = 1000
+    s.panel = .Themes
+    themes_panel.open(mut s)
+    s
+}
+/// A key as the rest of Glub hands it on. True when Themes used it.
+fn press(mut s: face.State, name: str, shift: bool = false) -> bool {
+    let k = commands.Key { name: name.clone(), shift }
+    themes_panel.takes(mut s, k) || themes_panel.key(mut s, k)
+}
+fn say(mut s: face.State, move m: themes_panel.Msg) { themes_panel.on(mut s, m) }
+fn wants(s: face.State) -> str { if s.wanted is .Some(name) { name.clone() } else { "" } }
+fn library(id: str) -> theme.Colors {
+    for t in theme.built_in() { if t.id == id { return t.colors } }
+    theme.built_in()[0].colors
+}
+fn saves(s: face.State) -> u64 {
+    let n: u64 = 0
+    for d in s.todo { if d is .SaveSettings { n += 1 } }
+    n
+}
+test "a theme shows while the arrow keys pass it, and Escape goes back" {
+    let s = opened()
+    assert wants(s) == "Glub In use"
+    let before = s.look
+    s.look.seen.wide = 7.0
+    assert press(mut s, "ArrowRight")
+    assert wants(s) == "Catppuccin Mocha"
+    assert s.look.canvas == 0x1e1e2e && s.look.ground == 0x1b1b29
+    // What is known about the last frame does not belong to the colors.
+    assert s.look.seen.wide == 7.0
+    assert s.settings.theme.chosen == "glub" && saves(s) == 0
+    // The rest of Glub closes the panel then.
+    assert !press(mut s, "Escape")
+    assert s.look.canvas == before.canvas
+}
+test "Enter keeps the theme, also a light one" {
+    let s = opened()
+    let steps: u64 = 0
+    while wants(s) != "GitHub Light" && steps < 30 {
+        assert press(mut s, "l")
+        steps += 1
+    }
+    assert themes_panel.takes(mut s, commands.Key { name: "Enter", is_repeat: true }) && saves(s) == 0
+    assert press(mut s, "Enter")
+    assert s.settings.theme.chosen == "github-light" && saves(s) == 1
+    assert s.look.canvas == 0xffffff && s.look.is_light
+}
+test "up and down go to the nearest card of the next row, and past the last one to the buttons" {
+    let s = opened()
+    let _ = press(mut s, "l")
+    let _ = press(mut s, "j")
+    assert wants(s) == "Gruvbox Dark"
+    let _ = press(mut s, "k")
+    assert wants(s) == "Catppuccin Mocha"
+    let _ = press(mut s, "k")
+    assert wants(s) == "Catppuccin Mocha"
+    // Twelve dark ones and six light ones in rows of four.
+    for _ in 0..2u64 { let _ = press(mut s, "l") }
+    for _ in 0..4u64 { let _ = press(mut s, "ArrowDown") }
+    assert wants(s) == "Solarized Light"
+    assert press(mut s, "ArrowRight") && wants(s) == "Solarized Light"
+    assert press(mut s, "j")
+    assert wants(s) == "Make your own"
+}
+test "a theme of your own is made from one of the library, without changing that one" {
+    let s = opened()
+    say(mut s, .Choose("dracula"))
+    assert s.themes.message == "Dracula is in use now."
+    assert press(mut s, "e")
+    assert wants(s) == "Name"
+    let .Some(d) = s.themes.draft.clone() else { assert false; return }
+    assert d.name == "My Dracula"
+    say(mut s, .Name("Pond"))
+    say(mut s, .Color { at: 0, text: "#12" })
+    assert s.look.canvas == 0x282a36
+    say(mut s, .Color { at: 0, text: "102030" })
+    assert s.look.canvas == 0x102030
+    say(mut s, .Keep)
+    assert s.settings.theme.chosen_theme().name == "Pond" && s.settings.theme.chosen_theme().colors.canvas == 0x102030
+    assert s.themes.draft.is_none() && s.themes.message == "Pond is saved, and Glub now uses it."
+    assert wants(s) == "Pond In use"
+    // Changing it again changes the same one.
+    assert press(mut s, "e")
+    say(mut s, .Name("  "))
+    assert press(mut s, "Enter")
+    assert s.settings.theme.own.len() == 1 && s.settings.theme.chosen_theme().name == "My theme"
+}
+test "the changes are forgotten when editing is cancelled, and Themes stays open" {
+    let s = opened()
+    let _ = press(mut s, "e")
+    say(mut s, .Color { at: 0, text: "#ffffff" })
+    assert s.look.canvas == 0xffffff
+    // A press beside the dialog would lose the theme.
+    say(mut s, .Close)
+    assert s.themes.draft.is_some()
+    assert press(mut s, "Escape")
+    assert s.themes.draft.is_none() && s.look.canvas == library("glub").canvas
+    assert s.settings.theme.own.is_empty() && wants(s) == "Glub In use"
+}
+test "a name is never longer than what can be saved, and never the same twice" {
+    let s = opened()
+    let long = "A name that goes on and on and on and on and on"
+    for _ in 0..2u64 {
+        s.themes.selected = "glub"
+        let _ = press(mut s, "e")
+        say(mut s, .Name(long.clone()))
+        say(mut s, .Keep)
+    }
+    let own = s.settings.theme.own.clone()
+    assert own.len() == 2 && own[0].id != own[1].id
+    assert own[0].name == long[0..40] && own[1].name == "${long[0..38]} 2"
+}
+test "a theme is copied, and one that was shared is added once" {
+    let s = opened()
+    assert press(mut s, "c")
+    let code = ""
+    for d in s.todo { if d is .Ask(.Copy { code: x, .. }) { code = x.clone() } }
+    assert theme.read_code(code) is .Some(t) && t.name == "Glub"
+    themes_panel.heard(mut s, .Copied { name: "Glub", ok: true })
+    assert s.themes.message == "Copied Glub. Paste it anywhere to share it."
+    themes_panel.heard(mut s, .Copied { name: "Glub", ok: false })
+    assert s.themes.message == "The theme could not be copied."
+
+    let shared = theme.write_code("Dracula", library("dracula").with(3, 0xabcdef))
+    say(mut s, .Code(shared[0..20].clone()))
+    assert s.themes.code == shared[0..20]
+    for _ in 0..2u64 {
+        say(mut s, .Code("Look: $shared"))
+        assert s.themes.code == ""
+        assert wants(s) == "Dracula 2" && s.look.accent == 0xabcdef
+        // Adding is not choosing.
+        assert s.settings.theme.chosen == "glub"
+        // The same colors under the new name are the ones Glub has by now.
+        shared = theme.write_code("Dracula 2", library("dracula").with(3, 0xabcdef))
+    }
+    assert s.settings.theme.own.len() == 1 && s.themes.message == "You already have Dracula 2."
+    say(mut s, .Code(theme.write_code("Glub", library("glub"))))
+    assert s.themes.message == "You already have Glub." && wants(s) == "Glub In use"
+}
+test "there is an end to how many are kept" {
+    let s = opened()
+    for i in 0..theme.MAX_OWN { s.settings.theme.own.push(theme.Theme { id: "own-$i", name: "Mine $i", colors: library("glub") }) }
+    let _ = press(mut s, "e")
+    assert s.themes.draft.is_none() && s.themes.message == "Glub keeps 60 themes of your own. Delete one first."
+    say(mut s, .Code(theme.write_code("New", library("nord").with(3, 0xabcdef))))
+    assert s.settings.theme.own.len() == 60 && s.themes.code == ""
+}
+test "a theme of your own is deleted on the second press, and then the first theme is used" {
+    let s = opened()
+    let _ = press(mut s, "Delete")
+    assert !s.themes.is_asking
+    let _ = press(mut s, "e")
+    say(mut s, .Keep)
+    let _ = press(mut s, "Delete")
+    assert s.themes.is_asking && s.settings.theme.own.len() == 1
+    // A key that is held down does not answer the question.
+    assert themes_panel.takes(mut s, commands.Key { name: "Delete", is_repeat: true })
+    assert s.settings.theme.own.len() == 1
+    // Going to another theme takes the question back.
+    let _ = press(mut s, "l")
+    assert !s.themes.is_asking
+    let _ = press(mut s, "h")
+    let _ = press(mut s, "Delete")
+    let _ = press(mut s, "Delete")
+    assert s.settings.theme == theme.Setting { chosen: "glub", own: [] }
+    assert wants(s) == "Glub In use" && s.themes.message == "Deleted My Glub."
+}
+test "letters over the controls and typing keep their keys" {
+    let s = opened()
+    s.letters.show([0, 1])
+    assert !themes_panel.takes(mut s, commands.Key { name: "e" })
+    s.letters.hide()
+    assert !themes_panel.takes(mut s, commands.Key { name: "c", ctrl: true })
+    assert press(mut s, "p") && wants(s) == "Add a shared theme"
+    s.is_typing = true
+    assert !themes_panel.takes(mut s, commands.Key { name: "ArrowDown" })
+    assert !themes_panel.takes(mut s, commands.Key { name: "Enter" })
+    say(mut s, .Code("glub"))
+    assert themes_panel.takes(mut s, commands.Key { name: "Escape" })
+    assert s.themes.code == "" && wants(s) == "Glub In use"
+}
+
+// ---------- with the picture ----------
+
+fn scene() -> ui.Scene<face.Msg> {
+    let w = ui.Scene.open<face.Msg>(512, 1280.0, 820.0)
+    w.prefer(.Instant)
+    w
+}
+fn panel() -> ui.Id { ui.Id.root().child("glub").child("themes").child("middle").child("panel") }
+fn body() -> ui.Id { panel().child("ground").child("body").child("area") }
+fn tools() -> ui.Id { panel().child("tools").child("row") }
+fn focus(mut w: ui.Scene<face.Msg>, mut s: face.State, id: ui.Id) {
+    w.input_with(mut s, .Focus { id }, face.draw, face.on)
+    screen_tests.frames(mut w, mut s)
+}
+/// Presses the mouse at a share of the width and height of the control, and lets go at another one.
+fn drag(mut w: ui.Scene<face.Msg>, mut s: face.State, id: ui.Id, x: f32, y: f32, x2: f32, y2: f32) {
+    let r = screen_tests.place(w, id)
+    w.input_with(mut s, .Move { x: r.x + r.w * x, y: r.y + r.h * y }, face.draw, face.on)
+    w.input_with(mut s, .Down { x: r.x + r.w * x, y: r.y + r.h * y }, face.draw, face.on)
+    w.input_with(mut s, .Move { x: r.x + r.w * x2, y: r.y + r.h * y2 }, face.draw, face.on)
+    w.input_with(mut s, .Up { x: r.x + r.w * x2, y: r.y + r.h * y2 }, face.draw, face.on)
+    screen_tests.frames(mut w, mut s)
+}
+fn type_text(mut w: ui.Scene<face.Msg>, mut s: face.State, text: str) {
+    w.input_with(mut s, .Commit { text: text.clone() }, face.draw, face.on)
+    screen_tests.frames(mut w, mut s)
+}
+
+test "all cards are one stop for Tab" {
+    let s = opened()
+    let w = scene()
+    screen_tests.frames(mut w, mut s)
+    screen_tests.tab(mut w, mut s)
+    assert w.focused() == body().child("Dark").child("cards").index(0).child("glub")
+    screen_tests.tab(mut w, mut s)
+    assert w.focused() == tools().child("edit")
+    // Left and right are for the buttons there, and up goes back to the cards.
+    assert !themes_panel.takes(mut s, commands.Key { name: "l" })
+    assert !themes_panel.takes(mut s, commands.Key { name: "Enter" })
+    assert themes_panel.takes(mut s, commands.Key { name: "k" })
+    assert wants(s) == "Glub In use"
+}
+test "the card the keys went to is scrolled to" {
+    let s = opened()
+    let w = scene()
+    screen_tests.frames(mut w, mut s)
+    for _ in 0..4u64 { let _ = press(mut s, "j") }
+    screen_tests.frames(mut w, mut s)
+    let r = screen_tests.place(w, body().child("Light").child("cards").index(1).child("gruvbox-light"))
+    let area = screen_tests.place(w, body())
+    assert s.themes.selected != "glub" && w.scroll_of(body()) > 0.0
+    assert r.h == 0.0 || r.y + r.h <= area.y + area.h + 0.5
+}
+test "a press on a card uses it, and Themes stays open" {
+    let s = opened()
+    let w = scene()
+    screen_tests.frames(mut w, mut s)
+    drag(mut w, mut s, body().child("Dark").child("cards").index(0).child("dracula"), 0.5, 0.5, 0.5, 0.5)
+    assert s.settings.theme.chosen == "dracula" && s.themes.selected == "dracula"
+    assert s.look.canvas == 0x282a36
+}
+test "the field for a shared theme is empty again as soon as it held one" {
+    let s = opened()
+    let w = scene()
+    screen_tests.frames(mut w, mut s)
+    let field = tools().child("code").child("in").child("text")
+    focus(mut w, mut s, field)
+    type_text(mut w, mut s, "glub-theme/")
+    assert s.themes.code == "glub-theme/"
+    type_text(mut w, mut s, "Mine/2e3440-3b4252-eceff4-88c0d1-81a1c1-a3be8c-ebcb8b-bf616a")
+    assert s.themes.code == "" && s.settings.theme.own.len() == 1
+    // Nothing of it is left in the field.
+    focus(mut w, mut s, field)
+    type_text(mut w, mut s, "x")
+    assert s.themes.code == "x"
+}
+fn editing(mut w: ui.Scene<face.Msg>) -> face.State {
+    let s = opened()
+    let _ = press(mut s, "e")
+    screen_tests.frames(mut w, mut s)
+    s
+}
+fn color_part(i: u64, name: str) -> ui.Id { body().child("colors").index(i / 4).child("color-$i").child(name) }
+test "the keys that go to the field of a color select what stands there" {
+    let w = scene()
+    let s = editing(mut w)
+    focus(mut w, mut s, body().child("name").child("in").child("text"))
+    // Past the button that opens the picker.
+    for _ in 0..2u64 {
+        let t = dialog_keys.press(mut w, mut s, commands.Key { name: "Tab" })
+        for i in t.then { w.input_with(mut s, i, face.draw, face.on) }
+        screen_tests.frames(mut w, mut s)
+    }
+    type_text(mut w, mut s, "fff")
+    assert s.look.canvas == 0xffffff
+}
+test "a color that is not whole stays in its field, and nowhere else" {
+    let w = scene()
+    let s = editing(mut w)
+    let field = color_part(0, "words").child("value").child("in").child("text")
+    focus(mut w, mut s, field)
+    w.input_with(mut s, kit.select_all(), face.draw, face.on)
+    type_text(mut w, mut s, "#12")
+    assert s.themes.typed is .Some(t) && t.text == "#12"
+    type_text(mut w, mut s, "3")
+    assert s.look.canvas == 0x112233
+    // The keyboard goes on: from then on the field shows the color itself.
+    assert !themes_panel.takes(mut s, commands.Key { name: "Tab" })
+    assert s.themes.typed.is_none()
+}
+test "a color is picked with the mouse" {
+    let w = scene()
+    let s = editing(mut w)
+    drag(mut w, mut s, color_part(3, "swatch"), 0.5, 0.5, 0.5, 0.5)
+    assert wants(s) == "Shade of Selection"
+    let hues = body().child("picker").child("hues")
+    drag(mut w, mut s, hues, 0.1, 0.5, 0.5, 0.5)
+    let .Some(p) = s.themes.picker else { assert false; return }
+    assert p.on_hues && std.f32.abs(p.shade.hue - 180.0) < 1.0
+    drag(mut w, mut s, body().child("picker").child("shades"), 0.2, 0.2, 1.0, 0.0)
+    let .Some(d) = s.themes.draft.clone() else { assert false; return }
+    assert d.colors.accent == p.shade.moved(1.0, 1.0).rgb() && s.look.accent == d.colors.accent
+    // Pressing the color again closes it, and what was picked stays.
+    drag(mut w, mut s, color_part(3, "swatch"), 0.5, 0.5, 0.5, 0.5)
+    assert s.themes.picker.is_none() && s.themes.draft is .Some(e) && e.colors == d.colors
+}
+test "a color is picked with the keyboard" {
+    let w = scene()
+    let s = editing(mut w)
+    say(mut s, .Picker(5))
+    screen_tests.frames(mut w, mut s)
+    let shades = body().child("picker").child("shades")
+    let hues = body().child("picker").child("hues")
+    focus(mut w, mut s, shades)
+    let .Some(was) = s.themes.picker else { assert false; return }
+    assert press(mut s, "l") && press(mut s, "K", true)
+    let .Some(p) = s.themes.picker else { assert false; return }
+    assert std.f32.abs(p.shade.strong - was.shade.strong - 0.02) < 0.001
+    assert std.f32.abs(p.shade.bright - was.shade.bright - 0.1) < 0.001
+    // What J and K do in every dialog is not for here, but Tab is.
+    assert !press(mut s, "Tab")
+    focus(mut w, mut s, hues)
+    assert press(mut s, "ArrowRight")
+    let .Some(q) = s.themes.picker else { assert false; return }
+    assert q.shade == p.shade.turned(3.0)
+    assert press(mut s, "Enter")
+    assert s.themes.picker.is_none() && wants(s) == "Pick Open pages"
+    let .Some(d) = s.themes.draft.clone() else { assert false; return }
+    assert d.colors.good == q.shade.rgb()
+    // Escape in the picker is only for the picker.
+    say(mut s, .Picker(5))
+    say(mut s, .Pick { shade: kit.Shade {}, on_hues: false })
+    assert press(mut s, "Escape")
+    assert s.themes.picker.is_none() && s.themes.draft is .Some(e) && e.colors == d.colors
+}
+test "in a low window the editor scrolls, and its buttons stay in the dialog" {
+    let s = opened()
+    s.wide = 960.0
+    s.high = 640.0
+    let w = ui.Scene.open<face.Msg>(512, 960.0, 640.0)
+    w.prefer(.Instant)
+    say(mut s, .Edit)
+    say(mut s, .Picker(0))
+    screen_tests.frames(mut w, mut s)
+    let around = screen_tests.place(w, panel())
+    let button = screen_tests.place(w, panel().child("answers").child("keep"))
+    let hues = screen_tests.place(w, body().child("picker").child("hues"))
+    assert button.h > 0.0 && button.y + button.h < around.y + around.h - 40.0
+    // The bar has its own room beside the colors.
+    assert hues.w > 0.0 && hues.x + hues.w <= around.x + around.w - 20.0 - kit.BAR_ROOM
+}

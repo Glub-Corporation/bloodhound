@@ -1,0 +1,310 @@
+/// A Glub without a window, for the tests of `desk`: it gives keys and events to the right place, does what `desk` asks of
+/// the host, and writes it down.
+namespace desk
+
+pub struct Play {
+    s: face.State
+    /// The page that has the keyboard, or "" for the interface.
+    page: str = ""
+    /// The control of the interface that has it, by its name, or "" for none.
+    field: str = ""
+    /// What was asked of the rest of Glub.
+    asked: Vec<ask.Ask> = []
+    /// What else happened, as text: what pages were told, and which keys they got.
+    did: Vec<str> = []
+    /// What the Workspaces and the history were last saved as.
+    saved: str = ""
+    history: str = ""
+    /// How often the Workspaces were.
+    saves: u64 = 0
+
+    /// How many links and buttons every page has, and what a picked letter leads to, one after the other. "" is an error.
+    links: u64 = 3
+    buttons: u64 = 3
+    picks: Vec<str> = []
+    is_gone: bool = false
+    /// The scripts of pages do not answer.
+    fails: bool = false
+    /// They answer only after `catch_up`.
+    is_slow: bool = false
+    waiting: Vec<(str, page_scripts.Run)> = []
+}
+
+fn wait(mut p: Play, ms: i64) {
+    // In steps, as a clock would.
+    let end = p.s.now + ms
+    while p.s.now < end {
+        p.s.now = std.num.min(p.s.now + 50, end)
+        tick(mut p.s)
+        turn(mut p)
+    }
+}
+/// Everything that follows a message.
+fn turn(mut p: Play) {
+    for _ in 0..20u64 {
+        settle(mut p.s)
+        let todo = std.mem.take(mut p.s.todo)
+        if todo.is_empty() && p.s.wanted.is_none() && !p.s.desk.lets_go { return }
+        for d in move todo { act(mut p, move d) }
+        if p.s.wanted is .Some(name) {
+            p.page = ""
+            p.field = if name == "" { "the first control" } else { name.clone() }
+            p.s.wanted = .None
+            p.s.is_typing = is_field(p.s, p.field)
+        }
+        if p.s.desk.lets_go {
+            p.field = ""
+            p.s.is_typing = false
+            p.s.desk.lets_go = false
+        }
+        if p.page != "" {
+            p.field = ""
+            p.s.is_typing = false
+        }
+    }
+    assert(false)
+}
+fn is_field(s: face.State, name: str) -> bool {
+    match name {
+        "Search or enter address" | "Start URL or search" | "Find in page" | "URL or search" => true
+        "Search pages" | "Search open pages" | "Workspace name" | "Search browsing history" => true
+        "the first control" => s.panel is .Address | .Name | .Finder
+        _ => false
+    }
+}
+fn act(mut p: Play, move d: face.Do) {
+    match move d {
+        .Ask(q) => p.asked.push(q)
+        .Focus(page) => {
+            p.page = page.clone()
+            p.did.push("focus $page")
+        }
+        .SaveSettings => p.did.push("saveSettings")
+        .SaveWorkspaces => {
+            p.saved = to_save(p.s)
+            p.saves += 1
+        }
+        .SaveHistory => if history_to_save(p.s) is .Some(t) { p.history = t }
+        .Page { page, what } => match what {
+            .Run(r) => {
+                p.did.push("$page runs ${r.code}")
+                p.waiting.push((page.clone(), r.clone()))
+                if !p.is_slow { catch_up(mut p) }
+            }
+            _ => p.did.push("$page ${say_order(what)}")
+        }
+    }
+}
+fn say_order(o: face.Order) -> str {
+    match o {
+        .Back => "back"
+        .Forward => "forward"
+        .Reload => "reload"
+        .Stop => "stop"
+        .Go(url) => "go $url"
+        .Zoom(to) => "zoom $to"
+        .Find { text, is_back } => if is_back { "find back $text" } else { "find $text" }
+        .StopFind => "stop find"
+        .ToggleReader => "reader"
+        .CloseReader => "close reader"
+        .Scroll(way) => if way == .Down { "scroll down" } else { "scroll" }
+        .Turn { is_next } => if is_next { "next" } else { "previous" }
+        .Mute(on) => if on { "mute" } else { "unmute" }
+        .Follow(policy) => policy.call()
+        _ => "other"
+    }
+}
+/// The scripts that wait get their answers.
+fn catch_up(mut p: Play) {
+    for _ in 0..20u64 {
+        let all = std.mem.take(mut p.waiting)
+        if all.is_empty() { return }
+        for x in move all {
+            let said = answer(mut p, x.1)
+            on(mut p.s, .Said { page: x.0.clone(), said })
+        }
+        for d in move std.mem.take(mut p.s.todo) { act(mut p, move d) }
+    }
+}
+fn answer(mut p: Play, run: page_scripts.Run) -> Option<std.json.Value> {
+    if p.fails { return .None }
+    let one = if run.code.contains("prepare('tile-spawn')") { "{\"count\":${p.links},\"id\":\"top\",\"isTop\":true}" }
+        else if run.code.contains("prepare('action')") { "{\"count\":${p.buttons},\"id\":\"top\",\"isTop\":true}" }
+        else if run.code.contains("GlubHints.pick(") {
+            if p.picks.is_empty() { "null" } else {
+                let next = p.picks[0].clone()
+                let _ = try p.picks.remove(0)
+                if next == "" { return .None }
+                next
+            }
+        }
+        else if run.code.contains("isShowing()") { "${p.is_gone}" }
+        else { "null" }
+    .Some(js.parse(if run.in_frames { "[$one]" } else { one }))
+}
+fn link(url: str) -> str { "{\"href\":\"$url\",\"tagName\":\"A\"}" }
+
+// ---------- what a person does ----------
+
+/// `Ctrl+Shift+T` and so on, wherever the keyboard is. False when Glub had no use for it.
+fn press(mut p: Play, text: str) -> bool {
+    let k = key_of(text)
+    let used = false
+    if p.page != "" {
+        let is_ours = keys.shortcut(k, mode(p.s)) || keys.page_shortcut(k) ||
+            (!p.s.requests.is_empty() && keys.permission_shortcut(k))
+        if is_ours { used = keyed(mut p.s, k, true) } else { p.did.push("${p.page} gets $text") }
+    } else if p.s.is_typing && !k.ctrl && !k.alt && k.name.len() == 1 { p.did.push("${p.field} gets $text") }
+    else { used = press_inside(mut p.s, k) }
+    turn(mut p)
+    used
+}
+/// What the keys of all dialogs do about it, as far as it matters here.
+fn press_inside(mut s: face.State, k: commands.Key) -> bool {
+    if s.top() == .Control {
+        if control_panel.key(mut s, k) { return true }
+        if s.is_typing && k.name == "Escape" {
+            focus_panel(mut s)
+            return true
+        }
+    }
+    else if s.top() != .None {
+        if k.name == "Escape" {
+            face.act(mut s, .Close)
+            return true
+        }
+    } else if bar_key(mut s, k) { return true }
+    keyed(mut s, k, false)
+}
+fn presses(mut p: Play, all: Vec<str>) { for k in all { let _ = press(mut p, k) } }
+fn key_of(text: str) -> commands.Key {
+    let k = commands.Key { name: "" }
+    let parts = text.split("+")
+    // "Ctrl++" is the plus sign.
+    for i in 0..parts.len() - 1 {
+        match parts[i] {
+            "Ctrl" => k.ctrl = true
+            "Alt" => k.alt = true
+            "Shift" => k.shift = true
+            _ => {}
+        }
+    }
+    let last = parts[parts.len() - 1].clone()
+    k.name = if last == "" { "+" } else if k.shift && last.len() == 1 { last.upper() } else { last }
+    k
+}
+/// Types this into the field that has the keyboard, and presses Enter.
+fn enter_text(mut p: Play, text: str) {
+    assert(p.s.is_typing)
+    let page = p.s.page()
+    if p.s.panel == .Address { open_typed(mut p.s, text) }
+    else if p.s.panel == .Name {
+        p.s.board.name = text.clone()
+        name_done(mut p.s)
+    } else if p.s.context == .Find {
+        p.s.bars.query = text.clone()
+        find(mut p.s, text, false)
+    } else if page == "" { open_typed(mut p.s, text) } else { open_in(mut p.s, page, text) }
+    turn(mut p)
+}
+fn tell(mut p: Play, move m: face.Msg) {
+    face.act(mut p.s, move m)
+    turn(mut p)
+}
+fn emit(mut p: Play, page: str, e: page_events.Event) { tell(mut p, .Event { page: page.clone(), e: e.clone(), can_back: false, can_forward: false }) }
+fn hear(mut p: Play, move h: ask.Heard) { tell(mut p, .Heard(h)) }
+
+// ---------- what is there ----------
+
+/// Glub after its start, with these Workspaces. "" is the first start of all.
+fn begin(saved: str, is_known: bool = true) -> Play {
+    let p = Play { s: face.new_state() }
+    p.s.now = 1_798_500_000_000
+    p.s.settings.is_known = is_known
+    p.s.scripts = page_scripts.Files { scroll: "SCROLL", next: "NEXT", deep: "DEEP", media: "MEDIA", hints: "HINTS" }
+    start(mut p.s)
+    turn(mut p)
+    hear(mut p, .History(visits.State {}))
+    hear(mut p, .Workspaces { text: saved.clone(), is_lost: false })
+    hear(mut p, .Links([]))
+    p
+}
+/// Nothing is open.
+fn empty() -> Play { begin(saved.write(trail.new_state())) }
+/// One page, which has loaded and has the keyboard.
+fn with_page(url: str) -> Play {
+    let p = empty()
+    enter_text(mut p, url)
+    let page = p.s.page()
+    emit(mut p, page, .DomReady)
+    emit(mut p, page, .LoadStopped)
+    p
+}
+fn node(id: str, title: str, parent: str, children: Vec<str>) -> trail.Node {
+    let url = "https://$id.test"
+    trail.Node { id: id.clone(), title: title.clone(), parent: parent.clone(), children: children.clone(), created_at: 1, url }
+}
+/// A page with two links that were followed, and one more below the first of them, which is the page in use.
+fn family() -> trail.State {
+    let t = trail.new_state()
+    t.nodes.insert("root", node("root", "Root Trail", "", ["child-a", "child-b"]))
+    t.nodes.insert("child-a", trail.Node { is_active: true, favicon: "https://child-a.test/favicon.ico"
+        ..node("child-a", "Child A", "root", ["grandchild-a"]) })
+    t.nodes.insert("child-b", node("child-b", "Child B", "root", []))
+    t.nodes.insert("grandchild-a", node("grandchild-a", "Grandchild A", "child-a", []))
+    t.roots = ["root"]
+    t.active = "child-a"
+    let _ = t.areas.modify("area-1") { mut a =>
+        a.roots = ["root"]
+        a.active = "child-a"
+    }
+    t.next_node = 5
+    add_column(mut t, "1", "child-a")
+    t.tiles.active = "tile-pane-1"
+    t.tiles.next = 2
+    t
+}
+fn add_column(mut t: trail.State, n: str, page: str) {
+    let (column, pane) = ("tile-column-$n", "tile-pane-$n")
+    t.tiles.order.push(column.clone())
+    t.tiles.columns.insert(column.clone(), trail.Column { id: column.clone(), panes: [pane.clone()], active: pane.clone() })
+    t.tiles.panes.insert(pane.clone(), trail.Pane { id: pane.clone(), page: page.clone(), created_at: 1 })
+}
+/// The same, with the other link open beside it.
+fn pair() -> trail.State {
+    let t = family()
+    add_column(mut t, "2", "child-b")
+    t.tiles.next = 3
+    t
+}
+/// The same again, and an empty Workspace called "Research".
+fn two_areas(is_there: bool) -> trail.State {
+    let t = pair()
+    let id = t.add_area()
+    t.rename_area(id, "Research")
+    if !is_there { t.set_active_area("area-1") }
+    t
+}
+fn play(t: trail.State) -> Play { begin(saved.write(t)) }
+
+/// The address of the page in use.
+fn here(p: Play) -> str { if p.s.trail.page(p.s.page()) is .Some(n) { n.url.clone() } else { "" } }
+/// The addresses in the tiles, column by column.
+fn open_pages(p: Play) -> Vec<str> {
+    let out: Vec<str> = []
+    for id in panes_in_order(p.s.trail.tiles) {
+        let page = p.s.trail.tiles.page_in(id)
+        if p.s.trail.page(page) is .Some(n) { out.push(n.url.clone()) }
+    }
+    out
+}
+fn corner(p: Play) -> str { if p.s.hud is .Some(h) { h.action.clone() } else { "" } }
+fn was_told(p: Play, what: str) -> bool { p.did.any({ x => x.contains(what) }) }
+fn was_asked(p: Play, what: ask.Ask) -> bool { p.asked.any({ x => x == what }) }
+/// Where a tile ends up, in parts of the window.
+fn place(p: Play, page: str) -> [f64; 4] {
+    for x in placement.view(p.s.trail, p.s.overview == .Tiles, p.s.offset, p.s.full).places {
+        if x.page == page { return [x.rect.x, x.rect.y, x.rect.width, x.rect.height] }
+    }
+    [0.0, 0.0, 0.0, 0.0]
+}

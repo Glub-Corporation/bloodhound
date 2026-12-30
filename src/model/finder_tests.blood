@@ -1,0 +1,55 @@
+namespace finder_tests
+
+fn no_visits() -> visits.State { visits.State { events: [], summaries: std.Map.new() } }
+fn ids(found: Vec<finder.Found>) -> Vec<str> { [f.id.clone() for f in found] }
+
+test "an exact name is ahead of landmarks and of what was seen often" {
+    let s = trail.new_state()
+    let exact = samples.page(mut s, "https://exact.test", "needle", "")
+    let landmark = samples.page(mut s, "https://other.test/needle", "other.test", "")
+    let _ = s.nodes.modify(landmark) { mut n => n.landmark = .Some(trail.Landmark { pinned_at: 1, tags: ["needle"] }) }
+    let v = no_visits()
+    v.summaries.insert(landmark.clone(), visits.Summary { first: 1, last: 1770000000000, count: 99 })
+    let found = finder.search(s, v, "needle", landmark)
+    assert(ids(found) == [exact, landmark])
+    assert(found[0].score == 1100000)
+    assert(found[1].score == 10000 + 1000 + 1 + 99)
+    assert(found[1].is_landmark && found[1].host == "other.test")
+}
+test "it looks in notes, tags, the Workspace and the way to a page" {
+    let s = trail.new_state()
+    let one = samples.page(mut s, "https://one.test", "Ponds", "")
+    let two = samples.page(mut s, "https://two.test", "Two", one)
+    let _ = s.nodes.modify(two) { mut n => n.note = "Ask the Heron" }
+    let _ = samples.next_area(mut s, "Garden")
+    let three = samples.page(mut s, "https://three.test", "Three", "")
+    let v = no_visits()
+    assert(finder.search(s, v, "  ", "").is_empty())
+    assert(ids(finder.search(s, v, "heron", "")) == [two.clone()])
+    assert(ids(finder.search(s, v, " GARDEN ", "")) == [three.clone()])
+    // The page itself comes first, then what it led to.
+    let below = finder.search(s, v, "ponds", "")
+    assert(ids(below) == [one, two.clone()])
+    assert(below[1].group == "Ponds" && below[1].trail == "Ponds / Two")
+    // A little ahead for the Workspace on screen.
+    assert(ids(finder.search(s, v, "t", "area-2"))[0] == three)
+}
+test "folders are not found, imported bookmarks are" {
+    let s = trail.new_state()
+    let folder = samples.page(mut s, "", "Heron folder", "")
+    let _ = s.nodes.modify(folder) { mut n => n.is_folder = true }
+    s.shelf = samples.shelf("Birds", [
+        samples.bookmark("b1", "The heron", "https://Birds.test/a", "")
+        samples.bookmark("b2", "Heron", "https://birds.test/b", "Wading")
+    ])
+    let found = finder.search(s, no_visits(), "heron", "")
+    assert(ids(found) == ["b2", "b1"])
+    assert(found[0].group == "Bookmarks" && found[0].trail == "Birds / Wading" && found[0].score == 1100000)
+    assert(found[1].trail == "Birds" && found[1].host == "birds.test" && found[1].score == 0)
+}
+test "equal pages are in the order of a list of names" {
+    let s = trail.new_state()
+    for t in ["zebra", "Émile", "emil", "Emil", "10 ponds", "eagle", "(a list)"] { let _ = samples.page(mut s, "https://x.test", t, "") }
+    let found = finder.search(s, no_visits(), "x.test", "")
+    assert([f.title.clone() for f in found] == ["(a list)", "10 ponds", "eagle", "emil", "Emil", "Émile", "zebra"])
+}

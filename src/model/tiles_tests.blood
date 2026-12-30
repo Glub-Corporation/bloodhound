@@ -1,0 +1,137 @@
+namespace trail
+
+fn one_tile() -> Layout {
+    let l = Layout {}
+    l.show("trail-1")
+    l
+}
+fn column_panes(l: Layout, id: str) -> Vec<str> { if l.columns.get_view_str(id) is .Some(c) { c.panes.clone() } else { [] } }
+/// The widths of the columns from left to right.
+fn widths(l: Layout) -> Vec<f64> { [size_of(l, id) for id in l.order] }
+
+test "tiles are added beside the active one" {
+    let l = one_tile()
+    l.add("trail-2", .Down)
+    assert(column_panes(l, "tile-column-1") == ["tile-pane-1", "tile-pane-2"])
+    l.add("trail-3", .Right)
+    assert(l.order == ["tile-column-1", "tile-column-3"])
+    assert(l.active == "tile-pane-3")
+    l.add("trail-4", .Left)
+    assert(l.order == ["tile-column-1", "tile-column-4", "tile-column-3"])
+    l.add("trail-5", .Up)
+    assert(column_panes(l, "tile-column-4") == ["tile-pane-5", "tile-pane-4"])
+    assert(l.active_page() == "trail-5" && l.next == 6)
+}
+test "a page is shown in its own tile, or in place of the active page" {
+    let l = one_tile()
+    l.add("trail-2", .Right)
+    l.show("trail-1")
+    assert(l.active == "tile-pane-1" && l.panes.len() == 2)
+    l.show("trail-3")
+    assert(l.page_in("tile-pane-1") == "trail-3" && l.panes.len() == 2)
+}
+test "the focus moves to the tile on that side" {
+    let l = one_tile()
+    l.add("trail-2", .Right)
+    l.add("trail-3", .Down)
+    assert(l.beside(.Left) == "tile-pane-1" && l.beside(.Up) == "tile-pane-2")
+    assert(l.beside(.Right) == "" && l.beside(.Down) == "")
+    l.focus("tile-pane-1")
+    assert(l.beside(.Right) == "tile-pane-2" && l.beside(.Left) == "" && l.beside(.Up) == "")
+}
+test "a nearby tile is chosen after closing" {
+    let l = one_tile()
+    l.add("trail-2", .Down)
+    l.focus(l.beside(.Up))
+    assert(l.active == "tile-pane-1")
+    assert(l.remove("tile-pane-1"))
+    assert(l.active == "tile-pane-2")
+    assert(column_panes(l, "tile-column-1") == ["tile-pane-2"])
+    assert(!l.remove("tile-pane-1"))
+
+    l.add("trail-3", .Right)
+    l.add("trail-4", .Right)
+    l.focus("tile-pane-3")
+    let _ = l.remove("tile-pane-3")
+    assert(l.active == "tile-pane-4")
+    let _ = l.remove("tile-pane-4")
+    assert(l.active == "tile-pane-2")
+}
+test "the last tile can go" {
+    let l = one_tile()
+    assert(l.remove("tile-pane-1"))
+    assert(l == Layout { next: 2 })
+}
+test "the active tile changes places and stays active" {
+    let l = one_tile()
+    l.add("trail-2", .Down)
+    l.add("trail-3", .Right)
+    l.focus(l.beside(.Left))
+    l.swap(.Down)
+    assert(l.active == "tile-pane-1")
+    assert(column_panes(l, "tile-column-1") == ["tile-pane-2", "tile-pane-1"])
+    l.swap(.Right)
+    assert(l.active == "tile-pane-1")
+    assert(column_panes(l, "tile-column-1") == ["tile-pane-2", "tile-pane-3"])
+    assert(column_panes(l, "tile-column-3") == ["tile-pane-1"])
+    let actives: Vec<str> = [c.active.clone() for c in l.columns.values_view()]
+    assert(actives == ["tile-pane-3", "tile-pane-1"])
+}
+test "nothing changes places at the edge" {
+    let l = one_tile()
+    l.swap(.Left)
+    assert(l == one_tile())
+}
+test "tiles without a page are taken out" {
+    let l = one_tile()
+    l.add("folder", .Down)
+    l.add("missing", .Right)
+    let nodes: std.Map<str, Node> = std.Map.new()
+    nodes.insert("trail-1", Node { id: "trail-1", title: "One" })
+    nodes.insert("folder", Node { id: "folder", title: "Folder", is_folder: true })
+    l.repair(nodes)
+    assert(l.active == "tile-pane-1" && l.order == ["tile-column-1"])
+    assert(column_panes(l, "tile-column-1") == ["tile-pane-1"])
+    assert(l.panes.len() == 1 && l.columns.len() == 1 && l.next == 4)
+}
+test "sizes stay within bounds" {
+    assert(tidy_size(-100.0) == 0.4 && tidy_size(100.0) == 3.0 && tidy_size(1.1300000001) == 1.13)
+}
+test "sizes change and go back" {
+    let l = one_tile()
+    l.add("trail-2", .Right)
+    l.resize(.Left, .None)
+    assert(widths(l) == [0.87, 1.13])
+    l.resize(.Right, .None)
+    assert(widths(l) == [1.0, 1.0])
+    l.add("trail-3", .Down)
+    l.resize(.Up, .None)
+    assert(size_of(l, "tile-pane-3") == 1.13 && size_of(l, "tile-pane-2") == 0.87)
+    l.resize(.Left, .None)
+    l.reset_sizes()
+    assert(widths(l) == [1.0, 1.0] && size_of(l, "tile-pane-3") == 1.0)
+}
+test "the edge on the side of the key moves, or the only one there is" {
+    let l = one_tile()
+    l.add("trail-2", .Right)
+    l.add("trail-3", .Right)
+    let middle = l.clone()
+    middle.focus("tile-pane-2")
+    assert(widths_after(l, .Left, .None) == [1.0, 0.87, 1.13])
+    assert(widths_after(l, .Right, .None) == [1.0, 1.13, 0.87])
+    assert(widths_after(middle, .Left, .None) == [0.87, 1.13, 1.0])
+    assert(widths_after(middle, .Right, .None) == [1.0, 1.13, 0.87])
+    // The first tile is out of view, so the middle one has only its right edge to move.
+    assert(widths_after(middle, .Left, .Some(["tile-column-2", "tile-column-3"])) == [1.0, 0.87, 1.13])
+    // Nothing else is in view, so there is no edge at all.
+    assert(widths_after(middle, .Left, .Some([])) == [1.0, 1.0, 1.0])
+    // Neither gets so small that the pair would change its size as a whole.
+    for _ in 0..20 { l.resize(.Left, .None) }
+    let w = widths(l)
+    assert((w[1] + w[2] - 2.0).abs() < 0.005 && w[1] == 0.4)
+}
+fn widths_after(l: Layout, way: Way, shown: Option<Vec<str>>) -> Vec<f64> {
+    let out = l.clone()
+    out.resize(way, shown)
+    widths(out)
+}

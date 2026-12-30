@@ -1,0 +1,62 @@
+/// The Workspaces of the overview, each with a small picture of its tiles.
+namespace board
+
+@derive(Eq)
+pub struct Card {
+    /// The Workspace.
+    id: str
+    title: str
+    /// The page that shows what it was about: the one in use, else the one seen last. "" for an empty Workspace.
+    active: str
+    /// How many of its pages are in tiles, how many are pinned, and how many branches it has.
+    open: u64
+    landmarks: u64
+    trunks: u64
+}
+pub fn cards(s: trail.State, v: visits.State) -> Vec<Card> {
+    let out: Vec<Card> = []
+    for id in s.area_ids {
+        let .Some(a) = s.areas.get_view_str(id) else { continue }
+        let tiled: std.Set<str> = std.Set.new()
+        if s.tiles_of(id) is .Some(l) { for p in l.panes.values_view() { let _ = tiled.insert(p.page.clone()) } }
+        let in_use: view str = if id == s.active_area { s.active[..] } else { a.active[..] }
+        let roots = moves.roots_of(s, a)
+        let card = Card { id: id.clone(), title: a.title.clone(), active: "", open: 0, landmarks: 0, trunks: roots.len() }
+        let latest: i64 = 0
+        for p in moves.all_below(s, roots) {
+            let .Some(n) = s.page(p) else { continue }
+            if tiled.contains_str(p) { card.open += 1 }
+            if n.landmark is .Some(_) { card.landmarks += 1 }
+            if card.active == in_use && in_use != "" { continue }
+            let last: i64 = if v.summaries.get_view_str(p) is .Some(x) { x.last } else { -1 }
+            if p == in_use || card.active == "" || last > latest {
+                card.active = p.clone()
+                latest = last
+            }
+        }
+        out.push(card)
+    }
+    out
+}
+
+/// All tiles of a Workspace, as they would be on a screen with room for them.
+pub fn miniature(l: trail.Layout) -> Vec<placement.Place> {
+    let out: Vec<placement.Place> = []
+    let columns: Vec<trail.Column> = []
+    for id in l.order { if l.columns.get_view_str(id) is .Some(c) { if !c.panes.is_empty() { columns.push(c.to_owned()) } } }
+    let widths: Vec<f64> = []
+    for c in columns { widths.push(c.width) }
+    let across = placement.shares(widths)
+    for i in 0..columns.len() {
+        let panes: Vec<trail.Pane> = []
+        for id in columns[i].panes { if l.panes.get_view_str(id) is .Some(p) { panes.push(p.to_owned()) } }
+        let heights: Vec<f64> = []
+        for p in panes { heights.push(p.height) }
+        let down = placement.shares(heights)
+        for j in 0..panes.len() {
+            let rect = placement.Rect { x: across[i].at, y: down[j].at, width: across[i].size, height: down[j].size }
+            out.push(placement.Place { pane: panes[j].id.clone(), page: panes[j].page.clone(), rect })
+        }
+    }
+    out
+}

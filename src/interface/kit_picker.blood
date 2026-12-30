@@ -1,0 +1,110 @@
+/// Picking a color: a field of all its shades and a strip of all hues, for the mouse and the keyboard.
+namespace kit
+
+/// A color by its hue, from 0 to 360, how strong it is and how bright, both from 0 to 1. A picker keeps this and not the
+/// color itself: black, white and grays have no hue, so going through one of them would lose it.
+@derive(Copy, Eq)
+pub struct Shade { hue: f32 = 0.0, strong: f32 = 0.0, bright: f32 = 0.0 }
+
+pub fn Shade.rgb(s: Shade) -> u32 {
+    let sector = s.hue / 60.0
+    let out: u32 = 0
+    for shift in [5.0f32, 3.0, 1.0] {
+        let at = sector + shift
+        while at >= 6.0 { at -= 6.0 }
+        let share = std.num.clamp(std.num.min(at, 4.0 - at), 0.0, 1.0)
+        out = (out << 8) | (s.bright * (1.0 - s.strong * share) * 255.0 + 0.5).to_u32()
+    }
+    out
+}
+/// `before` gives the hue that a gray does not have.
+pub fn shade_of(rgb: u32, before: Shade = Shade {}) -> Shade {
+    let r = ((rgb >> 16) & 255).to_f32() / 255.0
+    let g = ((rgb >> 8) & 255).to_f32() / 255.0
+    let b = (rgb & 255).to_f32() / 255.0
+    let most = std.num.max(r, std.num.max(g, b))
+    let apart = most - std.num.min(r, std.num.min(g, b))
+    if apart <= 0.0 { return Shade { hue: before.hue, strong: if most > 0.0 { 0.0 } else { before.strong }, bright: most } }
+    let hue = if most == r { (g - b) / apart } else if most == g { 2.0 + (b - r) / apart } else { 4.0 + (r - g) / apart }
+    Shade { hue: (if hue < 0.0 { hue + 6.0 } else { hue }) * 60.0, strong: apart / most, bright: most }
+}
+/// One step of an arrow key: to a stronger or a brighter shade.
+pub fn Shade.moved(s: Shade, strong: f32, bright: f32) -> Shade {
+    Shade { strong: std.num.clamp(s.strong + strong, 0.0, 1.0), bright: std.num.clamp(s.bright + bright, 0.0, 1.0), ..s }
+}
+/// The hues are a circle, but the strip has two ends, and there the keys stop.
+pub fn Shade.turned(s: Shade, by: f32) -> Shade { Shade { hue: std.num.clamp(s.hue + by, 0.0, 359.0), ..s } }
+
+// The corners stay square: the parts of the two fields cannot be cut round.
+const SHADES_HIGH: f32 = 160.0
+const HUES_HIGH: f32 = 24.0
+/// The two parts under each other, `w` wide. `name` is what the color is for. Their ids in `id` are `shades` and `hues`.
+/// `pick` also hears whether it was the strip of hues.
+pub fn picker<Msg>(mut v: ui.View<Msg>, id: str, name: str, at: Shade, w: f32, l: theme.Look, pick: |Shade, bool| -> Msg) {
+    let edge = v.style(ui.Style { border: .Some(border_strong(l)), border_w: 1.0 })
+    v.col(id, ui.Box { w: .Fixed { pt: w }, gap: 14.0 }) { mut v =>
+        v.stack("shades", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: SHADES_HIGH } }) { mut v =>
+            ring(mut v, l, 0.0)
+            shades(mut v, at.hue, w)
+            v.rect("edge", ui.Box { w: .Fill, h: .Fill, style: edge })
+            knob(mut v, at.strong * w, (1.0 - at.bright) * SHADES_HIGH, at.rgb())
+        }
+        v.on_click(pick(at, false))
+        v.on_drag { ev => .Some(pick(Shade { strong: ev.ratio_x(), bright: 1.0 - ev.ratio_y(), ..at }, false)) }
+        v.describe_label("Shade of $name")
+        v.describe(0, theme.write(at.rgb()))
+        v.stack("hues", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: HUES_HIGH } }) { mut v =>
+            ring(mut v, l, 0.0)
+            hues(mut v, w)
+            v.rect("edge", ui.Box { w: .Fill, h: .Fill, style: edge })
+            knob(mut v, at.hue / 360.0 * w, HUES_HIGH / 2.0, Shade { hue: at.hue, strong: 1.0, bright: 1.0 }.rgb())
+        }
+        v.on_click(pick(at, true))
+        v.on_drag { ev => .Some(pick(Shade { hue: std.num.min(ev.ratio_x() * 360.0, 359.0), ..at }, true)) }
+        v.describe_label("Hue of $name")
+        v.describe_range(at.hue, 0.0, 359.0, true, true)
+    }
+}
+// Where the color is now. White and black, so that one of them shows on any color.
+fn knob<Msg>(mut v: ui.View<Msg>, x: f32, y: f32, rgb: u32) {
+    v.row("knob", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        for part in [(9.0f32, 0x000000u32, 1.0f32), (8.0, 0xffffff, 2.0)] {
+            let (r, ink, wide) = part
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x - r, y - r, r * 2.0, r * 2.0), fill: color(rgb), radius: r,
+                border_w: wide, border_color: color(ink) })
+        }
+    }
+    v.decorative()
+}
+// Lines of one brightness, each of a few gradients. One gradient over the whole field would be mixed in linear light, which
+// gives other colors than the ones that are picked there. All sizes are multiples of 4, so that no gaps show between the
+// parts when Windows makes everything larger.
+const LINE: f32 = 4.0
+fn shades<Msg>(mut v: ui.View<Msg>, hue: f32, w: f32) {
+    let lines = (SHADES_HIGH / LINE).to_u64()
+    v.col("field", ui.Box { w: .Fixed { pt: w } }) { mut v =>
+        for i in 0..lines {
+            v.row_ix(i, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: LINE } }) { mut v =>
+                gradients(mut v, 4, w) { x => Shade { hue, strong: x, bright: 1.0 - (i.to_f32() + 0.5) / lines.to_f32() } }
+            }
+        }
+    }
+    v.decorative()
+}
+fn hues<Msg>(mut v: ui.View<Msg>, w: f32) {
+    v.row("strip", ui.Box { w: .Fixed { pt: w }, h: .Fill }) { mut v =>
+        gradients(mut v, 36, w) { x => Shade { hue: std.num.min(x * 360.0, 359.9), strong: 1.0, bright: 1.0 } }
+    }
+    v.decorative()
+}
+fn gradients<Msg>(mut v: ui.View<Msg>, n: u64, w: f32, shade: |f32| -> Shade) {
+    let from: f32 = 0.0
+    for i in 0..n {
+        let to = if i + 1 == n { w } else { std.f32.floor(w * (i + 1).to_f32() / n.to_f32() / LINE + 0.5) * LINE }
+        let left = color(shade(from / w).rgb())
+        let part = v.style(ui.Style { bg: .Some(left), gradient: .Some(ui.Gradient { from: left, to: color(shade(to / w).rgb()),
+            vertical: false }) })
+        v.rect("$i", ui.Box { w: .Fixed { pt: to - from }, h: .Fill, style: part })
+        from = to
+    }
+}

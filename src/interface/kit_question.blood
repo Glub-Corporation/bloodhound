@@ -1,0 +1,89 @@
+/// A question where one answer can lose or harm something. It lies over everything, and the keyboard starts on the safe
+/// answer: whoever opens it calls `s.focus` with that.
+namespace kit
+
+@derive(Eq)
+pub struct Question {
+    /// What a screen reader says for the dialog. "" is the title.
+    name: str = ""
+    title: str
+    text: Vec<Part>
+    safe: str
+    /// The answer that does it. Without one the question only says why something cannot be done.
+    yes: str = ""
+}
+/// Words of a text. The end of one part touches the start of the next, unless there is a space.
+@derive(Eq)
+pub struct Part { text: str, is_strong: bool = false }
+
+/// `room` is the width of the window. A press beside it says `beside`: a question stays until it is answered, so that is a
+/// message that does nothing.
+pub fn question<Msg: std.Clone>(mut v: ui.View<Msg>, id: str, q: Question, l: theme.Look, room: f32, beside: Msg, safe: Msg, yes: Msg) {
+    let wide = std.num.min(544.0, room - 48.0)
+    let ground = v.style(body_style(l))
+    let look = Panel { title: q.title.clone(), name: q.name.clone(), icon: "icon:triangle-alert", w: .Fixed { pt: wide }, radius: RADIUS_LG }
+    backdrop_from(mut v, id, l, beside.clone(), 0.0, 0.88) { mut v =>
+        panel(mut v, "question", look, l) { mut v =>
+            v.col("body", ui.Box { style: ground, pad: ui.Insets.xy(20.0, 17.6) }) { mut v => mixed(mut v, "text", q.text, wide - 42.0, l) }
+            answers(mut v, "answers", l) { mut v =>
+                let foot = on_foot(l)
+                if !q.yes.is_empty() { button(mut v, "yes", q.yes, .Answer, foot, yes.clone()) }
+                button(mut v, "safe", q.safe, .Main, foot, safe.clone())
+            }
+            if q.yes.is_empty() { key_hints(mut v, [["Enter | Esc", q.safe.clone()]], l) } else {
+                key_hints(mut v, [["H L | Tab", "Other answer"], ["Enter", "Answer"], ["F", "Letters"], ["Esc", q.safe.clone()]], l)
+            }
+        }
+    }
+}
+
+struct Word { text: str, is_strong: bool, has_space: bool }
+/// Lines of plain and strong words together.
+pub fn mixed<Msg>(mut v: ui.View<Msg>, id: str, parts: Vec<Part>, room: f32, l: theme.Look) {
+    let plain = words(l.second, NORMAL, 19.5)
+    let strong = words(l.second, NORMAL, 19.5, ui.FACE_BOLD)
+    let styles = [v.style(plain), v.style(strong)]
+    let space = v.measure_text("a b", plain.font) - v.measure_text("ab", plain.font)
+    let lines: Vec<Vec<Word>> = [[]]
+    let x: f32 = 0.0
+    let all = ""
+    let after_space = false
+    for p in parts {
+        all.push(p.text)
+        let font = if p.is_strong { strong.font } else { plain.font }
+        for piece in p.text.split(" ") {
+            // A name that is too long for a line comes back in several pieces.
+            let pieces = lines_of(mut v, piece, font, room)
+            for one in pieces {
+                if one.is_empty() { continue }
+                let w = v.measure_text(one, font)
+                let gap = if after_space { space } else { 0.0 }
+                let is_new = x > 0.0 && x + gap + w > room
+                if is_new {
+                    lines.push([])
+                    x = 0.0
+                }
+                let at = lines.len() - 1
+                lines[at].push(Word { text: one.clone(), is_strong: p.is_strong, has_space: after_space && !is_new })
+                x += w + if is_new { 0.0 } else { gap }
+                after_space = false
+            }
+            after_space = true
+        }
+        // Only a space at the end of the part parts it from the next one: `split` gives an empty piece for that.
+        after_space = p.text.ends_with(" ")
+    }
+    v.col(id, ui.Box { w: .Hug }) { mut v =>
+        for i in 0..lines.len() {
+            v.row_ix(i, ui.Box { w: .Hug }) { mut v =>
+                for n in 0..lines[i].len() {
+                    let w = lines[i][n]
+                    if w.has_space { v.spacer("space$n", .Fixed { pt: space }, .Fixed { pt: 1.0 }) }
+                    v.text("word$n", w.text, styles[if w.is_strong { 1 } else { 0 }])
+                }
+            }
+            v.decorative()
+        }
+    }
+    v.describe_label(all)
+}

@@ -1,0 +1,207 @@
+/// History: how one page led to another, as a map to walk through. `history_layout` knows the map, and `history_view`
+/// draws it.
+namespace history_panel
+
+pub struct State {
+    /// When it opened, so that what was meant for an earlier time is left alone.
+    opened_at: i64 = 0
+    map: history_layout.Map = history_layout.Map {}
+    is_searching: bool = false
+    query: str = ""
+    found: Vec<str> = []
+    found_at: u64 = 0
+    /// How far the map is scrolled.
+    x: f32 = 0.0
+    y: f32 = 0.0
+    /// While a scroll bar is dragged: how far the map was scrolled before.
+    grip: Option<f32> = .None
+}
+@derive(Eq)
+pub enum Msg {
+    Choose(str)
+    /// A second click on the same station.
+    Open(str)
+    Search(str)
+    Scroll { x: f32, y: f32 }
+    /// A press on a scroll bar, in points from its start.
+    Grip { is_down: bool, at: f32 }
+    Drag { is_down: bool, by: f32 }
+    Drop
+    /// Looks for new pages. It holds when the panel opened.
+    Look(i64)
+}
+
+/// A fresh one, for when it opens.
+pub fn open(mut s: face.State) {
+    s.history = State { opened_at: s.now, map: history_layout.open(s.trail, s.visits, s.now) }
+    desk.focus_panel(mut s)
+    center(mut s)
+    s.after(1000, .History(.Look(s.now)))
+}
+pub fn on(mut s: face.State, move m: Msg) {
+    match move m {
+        .Choose(id) => {
+            // The next letter is for the map, also while the search is open.
+            desk.let_go(mut s)
+            choose(mut s, id)
+        }
+        .Open(id) => if history_layout.area_of(id) == "" { desk.go_to(mut s, id) }
+        .Search(text) => {
+            s.history.found = s.history.map.find(s.trail, text)
+            s.history.found_at = 0
+            s.history.query = text
+            if s.history.found.len() > 0 { choose(mut s, s.history.found[0].clone()) }
+        }
+        .Scroll { x, y } => scroll_to(mut s, s.history.x + x, s.history.y + y)
+        .Grip { is_down, at } => grip(mut s, is_down, at)
+        .Drag { is_down, by } => {
+            let .Some(from) = s.history.grip else { return }
+            let b = bar(s, is_down)
+            let to = from + by * b.most / std.num.max(b.room - b.thumb, 1.0)
+            if is_down { scroll_to(mut s, s.history.x, to) } else { scroll_to(mut s, to, s.history.y) }
+        }
+        .Drop => { s.history.grip = .None }
+        .Look(at) => {
+            if s.panel != .History || s.history.opened_at != at { return }
+            let was = s.history.map.chosen.clone()
+            if s.history.map.refresh(s.trail, s.visits, s.now) && s.history.map.chosen != was { center(mut s) }
+            s.after(1000, .History(.Look(at)))
+        }
+    }
+}
+
+// ---------- keys ----------
+
+pub const SEARCH: str = "Search browsing history"
+
+/// The keys of its own, after those that every dialog has. False when it has no use for this one.
+pub fn key(mut s: face.State, k: commands.Key) -> bool {
+    if k.ctrl && k.name.lower() == "h" {
+        desk.close(mut s)
+        return true
+    }
+    if k.name == "Escape" {
+        if s.history.is_searching { stop_search(mut s) } else { desk.close(mut s) }
+        return true
+    }
+    if s.is_typing { return search_key(mut s, k) }
+    if !s.history.is_searching && !k.ctrl && !k.alt && !k.meta && k.name.lower() == "f" {
+        s.history.is_searching = true
+        s.focus(SEARCH)
+        return true
+    }
+    let was = s.history.map.chosen.clone()
+    let was_folded = s.history.map.folded.contains_str(was)
+    match k.name.lower() {
+        "arrowup" | "k" => s.history.map.step(false, s.now)
+        "arrowdown" | "j" => s.history.map.step(true, s.now)
+        "arrowleft" | "h" => s.history.map.go_back(s.now)
+        "arrowright" | "l" => s.history.map.go_on(s.now)
+        " " => s.history.map.fold(s.now)
+        "enter" => {
+            if was == "" || history_layout.area_of(was) != "" { return false }
+            desk.go_to(mut s, was)
+        }
+        _ => { return false }
+    }
+    if s.history.map.chosen != was || s.history.map.folded.contains_str(was) != was_folded { center(mut s) }
+    true
+}
+fn search_key(mut s: face.State, k: commands.Key) -> bool {
+    let count = s.history.found.len()
+    match k.name {
+        "ArrowUp" | "ArrowDown" => {
+            if count == 0 { return true }
+            let at = s.history.found_at
+            s.history.found_at = if k.name == "ArrowDown" { std.num.min(at + 1, count - 1) } else if at > 0 { at - 1 } else { 0 }
+            choose(mut s, s.history.found[s.history.found_at].clone())
+        }
+        "Enter" => {
+            let id = s.history.map.chosen.clone()
+            if id == "" || count == 0 { return true }
+            // A Workspace is no page to open: go on from there.
+            if history_layout.area_of(id) == "" { desk.go_to(mut s, id) } else { stop_search(mut s) }
+        }
+        _ => { return false }
+    }
+    true
+}
+fn stop_search(mut s: face.State) {
+    s.history.is_searching = false
+    s.history.query = ""
+    s.history.found = []
+    s.history.found_at = 0
+    desk.let_go(mut s)
+}
+fn choose(mut s: face.State, id: str) {
+    if s.history.map.chosen == id { return }
+    s.history.map.choose(id, s.now)
+    center(mut s)
+}
+pub fn draw(mut v: ui.View<face.Msg>, s: face.State) { history_view.draw(mut v, s) }
+
+// ---------- what is in view ----------
+
+pub const HEADER: f32 = 45.0
+pub const SEARCH_LINE: f32 = 43.4
+pub const PATH: f32 = 45.0
+pub const FOOTER: f32 = 51.0
+/// How thick a scroll bar is, and how long its arrows are.
+pub const BAR: f32 = 10.0
+
+@derive(Copy)
+pub struct Frame { wide: f32, high: f32, has_bar: bool }
+/// The part of the panel that shows the map, without the scroll bars.
+pub fn frame(s: face.State) -> Frame {
+    let above = HEADER + PATH + if s.history.is_searching { SEARCH_LINE } else { 0.0 }
+    let high = panel_high(s) - 2.0 - above - FOOTER - BAR
+    // The map is always wider than the panel, but not always higher.
+    let has_bar = s.history.map.height() > high
+    Frame { wide: panel_wide(s) - 2.0 - if has_bar { BAR } else { 0.0 }, high, has_bar }
+}
+pub fn panel_wide(s: face.State) -> f32 { std.num.min(1472.0, s.wide - 48.0) }
+pub fn panel_high(s: face.State) -> f32 {
+    let least = std.num.min(704.0, s.high - 48.0)
+    if s.history.map.columns.is_empty() { least } else { std.num.max(s.high * 0.9, least) }
+}
+
+fn scroll_to(mut s: face.State, x: f32, y: f32) {
+    let f = frame(s)
+    let most_x = std.num.max(s.history.map.width() - f.wide, 0.0)
+    let most_y = std.num.max(s.history.map.height() - f.high, 0.0)
+    s.history.x = std.num.max(0.0, std.num.min(x, most_x))
+    s.history.y = std.num.max(0.0, std.num.min(y, most_y))
+}
+/// Brings the chosen station to the middle. It is always level with the middle of the map.
+fn center(mut s: face.State) {
+    let f = frame(s)
+    let x = history_layout.column_x(s.history.map.depth) - f.wide / 2.0
+    scroll_to(mut s, x, (s.history.map.height() - f.high) / 2.0)
+}
+
+/// A scroll bar: how long it is without its arrows, its thumb, and how far the map can go.
+@derive(Copy)
+pub struct Bar { room: f32, thumb: f32, most: f32, at: f32 }
+pub fn bar(s: face.State, is_down: bool) -> Bar {
+    let f = frame(s)
+    let shown = if is_down { f.high } else { f.wide }
+    let all = if is_down { s.history.map.height() } else { s.history.map.width() }
+    let room = shown - BAR * 2.0
+    let most = std.num.max(all - shown, 0.0)
+    let at = std.num.min(if is_down { s.history.y } else { s.history.x }, most)
+    let thumb = std.num.max(room * std.num.min(shown / all, 1.0), 17.0)
+    Bar { room, thumb, most, at: BAR + (room - thumb) * if most > 0.0 { at / most } else { 0.0 } }
+}
+/// On the thumb it is taken along, beside it the map goes on by almost what is shown, and on an arrow by a little.
+fn grip(mut s: face.State, is_down: bool, at: f32) {
+    let b = bar(s, is_down)
+    let f = frame(s)
+    if at >= b.at && at <= b.at + b.thumb {
+        s.history.grip = .Some(if is_down { s.history.y } else { s.history.x })
+        return
+    }
+    let is_arrow = at < BAR || at > BAR + b.room
+    let by = if is_arrow { 40.0 } else if is_down { f.high * 0.875 } else { f.wide * 0.875 }
+    let way = if at < b.at { -by } else { by }
+    if is_down { scroll_to(mut s, s.history.x, s.history.y + way) } else { scroll_to(mut s, s.history.x + way, s.history.y) }
+}

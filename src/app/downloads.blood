@@ -1,0 +1,639 @@
+/// Downloads: where a file goes, how far it is, and the list that survives a restart.
+/// The engine fetches the file and runs its own safety checks. Glub picks the name and shows the state.
+namespace downloads
+
+const MAX_KEPT: u64 = 200
+const MAX_NAME: u64 = 150
+/// How often a running download is shown again, in milliseconds.
+const TELL_EVERY: u64 = 250
+const CLOSED: str = "Glub was closed before it finished"
+const UNSURE: str = "Windows is not sure this file is safe. Keep it or delete it?"
+const CHECKING: str = "Windows is still checking it"
+/// Wakes the message loop while something downloads: the engine says nothing when it only waits.
+const TIMER: u64 = 2
+const NOT_A_FILE: str = "The site did not send the file again. Open the page and try there"
+
+/// What the file with the list calls it.
+fn name_of(s: download_text.Status) -> str {
+    match s {
+        .Running => "progressing"
+        .Checking => "checking"
+        .Paused => "paused"
+        .Interrupted => "interrupted"
+        .Refused => "refused"
+        .Completed => "completed"
+        .Cancelled => "cancelled"
+    }
+}
+fn parse_status(name: str) -> Option<download_text.Status> {
+    for s in [download_text.Status.Running, .Checking, .Paused, .Interrupted, .Refused, .Completed, .Cancelled] { if name_of(s) == name { return .Some(s) } }
+    .None
+}
+
+pub struct Item {
+    id: str
+    /// The view that fetches it, and the one with the page it came from.
+    engine: u32
+    view: u32
+    private: Option<str>
+    path: str
+    source: str
+    page: str
+    started: u64
+    completed: Option<u64>
+    got: i64
+    total: i64
+    status: download_text.Status
+    reason: Option<str>
+    can_resume: bool
+    /// From an earlier run of Glub.
+    restored: bool
+    /// The engine's object, kept while it can still change the state. Otherwise 0.
+    op: u64
+    speed: f64
+    sample_at: u64
+    sample: i64
+    told: u64
+    /// When the last bytes came in.
+    moved: u64
+}
+
+pub struct State {
+    folder: Option<str>
+    items: Vec<Item>
+    next: u64
+    /// Views that only exist to ask for a file again, with the download they replace.
+    retries: Map<u32, str>
+    /// Views nobody sees any more, kept until their downloads end: closing a view ends all news of them.
+    parked: Vec<u32>
+    /// The engine's own download window is open because the user has to decide there.
+    deciding: bool
+    ticking: bool
+}
+pub fn new_state() -> State { State { folder: .None, items: [], next: 1, retries: Map.new(), parked: [], deciding: false, ticking: false } }
+
+pub fn start(a: glub.App, data: str) needs { std.Unsafe, win.Win } {
+    // Tests must not be able to reach the real Downloads folder, not even by mistake.
+    let folder = if a.log != 0 { Option<str>.Some(files.join(data, "downloads")) } else { files.known_folder(files.DOWNLOADS) }
+    let items = restore_all(glub.files_of(a).load_downloads(), win.Win.now())
+    glub.edit(a) { mut c =>
+        c.downloads.folder = folder.clone()
+        c.downloads.items = items.clone()
+    }
+}
+fn restore_all(saved: std.json.Value, now: u64) -> Vec<Item> {
+    let out: Vec<Item> = []
+    let list = js.get(saved, "items")
+    if !list.is_array() { return out }
+    for i in 0..list.len() { if restore(list.at(i) ?? .Null, now) is .Some(item) { out.push(item) } }
+    out
+}
+fn restore(v: std.json.Value, now: u64) -> Option<Item> {
+    let .Some(status) = parse_status(js.str(v, "status")) else { return .None }
+    let .Some(id) = js.text(v, "id") else { return .None }
+    let .Some(path) = js.text(v, "path") else { return .None }
+    let .Some(source) = js.text(v, "source") else { return .None }
+    let .Some(from) = js.text(v, "page") else { return .None }
+    for key in ["started", "got", "total"] { if js.raw(v, key) == "null" { return .None } }
+    let reason = js.text(v, "reason")
+    if status.is_active() {
+        status = .Interrupted
+        reason = .Some(CLOSED)
+    }
+    let completed = if js.raw(v, "completed") == "null" { Option<u64>.None } else { Option<u64>.Some(js.num(v, "completed")) }
+    // View numbers start again with every run, so the old one means nothing now.
+    .Some(Item { id, engine: 0, view: 0, private: .None, path, source, page: from, started: js.num(v, "started"), completed, got: js.int(v, "got"), total: js.int(v, "total"), status, reason, can_resume: false, restored: true, op: 0, speed: 0.0, sample_at: now, sample: 0, told: now, moved: now })
+}
+fn file_name(path: str) -> str {
+    let at = path.len()
+    while at > 0 && path.byte(at - 1) != '\\' { at -= 1 }
+    path[at..path.len()].clone()
+}
+fn or_null(n: Option<u64>) -> str { if n is .Some(n) { "$n" } else { "null" } }
+fn text_or_null(s: Option<str>) -> str { if s is .Some(s) { js.quote(s) } else { "null" } }
+
+fn file_of(i: Item) -> download_text.File needs { win.Win } {
+    let name = file_name(i.path)
+    let program = is_program(name)
+    // A refused file is not worth asking for again, and only a web address can be asked for.
+    let can_retry = (i.status == .Interrupted || i.status == .Cancelled) && page.is_web_url(i.source) && i.source != "about:blank"
+    download_text.File {
+        id: i.id.clone(), name, page: i.page.clone(), source: i.source.clone(), reason: i.reason.clone() ?? "", status: i.status
+        got: i.got, total: std.num.max(i.total, 0), speed: i.speed.to_i64(), view: i.view.to_u64(), started: i.started.to_i64()
+        is_private: i.private.is_some(), is_program: program, is_restored: i.restored, can_decide: i.status == .Checking && program
+        can_resume: i.can_resume, can_retry
+    }
+}
+fn saved(i: Item) -> str {
+    let o = js.object().str("id", i.id).str("path", i.path).str("source", i.source).str("page", i.page).num("started", i.started).raw("completed", or_null(i.completed))
+    o.int("got", i.got).int("total", i.total).str("status", name_of(i.status)).raw("reason", text_or_null(i.reason)).end()
+}
+
+fn items(a: glub.App) -> Vec<Item> { glub.peek(a) { c => c.downloads.items.clone() } }
+fn item(a: glub.App, id: str) -> Option<Item> {
+    for i in items(a) { if i.id == id { return .Some(i.clone()) } }
+    .None
+}
+/// Write back what is known about a download, if it is still on the list.
+fn put(a: glub.App, i: Item) {
+    glub.edit(a) { mut c => for k in 0..c.downloads.items.len() { if c.downloads.items[k].id == i.id { c.downloads.items[k] = i.clone() } } }
+}
+/// Off the list. Its engine object goes at the next turn of the message loop.
+fn take(a: glub.App, id: str) -> Option<Item> {
+    let found = item(a, id)
+    glub.edit(a) { mut c => c.downloads.items.retain({ i => i.id != id }) }
+    if found is .Some(i) { drop_op(a, i.op) }
+    found
+}
+fn drop_op(a: glub.App, op: u64) { if op != 0 { glub.edit(a) { mut c => c.let_go.push(op) } } }
+
+/// Follow the downloads of a page. An engine without this keeps its own download window.
+///
+/// Windows can doubt a program and wait for "keep" or "delete". Only the engine's window has that
+/// answer, so programs stay listed there, and the window stays shut until Glub's user asks for it.
+pub fn watch(a: glub.App, v: view.View) needs { std.Unsafe, win.Win } {
+    if a.log != 0 {
+        // The engine also writes the first bytes, before a name is chosen, to its default folder.
+        let folder = glub.peek(a) { c => c.downloads.folder.clone() } ?? ""
+        files.make_dirs(folder)
+        let profile = privacy.profile_of(v.wv)
+        let _ = com.put_text(profile, slot.PROFILE_SET_DEFAULT_DOWNLOAD_FOLDER_PATH, folder)
+        com.release(profile)
+    }
+    let _ = page.on_newer(a, v.wv, slot.WV9_ID, slot.WV9_ADD_IS_DEFAULT_DOWNLOAD_DIALOG_OPEN_CHANGED, slot.ID_IS_DEFAULT_DOWNLOAD_DIALOG_OPEN_CHANGED_EVENT_HANDLER, .DownloadWindow, v.id)
+    let _ = page.on_newer(a, v.wv, slot.WV4_ID, slot.WV4_ADD_DOWNLOAD_STARTING, slot.ID_DOWNLOAD_STARTING_EVENT_HANDLER, .DownloadStarting, v.id)
+}
+pub fn on_window(a: glub.App, id: u32, wv: u64) needs { std.Unsafe, win.Win } {
+    let wv9 = com.query(wv, slot.WV9_ID)
+    let is_open = com.flag(wv9, slot.WV9_IS_DEFAULT_DOWNLOAD_DIALOG_OPEN)
+    let deciding = glub.peek(a) { c => c.downloads.deciding }
+    if !is_open {
+        glub.edit(a) { mut c => c.downloads.deciding = false }
+        // It was only made visible to carry that window.
+        if !view.is_visible(a, id) { if view.find(a, id) is .Some(v) { let _ = com.set(v.ctrl, slot.CTRL_SET_IS_VISIBLE, false) } }
+    } else if !deciding { let _ = com.call(wv9, slot.WV9_CLOSE_DEFAULT_DOWNLOAD_DIALOG) }
+    com.release(wv9)
+}
+
+pub fn on_starting(a: glub.App, engine: u32, args: u64) -> i32 needs { std.Unsafe, win.Win } {
+    let into = glub.peek(a) { c => c.downloads.folder.clone() }
+    let .Some(folder) = into else { return 0 }
+    let .Some(v) = view.find(a, engine) else { return 0 }
+    let started = win.wall_clock()
+    let n = glub.edit(a) { mut c =>
+        c.downloads.next += 1
+        c.downloads.next - 1
+    }
+    let id = "$started-$n"
+    let op = com.object(args, slot.DLARGS_DOWNLOAD_OPERATION)
+    if op == 0 { return com.FAILED }
+    let path = free_path(folder, safe_name(com.text(args, slot.DLARGS_RESULT_FILE_PATH)), items(a))
+    let hr = com.put_text(args, slot.DLARGS_SET_RESULT_FILE_PATH, path)
+    if hr >= 0 { hr = com.on(a, op, slot.DL_ADD_BYTES_RECEIVED_CHANGED, slot.ID_BYTES_RECEIVED_CHANGED_EVENT_HANDLER, .Download { id: id.clone() }) }
+    if hr >= 0 { hr = com.on(a, op, slot.DL_ADD_STATE_CHANGED, slot.ID_STATE_CHANGED_EVENT_HANDLER, .Download { id: id.clone() }) }
+    if hr < 0 {
+        com.release(op)
+        return hr
+    }
+
+    let retried = glub.edit(a) { mut c => c.downloads.retries.remove(engine) }
+    let old: Option<Item> = .None
+    if retried is .Some(earlier) {
+        glub.edit(a) { mut c => c.downloads.parked.push(engine) }
+        old = take(a, earlier)
+    }
+    // A window opened only for this file never shows a page, so the file came from the page that opened it.
+    let own_page = view.peek(a, engine, false) { s => s.page.loaded }
+    let from = page.url(v)
+    let origin = engine
+    if old is .Some(o) {
+        from = o.page.clone()
+        origin = o.view
+    } else if !own_page {
+        from = view.peek(a, engine, "") { s => s.page.opener_url.clone() }
+        origin = view.peek(a, engine, 0) { s => s.page.opener }
+    }
+    let now = win.Win.now()
+    let program = is_program(path)
+    let new = Item { id: id.clone(), engine, view: origin, private: view.private_of(a, engine), path, source: com.text(op, slot.DL_URI), page: from, started, completed: .None, got: 0, total: com.number(op, slot.DL_TOTAL_BYTES_TO_RECEIVE).to_i64(), status: .Running, reason: .None, can_resume: false, restored: false, op, speed: 0.0, sample_at: now, sample: 0, told: now, moved: now }
+    glub.edit(a) { mut c =>
+        c.downloads.items.push(new.clone())
+        c.downloads.ticking = true
+    }
+    // From here on Glub shows this download, so the engine's own window is not needed.
+    hr = com.set(args, slot.DLARGS_SET_HANDLED, !program)
+    let _ = win.Win.set_timer(a.hwnd, TIMER, 1000, 0)
+    save(a)
+    tell(a, id)
+    // After the new one, so the mark in Downloads has it to move to.
+    if old is .Some(o) { glub.tell(a, .DownloadGone(o.id)) }
+    if !own_page { page.emit(a, engine, .BecameDownload) }
+    hr
+}
+
+/// Read where a download is now, and show it when that is worth showing.
+pub fn refresh(a: glub.App, id: str) needs { std.Unsafe, win.Win } {
+    let .Some(i) = item(a, id) else { return }
+    let op = i.op
+    if op == 0 { return }
+    let state = com.number(op, slot.DL_STATE).to_u32()
+    let why = com.number(op, slot.DL_INTERRUPT_REASON).to_u32()
+    let seen = i.got
+    i.got = com.number(op, slot.DL_BYTES_RECEIVED).to_i64()
+    i.total = com.number(op, slot.DL_TOTAL_BYTES_TO_RECEIVE).to_i64()
+    i.can_resume = com.flag(op, slot.DL_CAN_RESUME)
+    let now = win.Win.now()
+    let before = i.status
+    let told = match state {
+        0 => Told { status: .Running, reason: .None }
+        2 => Told { status: .Completed, reason: .None }
+        _ => explain(why)
+    }
+    if i.got != seen { i.moved = now }
+    // Bytes are all that takes a file out of the waiting that `notice_waiting` found.
+    if !(before == .Checking && told.status == .Running && i.got == seen) {
+        i.status = told.status
+        i.reason = told.reason.clone()
+    }
+    let since = now - i.sample_at
+    if since >= 500 || i.speed == 0.0 && since > 100 {
+        let latest = std.num.max(i.got - i.sample, 0).to_f64() * 1000.0 / since.to_f64()
+        i.speed = if i.speed == 0.0 { latest } else { i.speed * 0.5 + latest * 0.5 }
+        i.sample_at = now
+        i.sample = i.got
+    }
+    if i.status != .Running {
+        i.speed = 0.0
+        i.sample_at = now
+        i.sample = i.got
+    }
+    if i.status == .Completed || i.status == .Refused || i.status == .Cancelled {
+        i.op = 0
+        i.completed = .Some(win.wall_clock())
+        drop_op(a, op)
+    }
+    let changed = before != i.status
+    let show = changed || now - i.told >= TELL_EVERY
+    if show { i.told = now }
+    put(a, i)
+    if changed { save(a) }
+    if show { tell(a, id) }
+}
+
+/// Everything is here, or a program stopped coming in, and still the engine does not say it is done.
+fn notice_waiting(a: glub.App) needs { std.Unsafe, win.Win } {
+    let now = win.Win.now()
+    for i in items(a) {
+        if i.status != .Running { continue }
+        let quiet = now - i.moved
+        let program = is_program(file_name(i.path))
+        let stuck = if i.total > 0 { i.got >= i.total && quiet > 1500 } else { program && quiet > 8000 }
+        if !stuck { continue }
+        put(a, Item { status: .Checking, reason: .Some(if program { UNSURE } else { CHECKING }), speed: 0.0, ..i.clone() })
+        tell(a, i.id)
+    }
+}
+
+/// Open the engine's window, which has "Keep" and "Delete". It hangs from a visible page.
+fn decide(a: glub.App, i: Item) -> bool needs { std.Unsafe, win.Win } {
+    let carrier = i.engine
+    for id in view.ids(a) { if id != glub.SHELL && view.is_visible(a, id) && view.private_of(a, id) == i.private { carrier = id } }
+    let .Some(v) = view.find(a, carrier) else { return false }
+    let wv9 = com.query(v.wv, slot.WV9_ID)
+    if wv9 == 0 { return false }
+    glub.edit(a) { mut c => c.downloads.deciding = true }
+    let _ = com.set(v.ctrl, slot.CTRL_SET_IS_VISIBLE, true)
+    let opened = com.call(wv9, slot.WV9_OPEN_DEFAULT_DOWNLOAD_DIALOG) >= 0
+    com.release(wv9)
+    opened
+}
+
+fn tell(a: glub.App, id: str) needs { std.Unsafe, win.Win } { if item(a, id) is .Some(i) { glub.tell(a, .Download(file_of(i))) } }
+
+/// Private downloads are never written down.
+fn save(a: glub.App) needs { std.Unsafe, win.Win } {
+    let all: Vec<str> = []
+    for i in items(a) { if i.private.is_none() { all.push(saved(i)) } }
+    if all.len() > MAX_KEPT { all = all.slice(all.len() - MAX_KEPT, all.len()) }
+    glub.files_of(a).save_downloads(js.list(all))
+}
+pub fn list(a: glub.App) -> Vec<download_text.File> needs { win.Win } { [file_of(i) for i in items(a)] }
+
+/// False when it could not be done.
+pub fn act(a: glub.App, id: str, what: download_text.Action) -> bool needs { std.Unsafe, win.Win } {
+    let .Some(i) = item(a, id) else { return false }
+    let s = i.status
+    let program = is_program(file_name(i.path))
+    match what {
+        .Pause => s == .Running && i.op != 0 && com.call(i.op, slot.DL_PAUSE) >= 0
+        .Resume => {
+            if !(s == .Paused || s == .Interrupted) || i.op == 0 { return false }
+            // A page whose download broke off may have gone to sleep since.
+            if view.find(a, i.engine) is .Some(v) { sleep.wake(a, v) }
+            com.call(i.op, slot.DL_RESUME) >= 0
+        }
+        .Cancel => {
+            if !(s.is_active() || s == .Interrupted) || i.op == 0 { return false }
+            let done = com.call(i.op, slot.DL_CANCEL) >= 0
+            end(a, id, .Cancelled, .None)
+            done
+        }
+        .Decide => s == .Checking && program && decide(a, i)
+        // The interface asks first when the file is a program. This keeps it from being forgotten.
+        .Open => s == .Completed && !program && launch(a, i.path, false)
+        .OpenProgram => s == .Completed && program && launch(a, i.path, false)
+        .Show => s == .Completed && launch(a, i.path, true)
+        .Retry => (s == .Interrupted || s == .Cancelled) && retry(a, i)
+        .Remove => {
+            if s.is_active() { return false }
+            forget(a, [i.clone()])
+            true
+        }
+    }
+}
+
+fn end(a: glub.App, id: str, status: download_text.Status, reason: Option<str>) needs { std.Unsafe, win.Win } {
+    if item(a, id) is .Some(i) {
+        drop_op(a, i.op)
+        put(a, Item { status, reason: reason.clone(), op: 0, can_resume: false, speed: 0.0, completed: .Some(win.wall_clock()), ..i.clone() })
+    }
+    save(a)
+    tell(a, id)
+}
+
+/// Take downloads off the list. The files stay where they are, but nothing keeps running unseen.
+fn forget(a: glub.App, out: Vec<Item>) needs { std.Unsafe, win.Win } {
+    for i in out { let _ = take(a, i.id) }
+    for i in out {
+        if i.op != 0 { let _ = com.call(i.op, slot.DL_CANCEL) }
+        glub.tell(a, .DownloadGone(i.id.clone()))
+    }
+    save(a)
+}
+pub fn clear_private(a: glub.App) needs { std.Unsafe, win.Win } { forget(a, [i.clone() for i in items(a) if i.private.is_some()]) }
+pub fn clear_ended(a: glub.App, private: bool) needs { std.Unsafe, win.Win } { forget(a, [i.clone() for i in items(a) if i.private.is_some() == private && !i.status.is_active()]) }
+
+// ---------- trying again ----------
+
+/// Ask for the same address in a page nobody sees. The page the file came from may be gone, and
+/// navigating a visible one would lose it if the site answers with a page this time.
+fn retry(a: glub.App, i: Item) -> bool needs { std.Unsafe, win.Win } {
+    if !page.is_web_url(i.source) { return false }
+    let is_on_its_way = glub.peek(a) { c =>
+        let found = false
+        for k in c.downloads.retries.keys_view() { if c.downloads.retries.lookup(k) == .Some(i.id.clone()) { found = true } }
+        found
+    }
+    if is_on_its_way { return false }
+    let unseen = glub.next_popup(a)
+    glub.edit(a) { mut c => c.downloads.retries.insert(unseen, i.id.clone()) }
+    glub.create_view(a, unseen, i.private, .Page { url: i.source.clone() })
+    true
+}
+/// A page loaded where a file was expected.
+pub fn on_page(a: glub.App, id: u32) needs { std.Unsafe, win.Win } {
+    let replaced = glub.edit(a) { mut c => c.downloads.retries.remove(id) }
+    let .Some(old) = replaced else { return }
+    if item(a, old) is .Some(i) { put(a, Item { reason: .Some(NOT_A_FILE), ..i.clone() }) }
+    tell(a, old)
+    glub.edit(a) { mut c => c.downloads.parked.push(id) }
+}
+
+/// These have nothing to show or to type in, so the keyboard is not theirs.
+pub fn is_unseen(a: glub.App, id: u32) -> bool { glub.peek(a) { c => c.downloads.retries.contains(id) || c.downloads.parked.contains(id) } }
+/// Also while it is paused, so that it can go on.
+pub fn is_fetching(a: glub.App, id: u32) -> bool { glub.peek(a) { c => c.downloads.items.any({ i => i.engine == id && i.status.is_active() }) } }
+
+/// True when a view that should close has to stay a while, out of sight, for its downloads.
+pub fn park(a: glub.App, v: view.View) -> bool needs { std.Unsafe, win.Win } {
+    if !is_fetching(a, v.id) {
+        // What stopped halfway cannot go on without its view. Trying again still works.
+        for i in items(a) {
+            if i.engine != v.id { continue }
+            drop_op(a, i.op)
+            put(a, Item { op: 0, can_resume: false, ..i.clone() })
+        }
+        return false
+    }
+    // The page itself is over: no sound, no scripts, nothing more to ask for.
+    let loaded = view.peek(a, v.id, false) { s => s.page.loaded }
+    if loaded { page.navigate(a, v, "about:blank") }
+    glub.edit(a) { mut c => c.downloads.parked.push(v.id) }
+    true
+}
+
+/// Close the unseen views that are done, and look after what waits. Not from inside an event.
+pub fn tidy_up(a: glub.App) needs { std.Unsafe, win.Win } {
+    let idle = glub.peek(a) { c => !c.downloads.ticking && c.downloads.parked.is_empty() }
+    if idle { return }
+    let all = glub.edit(a) { mut c => std.mem.replace(mut c.downloads.parked, []) }
+    let done: Vec<u32> = []
+    for id in all { if is_fetching(a, id) { glub.edit(a) { mut c => c.downloads.parked.push(id) } } else { done.push(id) } }
+    for id in done { if view.find(a, id) is .Some(v) { glub.close_view(a, v) } }
+    notice_waiting(a)
+    let over = glub.edit(a) { mut c =>
+        let over = c.downloads.ticking && !c.downloads.items.any({ i => i.status.is_active() }) && c.downloads.parked.is_empty()
+        if over { c.downloads.ticking = false }
+        over
+    }
+    if over { let _ = win.Win.kill_timer(a.hwnd, TIMER) }
+}
+
+// ---------- closing Glub ----------
+
+/// True when closing has to wait for the user, because it would lose a running download.
+pub fn hold_close(a: glub.App) -> bool {
+    let running: u64 = 0
+    for i in items(a) { if i.status.is_active() { running += 1 } }
+    if running > 0 { glub.tell(a, .CloseHeld(running)) }
+    running > 0
+}
+/// Returns true when Glub should close now.
+pub fn on_close_answer(a: glub.App, is_yes: bool) -> bool needs { std.Unsafe, win.Win } {
+    // "Restart to update" closes Glub too. Staying open takes that back.
+    if is_yes { stop_all(a) } else { glub.edit(a) { mut c => c.restart = false } }
+    is_yes
+}
+/// Cancelling removes the half-written files; ending the engine would leave them behind.
+pub fn stop_all(a: glub.App) needs { std.Unsafe, win.Win } {
+    for i in items(a) {
+        if i.op == 0 { continue }
+        let _ = com.call(i.op, slot.DL_CANCEL)
+        end(a, i.id, .Interrupted, if !i.status.is_active() && i.reason.is_some() { i.reason.clone() } else { .Some(CLOSED) })
+    }
+}
+/// Release the engine's objects before the process ends.
+pub fn let_go(a: glub.App) {
+    for i in items(a) {
+        drop_op(a, i.op)
+        put(a, Item { op: 0, ..i.clone() })
+    }
+}
+
+// ---------- names ----------
+
+/// A name in `folder` that no file has, and no running download is about to take.
+fn free_path(folder: str, name: str, items: Vec<Item>) -> str needs { win.Win } {
+    let dot = dot_of(name)
+    let stem = name[0..dot].clone()
+    let extension = name[dot..name.len()].clone()
+    let n: u64 = 0
+    let path = files.join(folder, name)
+    loop {
+        let taken = files.exists(path) || items.any({ i => i.op != 0 && std.text.eq_ignore_ascii_case(i.path, path) })
+        if !taken { return path }
+        n += 1
+        path = files.join(folder, "$stem ($n)$extension")
+    }
+}
+
+/// Where the extension starts: "a.tar.gz" is "a.tar" and ".gz". A leading dot does not start one.
+fn dot_of(name: str) -> u64 {
+    let i = name.len()
+    while i > 1 {
+        i -= 1
+        if name.byte(i) == '.' { return i }
+    }
+    name.len()
+}
+
+/// Control characters, and invisible ones. Some of those make "exe.gpj" read as "jpg.exe" or the other way round.
+fn is_hidden(c: u32) -> bool {
+    c < 0x20 || c >= 0x7F && c < 0xA0 || c == 0xAD || c == 0x61C || c >= 0x200B && c <= 0x200F || c >= 0x202A && c <= 0x202E || c >= 0x2060 && c <= 0x206F || c == 0xFEFF
+}
+fn text_of(chars: Vec<u32>) -> str {
+    let s = ""
+    for c in chars { std.text.push_scalar(mut s, c) }
+    s
+}
+
+/// Turn whatever a site suggests into one plain file name. It never names a folder, a device, a hidden
+/// data stream or a file Windows treats as folder settings, and it reads the way it is.
+fn safe_name(suggested: str) -> str {
+    let clean: Vec<u32> = []
+    for char in suggested.chars() {
+        let c: u32 = char
+        if c == '/' || c == '\\' { clean.clear() }
+        else if is_hidden(c) { continue }
+        else if c == '<' || c == '>' || c == ':' || c == '"' || c == '|' || c == '?' || c == '*' { clean.push('_') }
+        else if !(clean.is_empty() && address.is_space(c)) { clean.push(c) }
+    }
+    // Windows drops dots and spaces at the end, which would change what the extension is.
+    let end = clean.len()
+    while end > 0 && (clean[end - 1] == '.' || address.is_space(clean[end - 1])) { end -= 1 }
+    if end == 0 { return "download" }
+    let dot = end
+    for i in 1..end { if clean[i] == '.' { dot = i } }
+    let extension = clean.slice(dot, std.num.min(end, dot + 20))
+    let last = std.num.min(dot, MAX_NAME - extension.len())
+    while last > 0 && address.is_space(clean[last - 1]) { last -= 1 }
+    let name = "${text_of(clean.slice(0, last))}${text_of(extension)}"
+    if is_reserved(name) { "_$name" } else { name }
+}
+fn is_reserved(name: str) -> bool {
+    let first = name.split(".")[0].trim().clone()
+    let device = std.text.ascii_upper_str(first)
+    match device {
+        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$" => return true
+        _ => {}
+    }
+    if device.starts_with("COM") || device.starts_with("LPT") {
+        let rest = device[3..device.len()].clone()
+        for n in ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "¹", "²", "³"] { if rest == n { return true } }
+    }
+    std.text.eq_ignore_ascii_case(name, "desktop.ini")
+}
+
+/// Files that run something when opened. Windows' own list, plus what it leaves out.
+fn is_program(path: str) -> bool needs { win.Win } {
+    let name = file_name(path)
+    let kind = name[dot_of(name)..name.len()].clone()
+    let extension = std.text.lower(kind)
+    match extension {
+        "" => false
+        ".appinstaller" | ".appref-ms" | ".appx" | ".appxbundle" | ".chm" | ".cmd" | ".diagcab" | ".dll" | ".exe" | ".hta" | ".img" | ".iso" | ".jar" | ".js" | ".jse" | ".library-ms" => true
+        ".lnk" | ".msc" | ".msi" | ".msix" | ".msixbundle" | ".msp" | ".ps1" | ".psm1" | ".py" | ".pyw" | ".pyz" | ".reg" | ".scf" | ".scr" | ".search-ms" | ".settingcontent-ms" => true
+        ".sh" | ".url" | ".vbe" | ".vbs" | ".vhd" | ".vhdx" | ".website" | ".wsf" | ".wsh" | ".xll" | ".xpi" => true
+        _ => win.Win.is_dangerous(win.wide(extension)) != 0
+    }
+}
+
+struct Told { status: download_text.Status, reason: Option<str> }
+/// Paused, stopped, refused or broken, and why, in words for people.
+fn explain(why: u32) -> Told {
+    let status: download_text.Status = match why {
+        28 => .Paused
+        26 => .Cancelled
+        6 | 8 | 9 => .Refused
+        _ => .Interrupted
+    }
+    let reason: str = match why {
+        26 | 28 => return Told { status, reason: .None }
+        27 => CLOSED
+        6 => "Windows says this file is dangerous"
+        8 => "A rule on this PC does not allow this file"
+        9 => "The safety check of this file failed"
+        3 => "The disk is full"
+        2 => "Glub may not write in the Downloads folder"
+        5 => "The file is too large for this disk"
+        4 => "The file name is too long"
+        1 | 7 => "The file could not be written"
+        10 | 11 | 24 => "The file arrived damaged"
+        12 | 13 | 14 | 15 => "The connection was lost"
+        20 | 22 => "The site does not allow it. You may need to sign in"
+        21 => "The connection to the site is not safe"
+        29 => "The download stopped unexpectedly"
+        _ => "The site did not send the file"
+    }
+    Told { status, reason: .Some(reason) }
+}
+
+/// Open a file with its program, or show it in its folder. False when it is no longer there.
+fn launch(a: glub.App, path: str, in_folder: bool) -> bool needs { std.Unsafe, win.Win } {
+    if !files.is_file(path) { return false }
+    if a.log != 0 {
+        // It would open on the desktop of whoever uses this PC.
+        glub.note(a, .Launched { path: path.clone(), in_folder })
+        return true
+    }
+    // Windows may first ask about a file from the internet, and that must not stop the browser.
+    let work = if in_folder { win.Win.on_show_file() } else { win.Win.on_open_file() }
+    let thread = win.Win.create_thread(0, 0, work, com.lend(path), 0, 0)
+    if thread == 0 { return false }
+    let _ = win.Win.close_handle(thread)
+    true
+}
+// These two run on a thread of their own, so they touch nothing but Windows and the path they are given.
+@c_fn("glub_open_file")
+pub fn open_file(path: u64) -> u32 {
+    provide { std.Unsafe } {
+        provide { win.Win } {
+            let _ = win.Win.com_init(0, 6)
+            // SHELLEXECUTEINFOW, 112 bytes: size and mask first, the file at 24, how to show it at 48.
+            let info = win.Win.alloc(112)
+            for i in 0..14u64 { win.store(info, i, 0) }
+            win.store(info, 0, 112 | (0x100 << 32))
+            win.store(info, 3, path)
+            win.store(info, 6, 1)
+            let _ = win.Win.shell_execute(info)
+            win.Win.free(info)
+            win.Win.free(path)
+        }
+    }
+    0
+}
+@c_fn("glub_show_file")
+pub fn show_file(path: u64) -> u32 {
+    provide { std.Unsafe } {
+        provide { win.Win } {
+            let _ = win.Win.com_init(0, 6)
+            let item = win.Win.shell_item(path)
+            if item != 0 {
+                let _ = win.Win.show_in_folder(item, 0, 0, 0)
+                win.Win.free_item(item)
+            }
+            win.Win.free(path)
+        }
+    }
+    0
+}

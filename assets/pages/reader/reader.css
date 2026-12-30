@@ -1,0 +1,218 @@
+/* Glub leaves light or dark to Windows for every page, and the reader follows the same setting. */
+:root {
+  --size: 20px;
+  --width: 34em;
+  --paper: #faf9f6;
+  --ink: #23282f;
+  --quiet: #5b6470;
+  --line: #d9d8d2;
+  --panel: #f0efe9;
+  --link: #1b5e93;
+  color-scheme: light dark;
+  background: var(--paper);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --paper: #2a303c;
+    --ink: #dfe4ec;
+    --quiet: #a5afbf;
+    --line: #434c5e;
+    --panel: #343b49;
+    --link: #8fc7e8;
+  }
+}
+
+body {
+  margin: 0;
+  padding: 1.5rem 1.5rem 30vh;
+  background: var(--paper);
+  color: var(--ink);
+  font:
+    var(--size) / 1.65 "Segoe UI Variable Text",
+    "Segoe UI",
+    system-ui,
+    sans-serif;
+  overflow-wrap: break-word;
+}
+
+.keys,
+article {
+  max-width: var(--width);
+  margin-inline: auto;
+}
+
+.keys {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem 1.25rem;
+  margin-block: 0 2.5rem;
+  color: var(--quiet);
+  user-select: none;
+}
+
+.keys span {
+  font-size: 13px;
+}
+
+.keys kbd {
+  display: inline-block;
+  min-width: 1em;
+  padding: 0 0.35em;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: var(--panel);
+  text-align: center;
+}
+
+.site,
+.byline {
+  margin: 0;
+  color: var(--quiet);
+  font-size: 0.8em;
+}
+
+.byline {
+  margin-bottom: 2em;
+}
+
+h1,
+h2,
+h3,
+h4,
+h5,
+h6 {
+  margin: 1.8em 0 0.6em;
+  font-weight: 650;
+  line-height: 1.3;
+  text-wrap: balance;
+}
+
+h1 {
+  font-size: 1.5em;
+}
+
+.title {
+  margin: 0.2em 0 0.6em;
+  font-size: 1.8em;
+}
+
+h2 {
+  font-size: 1.35em;
+}
+
+h3 {
+  font-size: 1.15em;
+}
+
+h4,
+h5,
+h6 {
+  font-size: 1em;
+}
+
+p,
+ul,
+ol,
+dl,
+pre,
+table,
+figure,
+blockquote {
+  margin: 0 0 1.15em;
+}
+
+li {
+  margin-bottom: 0.35em;
+}
+
+a[href] {
+  color: var(--link);
+  text-decoration-thickness: 1px;
+  text-underline-offset: 0.18em;
+}
+
+a:focus-visible {
+  border-radius: 2px;
+  outline: 2px solid var(--link);
+  outline-offset: 2px;
+}
+
+:target {
+  background: var(--panel);
+  scroll-margin-top: 20vh;
+}
+
+img {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  margin: 1.5em auto;
+  border-radius: 6px;
+}
+
+p img,
+li img,
+td img {
+  display: inline-block;
+  margin: 0;
+  vertical-align: middle;
+}
+
+figure img {
+  margin-bottom: 0.5em;
+}
+
+figcaption,
+caption {
+  color: var(--quiet);
+  font-size: 0.8em;
+}
+
+blockquote {
+  margin-inline: 0;
+  padding-inline-start: 1em;
+  border-inline-start: 3px solid var(--line);
+  color: var(--quiet);
+}
+
+pre,
+code,
+kbd,
+samp {
+  font-family: "Cascadia Mono", Consolas, monospace;
+  font-size: 0.88em;
+}
+
+pre {
+  overflow-x: auto;
+  padding: 0.9em 1em;
+  border-radius: 6px;
+  background: var(--panel);
+  line-height: 1.5;
+}
+
+pre code {
+  font-size: 1em;
+}
+
+table {
+  display: block;
+  overflow-x: auto;
+  border-collapse: collapse;
+  font-size: 0.88em;
+}
+
+th,
+td {
+  padding: 0.4em 0.7em;
+  border: 1px solid var(--line);
+  text-align: start;
+  vertical-align: top;
+}
+
+hr {
+  margin: 2em 0;
+  border: 0;
+  border-top: 1px solid var(--line);
+}

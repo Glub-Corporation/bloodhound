@@ -1,0 +1,104 @@
+/// Telling Windows that Glub can open web addresses and web pages, and asking Windows to let the user choose
+/// it. The choice itself is Windows' and the user's: nothing here sets it, reads round it or repeats the question.
+namespace default_browser
+
+/// Must stay the same: it is what Windows remembers when the user picks Glub.
+pub const PROG_ID: str = "GlubHTML"
+/// The name in Windows' list of apps. The Default apps page finds Glub by it.
+pub const NAME: str = "Glub Browser"
+const DESCRIPTION: str = "Keyboard-first tiling browser"
+const CLASS_KEY: str = r"Software\Classes\GlubHTML"
+/// Everything below this key is Glub's.
+const OWN_KEY: str = r"Software\GlubBrowser"
+const CAPABILITIES: str = r"Software\GlubBrowser\Capabilities"
+const REGISTERED: str = r"Software\RegisteredApplications"
+const APPLICATION: com.Id = com.Id { lo: 0x42B2_767B_5912_09C7, hi: 0xC7F2_1546_EE44_BA9F }
+
+/// After `--open`, whatever Windows puts in place of %1 is an address and nothing else: see `open.read`.
+pub fn command(exe: str) -> str { "\"$exe\" --open \"%1\"" }
+
+pub fn register(r: registry.Registry, exe: str) needs { win.Win } fails { win.Failed } {
+    let icon = "$exe,0"
+    r.set_text(CLASS_KEY, "", "Glub Browser web page")?
+    r.set_text("$CLASS_KEY\\DefaultIcon", "", icon)?
+    r.set_text("$CLASS_KEY\\shell\\open\\command", "", command(exe))?
+    // What Windows shows when it asks which app should open something.
+    let application = "$CLASS_KEY\\Application"
+    r.set_text(application, "ApplicationName", NAME)?
+    r.set_text(application, "ApplicationDescription", DESCRIPTION)?
+    r.set_text(application, "ApplicationCompany", "Glub Corporation")?
+    r.set_text(application, "ApplicationIcon", icon)?
+    r.set_text(CAPABILITIES, "ApplicationName", NAME)?
+    r.set_text(CAPABILITIES, "ApplicationDescription", DESCRIPTION)?
+    r.set_text(CAPABILITIES, "ApplicationIcon", icon)?
+    for scheme in ["http", "https"] { r.set_text("$CAPABILITIES\\URLAssociations", scheme, PROG_ID)? }
+    for kind in [".htm", ".html"] { r.set_text("$CAPABILITIES\\FileAssociations", kind, PROG_ID)? }
+    // Last, so that Windows never finds a half-written entry.
+    r.set_text(REGISTERED, NAME, CAPABILITIES)?
+}
+
+pub fn is_registered(r: registry.Registry, exe: str) -> bool needs { win.Win } {
+    r.text(REGISTERED, NAME) == .Some(CAPABILITIES) && r.text("$CLASS_KEY\\shell\\open\\command", "") == .Some(command(exe))
+}
+
+/// Takes out what `register` wrote, and nothing else.
+pub fn unregister(r: registry.Registry) needs { win.Win } fails { win.Failed } {
+    // One that fails does not keep the others.
+    let entry = try r.remove_value(REGISTERED, NAME)
+    let own = try r.remove_key(OWN_KEY)
+    let class = try r.remove_key(CLASS_KEY)
+    entry?
+    own?
+    class?
+}
+
+/// Windows keeps a list of what opens what, and only looks again when told.
+pub fn tell_windows() needs { win.Win } { win.Win.shell_changed(0x0800_0000, 0, 0, 0) }
+
+/// The ProgID that opens `scheme` for this user.
+fn current(p: install.Places, scheme: str) -> Option<str> needs { std.Unsafe, win.Win } {
+    // A test must not depend on, or change, what somebody uses on this PC.
+    if p.is_test() { return p.read(choice_key(scheme), "ProgId") }
+    let windows: u64 = 0
+    if win.Win.com_create(APPLICATION, 0, 1, slot.ASSOC_ID, mut windows) < 0 { return .None }
+    defer com.release(windows)
+    let asked = com.lend(scheme)
+    let to = win.Win.alloc(8)
+    win.store(to, 0, 0)
+    // An address, and what is in effect for this user.
+    let hr = com.call4(windows, slot.ASSOC_QUERY_CURRENT_DEFAULT, asked, 1, 1, to)
+    let said = win.load(to, 0)
+    let id = win.text_at(said)
+    win.Win.free(said)
+    win.Win.free(to)
+    win.Win.free(asked)
+    if hr < 0 { .None } else { .Some(id) }
+}
+/// Where a test says what the user chose, in its own registry file. Not the name Windows uses: it guards that.
+pub fn choice_key(scheme: str) -> str { "$TEST_KEY\\$scheme" }
+
+pub fn is_default(p: install.Places) -> bool needs { std.Unsafe, win.Win } { current(p, "http") == .Some(PROG_ID) && current(p, "https") == .Some(PROG_ID) }
+
+/// Glub's page in Windows' settings. Older versions of Windows open the list of apps instead.
+pub const SETTINGS_PAGE: str = "ms-settings:defaultapps?registeredAppUser=Glub%20Browser"
+/// Where a test finds which page would have been opened.
+pub const TEST_KEY: str = r"Software\GlubTest"
+
+pub fn open_settings(p: install.Places) -> bool needs { std.Unsafe, win.Win } {
+    let done = try ask_windows(p)
+    done.ok() ?? false
+}
+fn ask_windows(p: install.Places) -> bool needs { std.Unsafe, win.Win } fails { win.Failed } {
+    let r = p.registry()?
+    defer r.close()
+    // The first start after an update may get here before the entries have been added.
+    if !is_registered(r, p.exe()) {
+        register(r, p.exe())?
+        if !p.is_test() { tell_windows() }
+    }
+    if p.is_test() {
+        r.set_text(TEST_KEY, "Opened", SETTINGS_PAGE)?
+        return true
+    }
+    win.Win.shell_open(0, win.wide("open"), win.wide(SETTINGS_PAGE), 0, 0, 1) > 32
+}

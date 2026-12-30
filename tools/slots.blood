@@ -1,0 +1,130 @@
+/// Writes src/windows/slot.blood: where each method of WebView2 sits in its table, and the ids of the interfaces.
+///
+///     tools\glub.cmd slots
+///
+/// Blood has no COM of its own. A number typed wrong would call another method, so they come from Microsoft's header,
+/// which the build puts into target/sdk. It writes only what the sources use, as `slot.<PREFIX>_<METHOD>`. Those of
+/// Windows itself never change and are in src/windows/slot_windows.blood.
+namespace slots
+
+const HEADER: str = "target\\sdk\\include\\WebView2.h"
+/// The interface behind each prefix, after `ICoreWebView2`.
+const PREFIXES: str = "WV: WV2:_2 WV3:_3 WV4:_4 WV8:_8 WV9:_9 WV11:_11 WV12:_12 WV13:_13 WV15:_15 WV22:_22 WV28:_28 ENV:Environment ENV3:Environment3 ENV5:Environment5 ENV8:Environment8 ENV10:Environment10 ENV15:Environment15 ENVOPT:EnvironmentOptions ENVOPT6:EnvironmentOptions6 PROCESSES:ProcessInfoCollection PROCESS:ProcessInfo OPTS:ControllerOptions CTRL:Controller CTRL2:Controller2 CTRL3:Controller3 COMP:CompositionController COMP3:CompositionController3 COMP4:CompositionController4 POINTER:PointerInfo SET:Settings SET3:Settings3 SET4:Settings4 SET5:Settings5 SET9:Settings9 MSGARGS:WebMessageReceivedEventArgs NAVARGS:NavigationStartingEventArgs DONEARGS:NavigationCompletedEventArgs NEWARGS:NewWindowRequestedEventArgs RESARGS:WebResourceRequestedEventArgs FAILARGS:ProcessFailedEventArgs REQ:WebResourceRequest HEADERS:HttpRequestHeaders DEFER:Deferral RECEIVER:DevToolsProtocolEventReceiver CDPARGS:DevToolsProtocolEventReceivedEventArgs CDPARGS2:DevToolsProtocolEventReceivedEventArgs2 FIND:Find FINDOPT:FindOptions PROFILE:Profile PROFILE2:Profile2 PROFILE4:Profile4 PROFILE6:Profile6 PROFILE8:Profile8 DLARGS:DownloadStartingEventArgs DL:DownloadOperation ASKARGS:PermissionRequestedEventArgs ASKARGS2:PermissionRequestedEventArgs2 ASKARGS3:PermissionRequestedEventArgs3 ASKED:PermissionSetting ASKEDLIST:PermissionSettingCollectionView FRAMEARGS:FrameCreatedEventArgs FRAME:Frame FRAME2:Frame2 FRAME3:Frame3 FRAME7:Frame7"
+
+struct Unknown { name: str, why: str }
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    try {
+        let header = std.sys.Fs.read_text(HEADER)?
+        let windows = std.sys.Fs.read_text("src\\windows\\slot_windows.blood")?
+        let used: std.BTreeMap<str, bool> = std.BTreeMap.new()
+        find_used("src", mut used)?
+        let out = "// Written by tools/slots.blood. Do not edit.\nnamespace slot\n\n"
+        let ids = std.Map<str, str>.new()
+        for (name, _) in used.entries_cloned() {
+            if windows.contains("const $name:") { continue }
+            let value = value_of(header, name, mut ids)?
+            out.push("pub const $name: ${if value.starts_with("com") { "com.Id" } else { "u64" }} = $value\n")
+        }
+        std.sys.Fs.write("src\\windows\\slot.blood", std.bytes.of_str(out))?
+        0
+    } catch {
+        Unknown { name, why } => told("slot.$name: $why")
+        std.sys.IoError { path, .. } => told("Windows could not use $path. The build fetches the header.")
+        std.Malformed { .. } => told("One of the files is not text")
+    }
+}
+fn told(why: str) -> u8 needs { std.sys.Stdio } {
+    let _ = try std.sys.Stdio.write_err_bytes("$why\n")
+    1
+}
+
+/// Every `slot.NAME` in the sources.
+fn find_used(folder: str, mut used: std.BTreeMap<str, bool>) needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    for e in std.sys.Fs.list(folder)? {
+        let path = "$folder\\${e.name}"
+        if e.kind == .Dir {
+            find_used(path, mut used)?
+            continue
+        }
+        if !path.ends_with(".blood") { continue }
+        let text = std.sys.Fs.read_text(path)?
+        for part in text.split("slot.") {
+            let n: u64 = 0
+            while n < part.len() && is_of_name(part.byte(n)) { n += 1 }
+            if n > 0 && part[0..n].contains("_") { let _ = used.insert(part[0..n].clone(), true) }
+        }
+    }
+}
+fn is_of_name(c: u8) -> bool { (c >= 65 && c <= 90) || (c >= 48 && c <= 57) || c == 95 }
+
+fn value_of(header: str, name: str, mut ids: std.Map<str, str>) -> str fails { Unknown } {
+    // The id of a handler, by its own name: `slot.ID_FOCUS_CHANGED_EVENT_HANDLER`.
+    if name.starts_with("ID_") {
+        if ids.is_empty() { read_handlers(header, mut ids) }
+        let id = ids.get_cloned_str(name[3..]) ?? fail Unknown { name: name.clone(), why: "no such handler" }
+        return words(id)
+    }
+    let cut = name.find("_") ?? 0
+    let method = name[cut + 1..]
+    let end = ""
+    let is_known = false
+    for p in PREFIXES.split(" ") {
+        if p.starts_with("${name[0..cut]}:") {
+            end = p[cut + 1..].clone()
+            is_known = true
+        }
+    }
+    if !is_known { fail Unknown { name: name.clone(), why: "no interface has this prefix" } }
+    if method == "ID" {
+        let at = header.find("\n    ICoreWebView2$end : public ") ?? fail Unknown { name: name.clone(), why: "the header does not have it" }
+        // The line above says `MIDL_INTERFACE("...")`.
+        let before = header[at - 60..at]
+        let from = (before.find("(\"") ?? 0) + 2
+        return words(before[from..from + 36])
+    }
+    let at = header.find("typedef struct ICoreWebView2${end}Vtbl") ?? fail Unknown { name: name.clone(), why: "the header does not have it" }
+    let table = header[at..at + (header[at..].find("END_INTERFACE") ?? 0)].clone()
+    let n: u64 = 0
+    for line in table.split("STDMETHODCALLTYPE *") {
+        // The first one is what stands before the methods.
+        if n > 0 && upper(line[0..line.find(" ") ?? 0]) == method { return "${n - 1}" }
+        n += 1
+    }
+    fail Unknown { name: name.clone(), why: "ICoreWebView2$end has no such method" }
+}
+/// `get_IsVisible` is IS_VISIBLE here, and `put_IsVisible` SET_IS_VISIBLE.
+fn upper(method: str) -> str {
+    let name = if method.starts_with("get_") { method[4..].clone() } else if method.starts_with("put_") { "Set${method[4..]}" } else { method.clone() }
+    let out = ""
+    for i in 0..name.len() {
+        let c = name.byte(i)
+        let is_big = c >= 65 && c <= 90
+        if is_big && i > 0 {
+            let last = name.byte(i - 1)
+            let is_word_next = i + 1 < name.len() && name.byte(i + 1) >= 97
+            let was_big = last >= 65 && last <= 90
+            if last != 95 && (!was_big || is_word_next) { out.push("_") }
+        }
+        out.push(name[i..i + 1])
+    }
+    std.text.upper(out)
+}
+/// The ids of all handlers, by their names.
+fn read_handlers(header: str, mut ids: std.Map<str, str>) {
+    for part in header.split("MIDL_INTERFACE(\"") {
+        let from = (part.find("ICoreWebView2") ?? continue) + 13
+        let rest = part[from..]
+        let name = rest[0..rest.find(" ") ?? 0]
+        if from < 80 && name.ends_with("Handler") { ids.insert(upper(name), part[0..36].clone()) }
+    }
+}
+/// The sixteen bytes as two numbers, the way they lie in memory.
+fn words(id: str) -> str {
+    let hex = id.replace("-", "")
+    let lo = part(hex, 0, 8) | (part(hex, 8, 12) << 32) | (part(hex, 12, 16) << 48)
+    let hi: u64 = 0
+    for i in 0..8u64 { hi |= part(hex, 16 + i * 2, 18 + i * 2) << (i * 8) }
+    "com.Id { lo: $lo, hi: $hi }"
+}
+fn part(hex: str, from: u64, to: u64) -> u64 { std.num.parse_u64_radix(hex[from..to], 16) ?? 0 }

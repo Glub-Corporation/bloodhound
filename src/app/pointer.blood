@@ -1,0 +1,190 @@
+/// Touch and pen. Windows tells us about each finger and the pen; the view under it gets the same, as Microsoft's
+/// WebView2 sample does it. Nothing is left for Windows to turn into mouse messages, so a tap never clicks twice.
+namespace pointer
+
+const UPDATE: u32 = 0x245
+const DOWN: u32 = 0x246
+const UP: u32 = 0x247
+const ENTER: u32 = 0x249
+const LEAVE: u32 = 0x24A
+const CAPTURECHANGED: u32 = 0x24C
+pub fn is_one(message: u32) -> bool {
+    match message {
+        UPDATE | DOWN | UP | ENTER | LEAVE | CAPTURECHANGED => true
+        _ => false
+    }
+}
+
+const TOUCH: u32 = 2
+const PEN: u32 = 3
+
+/// What Windows knows about one finger or pen at this moment, in screen pixels: its POINTER_TOUCH_INFO or
+/// POINTER_PEN_INFO as it is, in words of 32 bits, and the rectangles of the device and the display after that.
+pub struct Contact { words: Vec<u32>, device: win.Rect, display: win.Rect }
+// Where things are in it. The last ones mean something else for touch than for a pen.
+const KIND: u64 = 0
+const ID: u64 = 1
+const FRAME: u64 = 2
+const FLAGS: u64 = 3
+const DEVICE: u64 = 4
+const PIXEL: u64 = 8
+const HIMETRIC: u64 = 10
+const PIXEL_RAW: u64 = 12
+const HIMETRIC_RAW: u64 = 14
+const TIME: u64 = 16
+const HISTORY: u64 = 17
+const INPUT: u64 = 18
+const KEYS: u64 = 19
+const COUNTER: u64 = 20
+const BUTTON: u64 = 22
+const EXTRA: u64 = 24
+const WORDS: u64 = 36
+
+/// A finger or pen that a view has been told about. While it is down, that view keeps it, wherever it goes.
+pub struct Held { view: u32, down: bool, last: Contact }
+pub struct State {
+    held: Map<u32, Held>
+    /// Fingers of the self-test, which Windows knows nothing about.
+    pretended: Map<u32, Contact>
+}
+pub fn new_state() -> State { State { held: Map.new(), pretended: Map.new() } }
+
+fn read(a: glub.App, id: u32) -> Option<Contact> needs { win.Win } {
+    if a.log != 0 {
+        let pretended = glub.peek(a) { c => c.pointers.pretended.lookup(id) }
+        if pretended.is_some() { return pretended }
+    }
+    let kind: u32 = 1
+    if win.Win.pointer_type(id, mut kind) == 0 { return .None }
+    let words: Vec<u32> = Vec.filled(WORDS, 0)
+    let known = match kind {
+        TOUCH => win.Win.pointer_touch(id, mut words)
+        PEN => win.Win.pointer_pen(id, mut words)
+        // The mouse has its own messages.
+        _ => 0
+    }
+    if known == 0 { return .None }
+    let device = win.EMPTY
+    let display = win.EMPTY
+    let _ = win.Win.pointer_rects(words[DEVICE].to_u64() | (words[DEVICE + 1].to_u64() << 32), mut device, mut display)
+    .Some(Contact { words, device, display })
+}
+
+fn held(a: glub.App, id: u32) -> Option<Held> { glub.peek(a) { c => c.pointers.held.lookup(id) } }
+fn forget(a: glub.App, id: u32) { glub.edit(a) { mut c => { let _ = c.pointers.held.remove(id) } } }
+
+/// Returns false when the message is not about touch or a pen, so Windows should handle it.
+pub fn on_message(a: glub.App, message: u32, w: u64) -> bool needs { std.Unsafe, win.Win } {
+    let id = (w & 0xffff).to_u32()
+    let before = held(a, id)
+    if message == CAPTURECHANGED {
+        // Taken away in the middle. No end follows, and a finger the page still counts would turn the next scroll
+        // into a pinch.
+        let .Some(h) = before else { return false }
+        forget(a, id)
+        if h.down { send(a, h.view, UP, ended(h.last)) }
+        send(a, h.view, LEAVE, ended(h.last))
+        return true
+    }
+    let .Some(c) = read(a, id) else { return before.is_some() }
+    if message == LEAVE {
+        forget(a, id)
+        if before is .Some(h) { send(a, h.view, message, c) }
+        return true
+    }
+    let is_down = if before is .Some(h) { h.down } else { false }
+    let to = glub.view_at(a, in_window(a, point_at(c, PIXEL)))
+    if before is .Some(h) { if h.down { to = h.view } }
+    let is_new = true
+    if before is .Some(h) {
+        is_new = h.view != to
+        if is_new { send(a, h.view, LEAVE, c) }
+    }
+    if is_new && message != ENTER { send(a, to, ENTER, c) }
+    let down = match message {
+        DOWN => true
+        UP => false
+        _ => is_down
+    }
+    glub.edit(a) { mut s => s.pointers.held.insert(id, Held { view: to, down, last: c.clone() }) }
+    if message == DOWN && to != glub.SHELL { page.emit(a, to, .Pressed) }
+    send(a, to, message, c)
+    true
+}
+
+/// Not touching any more, just up, and by no choice of the user.
+fn ended(c: Contact) -> Contact {
+    let words = c.words.clone()
+    words[FLAGS] = (words[FLAGS] & ~0x30004) | 0x48000
+    Contact { words, device: c.device, display: c.display }
+}
+fn point_at(c: Contact, at: u64) -> win.Point { win.Point { x: c.words[at].to_i32(), y: c.words[at + 1].to_i32() } }
+fn in_window(a: glub.App, p: win.Point) -> win.Point needs { win.Win } {
+    let q = p
+    let _ = win.Win.to_client(a.hwnd, mut q)
+    q
+}
+
+fn send(a: glub.App, to: u32, message: u32, c: Contact) needs { std.Unsafe, win.Win } {
+    if to == glub.SHELL && a.layer != 0 {
+        match message {
+            DOWN | UPDATE if c.words[FLAGS] & 4 != 0 => drive.on_touch(a, true, in_window(a, point_at(c, PIXEL)))
+            // Not when it was taken away.
+            UP if c.words[FLAGS] & 0x8000 == 0 => drive.on_touch(a, false, in_window(a, point_at(c, PIXEL)))
+            UP | LEAVE => drive.on_touch_lost(a)
+            _ => {}
+        }
+        return
+    }
+    let .Some(v) = view.find(a, to) else { return }
+    let info = describe(a, to, c)
+    let _ = com.call2(v.comp, slot.COMP_SEND_POINTER_INPUT, message.to_u64(), info)
+    com.release(info)
+}
+fn describe(a: glub.App, to: u32, c: Contact) -> u64 needs { std.Unsafe, win.Win } {
+    let env = com.query(glub.env(a), slot.ENV3_ID)
+    let p = com.object(env, slot.ENV3_CREATE_CORE_WEB_VIEW2_POINTER_INFO)
+    com.release(env)
+    let w = c.words
+    put(p, slot.POINTER_SET_POINTER_KIND, w[KIND])
+    put(p, slot.POINTER_SET_POINTER_ID, w[ID])
+    put(p, slot.POINTER_SET_FRAME_ID, w[FRAME])
+    put(p, slot.POINTER_SET_POINTER_FLAGS, w[FLAGS])
+    let _ = com.call_rect(p, slot.POINTER_SET_POINTER_DEVICE_RECT, c.device)
+    let _ = com.call_rect(p, slot.POINTER_SET_DISPLAY_RECT, c.display)
+    // The last two are in another unit, moved by the same pixels all the same: the engine's own helper does this too.
+    let _ = com.call1(p, slot.POINTER_SET_PIXEL_LOCATION, spot(a, to, point_at(c, PIXEL)))
+    let _ = com.call1(p, slot.POINTER_SET_PIXEL_LOCATION_RAW, spot(a, to, point_at(c, PIXEL_RAW)))
+    let _ = com.call1(p, slot.POINTER_SET_HIMETRIC_LOCATION, spot(a, to, point_at(c, HIMETRIC)))
+    let _ = com.call1(p, slot.POINTER_SET_HIMETRIC_LOCATION_RAW, spot(a, to, point_at(c, HIMETRIC_RAW)))
+    put(p, slot.POINTER_SET_TIME, w[TIME])
+    put(p, slot.POINTER_SET_HISTORY_COUNT, w[HISTORY])
+    put(p, slot.POINTER_SET_INPUT_DATA, w[INPUT])
+    put(p, slot.POINTER_SET_KEY_STATES, w[KEYS])
+    let _ = com.call1(p, slot.POINTER_SET_PERFORMANCE_COUNT, w[COUNTER].to_u64() | (w[COUNTER + 1].to_u64() << 32))
+    put(p, slot.POINTER_SET_BUTTON_CHANGE_KIND, w[BUTTON])
+    if w[KIND] == PEN {
+        put(p, slot.POINTER_SET_PEN_FLAGS, w[EXTRA])
+        put(p, slot.POINTER_SET_PEN_MASK, w[EXTRA + 1])
+        put(p, slot.POINTER_SET_PEN_PRESSURE, w[EXTRA + 2])
+        put(p, slot.POINTER_SET_PEN_ROTATION, w[EXTRA + 3])
+        put(p, slot.POINTER_SET_PEN_TILT_X, w[EXTRA + 4])
+        put(p, slot.POINTER_SET_PEN_TILT_Y, w[EXTRA + 5])
+    } else {
+        put(p, slot.POINTER_SET_TOUCH_FLAGS, w[EXTRA])
+        put(p, slot.POINTER_SET_TOUCH_MASK, w[EXTRA + 1])
+        let _ = com.call_rect(p, slot.POINTER_SET_TOUCH_CONTACT, area(a, to, c, EXTRA + 2))
+        let _ = com.call_rect(p, slot.POINTER_SET_TOUCH_CONTACT_RAW, area(a, to, c, EXTRA + 6))
+        put(p, slot.POINTER_SET_TOUCH_ORIENTATION, w[EXTRA + 10])
+        put(p, slot.POINTER_SET_TOUCH_PRESSURE, w[EXTRA + 11])
+    }
+    p
+}
+fn put(p: u64, property: u64, value: u32) needs { std.Unsafe, win.Win } { let _ = com.call1(p, property, value.to_u64()) }
+fn moved(a: glub.App, to: u32, p: win.Point) -> win.Point needs { win.Win } { view.point(a, to, in_window(a, p)) }
+fn spot(a: glub.App, to: u32, p: win.Point) -> u64 needs { win.Win } { win.packed(moved(a, to, p)) }
+fn area(a: glub.App, to: u32, c: Contact, at: u64) -> win.Rect needs { win.Win } {
+    let from = moved(a, to, point_at(c, at))
+    let end = moved(a, to, point_at(c, at + 2))
+    win.Rect { left: from.x, top: from.y, right: end.x, bottom: end.y }
+}

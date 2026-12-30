@@ -1,0 +1,140 @@
+namespace placement_tests
+
+/// A Workspace with a page in each tile, named after its place: "a1" is the first of the first column.
+fn tiled(rows: Vec<u64>) -> trail.State {
+    let s = trail.new_state()
+    let columns: Vec<Vec<str>> = []
+    for c in 0..rows.len() {
+        let ids: Vec<str> = []
+        for r in 0..rows[c] {
+            let name = "abcdef"[c..c + 1].clone()
+            ids.push(samples.page(mut s, "https://$name${r + 1}.test", "$name${r + 1}", ""))
+        }
+        columns.push(ids)
+    }
+    s.tiles = samples.layout(columns)
+    s.active = s.roots.get_cloned(0) ?? ""
+    s
+}
+/// The titles with their places in percent, like "a1 0 0 50 100".
+fn say(s: trail.State, places: Vec<placement.Place>) -> str {
+    let out: Vec<str> = []
+    for p in places {
+        let title = if s.node(p.page) is .Some(n) { n.title.clone() } else { "?" }
+        let r = p.rect
+        out.push("$title ${pc(r.x)} ${pc(r.y)} ${pc(r.width)} ${pc(r.height)}")
+    }
+    std.text.join(out, ", ")
+}
+fn pc(x: f64) -> str { std.text.fmt_f64_fixed(x * 100.0, 1).replace(".0", "") }
+fn named(s: trail.State, title: str) -> str {
+    for n in s.nodes.values_view() { if n.title == title { return n.id.clone() } }
+    ""
+}
+/// Goes to the page with this title and gives what is on screen after that.
+fn go(mut s: trail.State, mut offset: u64, title: str) -> str {
+    samples.go_to(mut s, named(s, title))
+    let v = placement.view(s, false, offset, "")
+    offset = v.offset
+    say(s, v.places)
+}
+
+test "sizes are parts of the whole, and a weight that makes no sense counts as 1" {
+    let nan = 0.0 / 0.0
+    let s = placement.shares([2.0, 0.0, nan])
+    assert(s[0] == placement.Share { at: 0.0, size: 0.5 })
+    assert(s[1] == placement.Share { at: 0.5, size: 0.25 })
+    assert(s[2] == placement.Share { at: 0.75, size: 0.25 })
+    assert(placement.shares([1.0, 1.0 / 0.0])[1].size == 0.5)
+    assert(placement.shares([]).is_empty())
+}
+test "two columns share the width and the tiles of one column its height" {
+    let s = tiled([2, 1])
+    assert(say(s, placement.view(s, false, 0, "").places) == "a1 0 0 50 50, a2 0 50 50 50, b1 50 0 50 100")
+    let _ = s.tiles.columns.modify("tile-column-1") { mut c => c.width = 0.87 }
+    let _ = s.tiles.columns.modify("tile-column-2") { mut c => c.width = 1.13 }
+    let _ = s.tiles.panes.modify("tile-pane-2") { mut p => p.height = 3.0 }
+    assert(say(s, placement.view(s, false, 0, "").places) == "a1 0 0 43.5 25, a2 0 25 43.5 75, b1 43.5 0 56.5 100")
+}
+test "with more than two columns the view moves only when the active page would be off the screen" {
+    let s = tiled([1, 1, 1, 1])
+    let at: u64 = 0
+    assert(go(mut s, mut at, "c1") == "b1 0 0 50 100, c1 50 0 50 100")
+    assert(say(s, placement.view(s, false, at, "").beside) == "a1 -50 0 50 100, d1 100 0 50 100")
+    assert(go(mut s, mut at, "d1") == "c1 0 0 50 100, d1 50 0 50 100")
+    assert(go(mut s, mut at, "c1") == "c1 0 0 50 100, d1 50 0 50 100")
+    assert(go(mut s, mut at, "b1") == "b1 0 0 50 100, c1 50 0 50 100")
+    assert(go(mut s, mut at, "a1") == "a1 0 0 50 100, b1 50 0 50 100")
+    assert(go(mut s, mut at, "b1") == "a1 0 0 50 100, b1 50 0 50 100")
+    assert(go(mut s, mut at, "c1") == "b1 0 0 50 100, c1 50 0 50 100")
+    // Closing columns leaves no gap on the right.
+    let two = tiled([1, 1])
+    assert(placement.view(two, false, 3, "").offset == 0)
+}
+test "a column shows two tiles, from the active one down" {
+    let s = tiled([4])
+    let at: u64 = 0
+    assert(go(mut s, mut at, "a1") == "a1 0 0 100 50, a2 0 50 100 50")
+    assert(go(mut s, mut at, "a2") == "a2 0 0 100 50, a3 0 50 100 50")
+    assert(go(mut s, mut at, "a4") == "a3 0 0 100 50, a4 0 50 100 50")
+    assert(go(mut s, mut at, "a3") == "a3 0 0 100 50, a4 0 50 100 50")
+}
+test "the overview shows every tile and starts at the first column again" {
+    let s = tiled([3, 1, 1, 1])
+    samples.go_to(mut s, named(s, "d1"))
+    assert(placement.view(s, false, 0, "").offset == 2)
+    let v = placement.view(s, true, 2, "tile-pane-1")
+    assert(v.offset == 0)
+    assert(v.beside.is_empty())
+    let want = "a1 0 0 25 33.3, a2 0 33.3 25 33.3, a3 0 66.7 25 33.3, b1 25 0 25 100, c1 50 0 25 100, d1 75 0 25 100"
+    assert(say(s, v.places) == want)
+}
+test "a tile that fills the screen is there alone, until it is closed" {
+    let s = tiled([2, 1, 1])
+    let v = placement.view(s, false, 0, "tile-pane-2")
+    assert(say(s, v.places) == "a2 0 0 100 100")
+    assert(v.beside.is_empty())
+    assert(placement.view(s, false, 0, "tile-pane-9").places.len() == 3)
+}
+test "tiles without a page take no room" {
+    let s = tiled([2, 1, 1])
+    let _ = s.nodes.shift_remove(named(s, "a1"))
+    let _ = s.nodes.modify(named(s, "b1")) { mut n => n.is_folder = true }
+    samples.go_to(mut s, named(s, "c1"))
+    assert(say(s, placement.view(s, false, 0, "").places) == "a2 0 0 50 100, c1 50 0 50 100")
+}
+test "resizing is told which columns and tiles are on screen" {
+    let s = tiled([3, 1, 1])
+    let want: Vec<str> = ["tile-column-1", "tile-column-2", "tile-pane-1", "tile-pane-2", "tile-pane-4", "tile-pane-5"]
+    assert(placement.view(s, false, 0, "").shown == want)
+}
+test "without tiles the monitor picker shows the page in use" {
+    let s = tiled([1])
+    let v = placement.view(s, false, 0, "")
+    assert(placement.preview(s, v) == v.places)
+    s.tiles = trail.Layout {}
+    let empty = placement.view(s, false, 0, "")
+    assert(empty.places.is_empty())
+    assert(say(s, placement.preview(s, empty)) == "a1 0 0 100 100")
+    s.active = ""
+    assert(placement.preview(s, empty).is_empty())
+}
+test "monitors are drawn to scale, with this window on them" {
+    let left = placement.Rect { x: -1920.0, y: 0.0, width: 1920.0, height: 1080.0 }
+    let right = placement.Rect { x: 0.0, y: 0.0, width: 1920.0, height: 1080.0 }
+    let p = placement.monitors([
+        placement.Display {
+            id: 1, bounds: left
+            work: placement.Rect { x: -1920.0, y: 0.0, width: 1920.0, height: 1040.0 }
+            preview: placement.Rect { x: -1760.0, y: 90.0, width: 1600.0, height: 900.0 }
+        }
+        placement.Display { id: 2, bounds: right, work: right, preview: right }
+    ])
+    assert(p.width == 1080.0 && p.height == 303.75)
+    assert(p.displays[0].bounds.x == 0.0 && p.displays[0].bounds.width == 540.0)
+    assert(p.displays[1].bounds.x == 540.0 && p.displays[1].bounds.width == 540.0)
+    assert(pc(p.displays[0].preview.x) == "8.3")
+    assert(pc(p.displays[0].work.height) == "96.3")
+    assert(p.displays[1].preview == placement.Rect {})
+    assert(placement.monitors([]) == placement.Picker {})
+}

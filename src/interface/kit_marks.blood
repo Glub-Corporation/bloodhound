@@ -1,0 +1,143 @@
+/// Light and letters that the drawing of Blood does not have by itself.
+namespace kit
+
+/// The heaviest letters, for the small capitals over keys and lists.
+pub const FACE_BLACK: u8 = 18
+
+fn to_light(x: f64) -> f64 { if x <= 0.04045 { x / 12.92 } else { std.f64.pow((x + 0.055) / 1.055, 2.4) } }
+fn from_light(x: f64) -> f64 { if x <= 0.0031308 { x * 12.92 } else { 1.055 * std.f64.pow(x, 1.0 / 2.4) - 0.055 } }
+/// As if `c` had this opacity over `base` in a browser. See `through`: `ui.Style.opacity` leaves more of a light color.
+fn faded(c: ui.Color, base: u32, share: f64) -> ui.Color {
+    if c.a == 0.0 { return c }
+    let part: [f32; 3] = [c.r, c.g, c.b]
+    for i in 0..3u64 {
+        let b = ((base >> (16 - i.to_u32() * 8)) & 0xff).to_f64() / 255.0
+        part[i] = to_light(b * (1.0 - share) + from_light(part[i].to_f64()) * share).to_f32()
+    }
+    ui.Color { r: part[0], g: part[1], b: part[2], a: 1.0 }
+}
+/// `rgb` drawn over `base` with this `alpha`, so that it comes out as a browser would show it. Without a base it is for
+/// what lies over the pages.
+// Blood adds light, but Windows lays the interface over the pages by mixing the numbers of the colors, as a browser does.
+pub fn through(rgb: u32, alpha: f32, base: u32 = 0) -> ui.Color {
+    let share = alpha.to_f64()
+    if share <= 0.0 { return ui.Color.clear() }
+    let want: [f64; 3] = [0.0, 0.0, 0.0]
+    let under: [f64; 3] = [0.0, 0.0, 0.0]
+    let most = share
+    for i in 0..3u64 {
+        let shift = 16 - i.to_u32() * 8
+        let b = ((base >> shift) & 0xff).to_f64() / 255.0
+        let c = ((rgb >> shift) & 0xff).to_f64() / 255.0
+        want[i] = to_light(b * (1.0 - share) + c * share)
+        under[i] = to_light(b)
+        // More of it where even the darkest or the brightest color would not be enough.
+        if want[i] < under[i] { most = std.num.max(most, 1.0 - want[i] / under[i]) }
+        else if under[i] < 1.0 { most = std.num.max(most, (want[i] - under[i]) / (1.0 - under[i])) }
+    }
+    let part: [f32; 3] = [0.0, 0.0, 0.0]
+    for i in 0..3u64 { part[i] = std.num.clamp((want[i] - under[i] * (1.0 - most)) / most, 0.0, 1.0).to_f32() }
+    ui.Color { r: part[0], g: part[1], b: part[2], a: most.to_f32() }
+}
+
+/// A glow around `at`, a part of the open group. It has to come before anything inside the group. `lights` are the blur
+/// and the strength of each, as in a style sheet, and `from` is where it starts, outside of `at`.
+// The shadows of Blood are only black.
+pub fn glow<Msg>(mut v: ui.View<Msg>, at: ui.Rect, radius: f32, rgb: u32, lights: [[f32; 2]], from: f32 = 0.0,
+    base: u32 = 0) {
+    let reach: f32 = 0.0
+    for x in lights { reach = std.num.max(reach, x[0]) }
+    let step: f32 = 2.0
+    let out = from + step
+    while out < from + reach {
+        let sum: f32 = 0.0
+        for x in lights { sum += x[1] * fade(out - from - step / 2.0, x[0] / 2.0) }
+        if sum < 0.003 { return }
+        let ring = ui.Rect.new(at.x - out, at.y - out, at.w + out * 2.0, at.h + out * 2.0)
+        let _ = v.paint_rect(ui.PaintRect { at: ring, fill: ui.Color.clear(), radius: radius + out, border_w: step,
+            border_color: through(rgb, sum, base) })
+        out += step
+    }
+}
+/// A round light on the open group, with its middle at `x` and `y`. It gets weaker evenly and ends `far` away. It has to
+/// come before anything inside the group.
+pub fn spot<Msg>(mut v: ui.View<Msg>, x: f32, y: f32, far: f32, rgb: u32, strength: f32, base: u32) {
+    // Narrow enough that no edge between two of them can be seen.
+    let step: f32 = 8.0
+    let from: f32 = 0.0
+    while from + step <= far {
+        let out = from + step
+        let ink = through(rgb, strength * (1.0 - (from + step / 2.0) / far), base)
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x - out, y - out, out * 2.0, out * 2.0), fill: ui.Color.clear(),
+            radius: out, border_w: step, border_color: ink })
+        from = out
+    }
+}
+/// What `body` draws, with a dark shadow of this blur, this far down and this strong. For what is not much higher than the
+/// blur is wide: with a shadow of its own it would show seams, and be too dark close to its edges.
+// Blood has the exact shadow only for a part without round corners. This one is small enough to stay behind the round ones.
+@inline
+pub fn shaded<Msg>(mut v: ui.View<Msg>, shadow: [f32; 3], is_over: bool, body: |mut ui.View<Msg>| -> ()) {
+    let dark = v.style(ui.Style { shadow_blur: shadow[0], shadow_dy: shadow[1], shadow_alpha: shadow[2], overlay: is_over, blocks_input: false })
+    v.stack("shaded", ui.Box { w: .Hug, h: .Hug }) { mut v =>
+        v.col("behind", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.all(4.0) }) { mut v => v.rect("dark", ui.Box { w: .Fill, h: .Fill, style: dark }) }
+        v.decorative()
+        body(mut v)
+    }
+}
+/// How much of a blurred edge is left this far outside of it: half of it at the edge itself.
+fn fade(far: f32, spread: f32) -> f32 {
+    // Close enough to the curve of Gauss, whose table a program this small does without.
+    let x = far / (spread * 1.41421)
+    let t = 1.0 / (1.0 + 0.47047 * x)
+    0.5 * t * (0.3480242 + t * (0.7478556 * t - 0.0958798)) * std.f32.exp(0.0 - x * x)
+}
+/// A rounded line with nothing in it, `out` outside of `at`.
+pub fn outline<Msg>(mut v: ui.View<Msg>, at: ui.Rect, out: f32, wide: f32, radius: f32, ink: ui.Color) {
+    let all = ui.Rect.new(at.x - out, at.y - out, at.w + out * 2.0, at.h + out * 2.0)
+    let _ = v.paint_rect(ui.PaintRect { at: all, fill: ui.Color.clear(), radius: std.num.max(radius + out, 0.0),
+        border_w: wide,
+        border_color: ink })
+}
+
+/// The look of the selected card of an overview: a ring with a glow, around `at`. `base` is what it lies on.
+pub fn chosen<Msg>(mut v: ui.View<Msg>, at: ui.Rect, radius: f32, l: theme.Look, base: u32) {
+    glow(mut v, at, radius, l.accent, [[30.0, 0.18]], 5.0, base)
+    outline(mut v, at, 10.0, 4.0, radius, over(base, l.accent, 0.17))
+    outline(mut v, at, 6.0, 1.0, radius, color(l.canvas))
+    outline(mut v, at, 5.0, 3.0, radius, color(l.accent))
+}
+
+/// How wide `caps` are.
+pub fn caps_width<Msg>(mut v: ui.View<Msg>, text: str, size: f32, apart: f32, face: u8 = ui.FACE_BOLD) -> f32 {
+    let w: f32 = 0.0
+    for u in text.upper().chars() { w += v.measure_text(std.text.from_scalar(u), ui.Font.sized(size, face)) + apart }
+    w
+}
+/// Small capitals with `apart` between them. `text` is written as it is read out.
+// One mark for each letter, because Blood spaces letters only on Android.
+pub fn caps<Msg>(mut v: ui.View<Msg>, id: str, text: str, ink: ui.Color, size: f32, apart: f32, face: u8 = ui.FACE_BOLD,
+    high: f32 = 16.0) {
+    let font = ui.Font.sized(size, face)
+    let w = caps_width(mut v, text, size, apart, face)
+    v.row(id, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: high } }) { mut v =>
+        let x: f32 = 0.0
+        for u in text.upper().chars() {
+            let one = std.text.from_scalar(u)
+            let wide = v.measure_text(one, font)
+            let _ = v.paint_text(one, ui.PaintText { at: ui.Rect.new(x, 0.0, wide + 2.0, high), color: ink, font })
+            x += wide + apart
+        }
+    }
+    v.describe_label(text)
+}
+
+/// Puts one thing at a place of its own in a part that fills the window.
+@inline
+pub fn placed<Msg>(mut v: ui.View<Msg>, id: str, at: ui.Rect, body: |mut ui.View<Msg>| -> ()) {
+    let around = v.open_col(id, ui.Box { pad: ui.Insets { left: at.x, top: at.y, right: 0.0, bottom: 0.0 } })
+    defer v.end(move around)
+    let inside = v.open_stack("in", ui.Box { w: .Fixed { pt: at.w }, h: .Fixed { pt: at.h } })
+    defer v.end(move inside)
+    body(mut v)
+}

@@ -1,0 +1,88 @@
+namespace muted_tests
+
+/// One page in one tile.
+fn start() -> trail.State {
+    let s = trail.new_state()
+    s.tiles = samples.layout([[samples.page(mut s, "https://one.test/", "One", "")]])
+    s.active = "trail-1"
+    s
+}
+fn show(mut s: trail.State, page: str) { let _ = s.tiles.panes.modify("tile-pane-1") { mut p => p.page = page.clone() } }
+fn begin(s: trail.State) -> muted.State {
+    let m = muted.new_state()
+    muted.follow(mut m, s, muted.NORMAL)
+    m
+}
+
+test "it stays with the tile when a link opens the next page in it" {
+    let s = start()
+    let m = begin(s)
+    assert(muted.toggle(mut m, "trail-1"))
+    let two = samples.page(mut s, "https://two.test/", "Two", "trail-1")
+    show(mut s, two)
+    muted.follow(mut m, s, muted.NORMAL)
+    assert(m.ids.contains(two))
+
+    // Going back and forth does not undo a choice.
+    assert(!muted.toggle(mut m, two))
+    for page in ["trail-1", two.clone()] {
+        show(mut s, page)
+        muted.follow(mut m, s, muted.NORMAL)
+    }
+    assert(m.ids.contains("trail-1") && !m.ids.contains(two))
+}
+test "it does not reach a new tile, or another branch in the same one" {
+    let s = start()
+    let m = begin(s)
+    let _ = muted.toggle(mut m, "trail-1")
+    let two = samples.page(mut s, "https://two.test/", "Two", "trail-1")
+    s.tiles = samples.layout([["trail-1"], [two.clone()]])
+    muted.follow(mut m, s, muted.NORMAL)
+    assert(!m.ids.contains(two))
+    let three = samples.page(mut s, "https://three.test/", "Three", "")
+    show(mut s, three)
+    muted.follow(mut m, s, muted.NORMAL)
+    assert(!m.ids.contains(three) && m.ids.len() == 1)
+}
+test "private and normal pages are apart, and the private ones are forgotten" {
+    let s = start()
+    let m = begin(s)
+    let _ = muted.toggle(mut m, "trail-1")
+    muted.follow(mut m, s, "private-1")
+    assert(m.ids.is_empty())
+    let _ = muted.toggle(mut m, "trail-9")
+    muted.follow(mut m, s, muted.NORMAL)
+    assert(m.ids.contains("trail-1") && !m.ids.contains("trail-9"))
+    muted.follow(mut m, s, "private-2")
+    assert(m.ids.is_empty())
+}
+test "the others that play are muted, and brought back" {
+    let s = start()
+    let m = begin(s)
+    let _ = muted.toggle(mut m, "text")
+    let sounds: Vec<muted.Sound> = [
+        muted.Sound { page: "here", is_playing: true }
+        muted.Sound { page: "music", is_playing: true }
+        muted.Sound { page: "text", is_playing: false }
+    ]
+    assert(muted.toggle_others(mut m, "here", sounds) == muted.Answer { count: 1, is_muted: true })
+    assert(m.ids.len() == 2 && m.ids.contains("music"))
+    assert(muted.toggle_others(mut m, "here", sounds) == muted.Answer { count: 1, is_muted: false })
+    // Muted by itself, so it stays.
+    assert(m.ids.len() == 1 && m.ids.contains("text"))
+    assert(muted.toggle_others(mut m, "music", [sounds[0].clone()]) == muted.Answer { count: 1, is_muted: true })
+    // With only the page itself left to bring back, nothing happens.
+    assert(muted.toggle_others(mut m, "here", []) == muted.Answer { count: 0, is_muted: false })
+    assert(m.ids.contains("here"))
+}
+test "the next page in a tile that was muted with the others comes back with them" {
+    let s = start()
+    let m = begin(s)
+    let _ = muted.toggle_others(mut m, "here", [muted.Sound { page: "trail-1", is_playing: true }])
+    let two = samples.page(mut s, "https://two.test/", "Two", "trail-1")
+    show(mut s, two)
+    muted.follow(mut m, s, muted.NORMAL)
+    assert(m.ids.contains(two))
+    let _ = muted.toggle_others(mut m, "here", [])
+    assert(m.ids.is_empty())
+}

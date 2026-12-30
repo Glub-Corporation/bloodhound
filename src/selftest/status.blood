@@ -1,0 +1,416 @@
+/// `status`: what a tile says about its page, tried on local pages.
+namespace glub.selftest
+
+/// How many parts of the picture have this name.
+fn Test.named(t: Test, name: str) -> u64 {
+    layer.peek(t.a) { l =>
+        let bytes = l.scene.slab.v.decl.bytes.view_of()
+        let n: u64 = 0
+        for m in l.scene.slab.v.decl.marks {
+            if m.extra == ui.engine.MARK_LABEL && std.text.from_utf8_lossy(bytes[m.value_at.to_u64()..(m.value_at + m.value_len).to_u64()]) == name { n += 1 }
+        }
+        n
+    }
+}
+fn Test.loadings(t: Test) -> u64 { t.named(page_status.LOADING) }
+/// What lies over the page of the tile in use: "muted", "link" or a part of one of them.
+fn status_part(s: face.State, part: str) -> ui.Id {
+    let at = ui.Id.root().child("glub").child("tiles").child("tile-${s.page()}").child("in").child("status")
+    for name in part.split("/") { at = at.child(name) }
+    at
+}
+/// Where that is, in the measure of the interface, and what it says. None when it is not there.
+fn Test.over_page(t: Test, part: str) -> Option<(ui.Rect, str)> {
+    layer.peek(t.a) { l =>
+        let id = status_part(l.state, part)
+        let .Some(i) = l.scene.slab.v.decl.find(id) else { return .None }
+        .Some((l.scene.rect_of(id) ?? ui.Rect.zero(), words_in(l.scene, i.to_u64(), l.scene.slab.v.decl.end[i.to_u64()].to_u64()).trim().clone()))
+    }
+}
+fn Test.tile_in_use(t: Test) -> ui.Rect {
+    t.state { s =>
+        for x in s.tiles { if x.is_active { return ui.Rect.new(x.x, x.y, x.w, x.h) } }
+        ui.Rect.zero()
+    }
+}
+fn is_within(a: ui.Rect, b: ui.Rect) -> bool { a.x >= b.x && a.y >= b.y && a.x + a.w <= b.x + b.w && a.y + a.h <= b.y + b.h }
+
+fn status_page(path: str) -> str {
+    let end = path.find("?") ?? path.len()
+    match path[8..end] {
+        "slow" => "<!doctype html><title>Slow</title><h1>Slow page</h1>"
+        "links" => link_page()
+        "sound" => PAGE_SOUND
+        "find" => {
+            let out = "<!doctype html><title>Find</title>"
+            for n in 1..13u64 { out.push("<p style='margin:0 0 150px'>Paragraph $n is about a pony.</p>") }
+            out
+        }
+        "heavy" => "<!doctype html><title>Heavy</title><h1>Waiting for a picture</h1><img src='/status/slow?6000'>"
+        _ => "<!doctype html><title>Status</title><h1>Status</h1>"
+    }
+}
+/// How long the server thinks about it: `/status/slow?2500`.
+fn slowness(path: str) -> u64 {
+    if !path.starts_with("/status/slow") { return 0 }
+    let n = query_of(path).split("&")
+    if n.is_empty() { 0 } else { (std.num.parse_i64(n[0]) ?? 0).to_u64() }
+}
+fn repeated(s: str, n: u64) -> str {
+    let out = ""
+    for _ in 0..n { out.push(s) }
+    out
+}
+fn link_page() -> str {
+    let links: Vec<str> = ["https://example.com/plain?a=b c#d", "https://example.com/${repeated("very-long/", 300)}end", "https://google.com@evil.example/x", "https://accounts.google.com.${repeated("sub.", 30)}evil.example/x",
+        "https://аррӏе.com/", "https://münchen.de/straße?q=ü", "javascript:void(0)", "mailto:a@b.c", "http://a.localhost/%E2%80%AEmoc.knab", "https://bank.com${repeated("a", 5000)}@evil.example/"]
+    let out = "<!doctype html><meta charset=utf-8><title>Links</title>"
+    for i in 0..links.len() { out.push("<a style='position:absolute;left:20px;top:${20 + i * 40}px' href='${links[i]}'>link number $i</a>") }
+    out
+}
+
+pub fn Test.page_status(mut t: Test) needs { std.Unsafe, win.Win, Os } {
+    let first = t.start_page("/keys?first")
+    // Never touch the real Downloads folder.
+    let folder = files.join(t.dir, "status-downloads")
+    files.make_dirs(folder)
+    let profile = profile_of(first)
+    let _ = com.put_text(profile, slot.PROFILE_SET_DEFAULT_DOWNLOAD_FOLDER_PATH, folder)
+    com.release(profile)
+    t.loading_shown()
+    t.loading_ends()
+    t.link_address()
+    t.find_count()
+    t.muting()
+}
+
+// ---------- loading ----------
+/// Enter an address without waiting for its page.
+fn Test.enter_address(t: Test, url: str) needs { std.Unsafe, win.Win, Os } {
+    t.hold([VK_CONTROL], 0x4C) // Ctrl+L
+    let _ = t.until_typing()
+    t.hold([VK_CONTROL], 0x41)
+    t.type_text(url)
+    t.key(0x0D)
+}
+fn Test.starts_loading(t: Test, ms: u64) -> bool needs { std.Unsafe, win.Win, Os } { t.wait(ms) { => t.loadings() == 1 } }
+fn Test.stops_loading(t: Test, ms: u64) -> bool needs { std.Unsafe, win.Win, Os } { t.wait(ms) { => t.loadings() == 0 } }
+fn Test.crash(t: Test, v: view.View) needs { std.Unsafe, win.Win } { page.cdp(t.a, v.wv, "", "Page.crash", "{}", .Nothing) }
+
+fn Test.loading_shown(mut t: Test) needs { std.Unsafe, win.Win, Os } {
+    let p = t.open("/status/ready")
+    let before = t.rect(p)
+    // On a busy PC even this page can take long enough to show it, and then it should.
+    let quiet = false
+    for _ in 0..3u64 {
+        if !quiet {
+            t.key(0x52) // r
+            quiet = !t.starts_loading(900)
+        }
+    }
+    t.check("a page that is ready at once shows no loading", quiet, "${t.loadings()}")
+
+    t.enter_address(t.url("/status/slow?2500"))
+    let on = t.starts_loading(2000)
+    t.idle(300)
+    t.shot("status-1-loading")
+    t.check("a slow page shows that it is loading, and the page does not move", on && t.rect(p) == before, "$on ${show_rect(before)} ${show_rect(t.rect(p))}")
+    let over = glub.target_at(t.a, win.Point { x: before.left + 40, y: before.top + 1 })
+    t.check("the mouse still goes to the page", over == p.id, "$over")
+    let off = t.stops_loading(5000)
+    t.check("it ends when the page is there", off && t.page("/status/slow?2500").is_some(), "$off")
+
+    // The first page ends after the second has started, and must not end it.
+    t.enter_address(t.url("/status/slow?9000"))
+    let _ = t.starts_loading(2000)
+    t.enter_address(t.url("/status/slow?2600&second"))
+    t.idle(700)
+    let still = t.loadings()
+    let ended = t.stops_loading(5000)
+    t.check("a replaced page goes on loading, and ends with the new one", still == 1 && ended && t.page("&second").is_some(), "$still $ended")
+}
+
+fn Test.loading_ends(mut t: Test) needs { std.Unsafe, win.Win, Os } {
+    let p = t.expect_page("&second")
+    t.enter_address(t.url("/status/heavy?esc"))
+    let on = t.starts_loading(2500)
+    t.key(0x1B)
+    let off = t.stops_loading(1500)
+    t.check("Escape stops a page that is half there", on && off && t.page("/status/heavy").is_some(), "$on $off")
+    t.enter_address(t.url("/status/slow?9001"))
+    let waits = t.starts_loading(2500)
+    t.key(0x1B)
+    let stopped = t.stops_loading(1500)
+    t.check("Escape stops a page that has not answered", waits && stopped, "$waits $stopped")
+    t.key(0x52)
+    t.idle(700)
+    t.key(0x1B)
+    t.idle(300)
+
+    t.enter_address(t.url("/status/nothing"))
+    t.idle(1500)
+    t.check("an answer without a page ends", t.stops_loading(1500), "")
+    t.offer("/status/file.bin", Vec.filled(4000, 7), "")
+    t.enter_address(t.url("/status/file.bin"))
+    t.idle(1500)
+    t.check("a download ends it", t.stops_loading(1500), "")
+    t.key(0x1B)
+    t.enter_address("http://127.0.0.1:1/")
+    t.idle(3500)
+    t.check("a site that cannot be reached ends", t.stops_loading(1500), "")
+
+    t.enter_address(t.url("/status/heavy?crash"))
+    let begins = t.starts_loading(2500)
+    t.crash(p)
+    let again = t.wait(4000) { => t.pages_hit("/status/heavy?crash").len() == 2 }
+    t.idle(700)
+    t.crash(p) // the second one in a row is left alone
+    let ends = t.stops_loading(3000)
+    t.idle(1000)
+    t.check("a crashed page ends too", begins && again && ends && t.loadings() == 0, "$begins $again $ends")
+    t.shot("status-2-crashed")
+
+    // Escape belongs to the page you are on, also when it started loading before you went there.
+    let _ = t.open("/status/ready?left")
+    t.key(0x54) // t, l
+    t.key(0x4C)
+    let _ = t.until_start_field()
+    t.type_text(t.url("/status/slow?7000&right"))
+    t.key(0x0D)
+    let _ = t.starts_loading(3000)
+    t.hold([VK_ALT], 0x48) // Alt+H
+    t.key(0x1B)
+    t.idle(300)
+    let still = t.loadings()
+    t.shot("status-3-other-tile")
+    t.check("Escape leaves the other tile loading", still == 1 && t.page("/status/ready?left").is_some(), "$still")
+    t.hold([VK_ALT], 0x4C) // Alt+L
+    t.key(0x1B)
+    t.check("and stops it once you are there", t.stops_loading(1500), "${focused(t)}")
+    t.hold([VK_ALT], 0x57) // Alt+W
+    t.idle(700)
+}
+
+// ---------- the address of a link ----------
+/// Rests the mouse on the page. Not through the window: Windows sees no real mouse there and says it left.
+fn Test.link_address(mut t: Test) needs { std.Unsafe, win.Win, Os } {
+    let p = t.open("/status/links")
+    let r = t.rect(p)
+    t.forget_notes()
+    t.mouse(0x200, 0, r.left + 40, r.top + 28)
+    let reached = t.wait(2000) { => t.notes().any({ n => if n is .Event { e: .Link { text, .. }, .. } { text.contains("https://example.com/plain") } else { false } }) }
+    t.check("the mouse over the window reaches the link", reached, "")
+
+    let away = win.Point { x: 400, y: 500 }
+    t.rest(p, away)
+    t.rest(p, win.Point { x: 40, y: 28 })
+    t.shot("status-4-link")
+    t.check("a link shows its address, and the page stays put", t.link().starts_with("example.com/plain") && t.rect(p) == r, t.link())
+    // The site must be there to be seen, not only in the text.
+    let sites: Vec<str> = ["example.com", "evil.example", "evil.example"]
+    let kinds: Vec<str> = ["long", "fake", "deep"]
+    for i in 0..3u64 {
+        t.rest(p, win.Point { x: 40, y: 68 + i.to_i32() * 40 })
+        t.shot("status-5-${kinds[i]}")
+        let (site, shown) = t.over_page("link/box/site") ?? (ui.Rect.zero(), "")
+        let (box, _) = t.over_page("link/box") ?? (ui.Rect.zero(), "")
+        let is_whole = site.w > 20.0 && is_within(site, box) && is_within(box, t.tile_in_use())
+        t.check("a ${kinds[i]} address keeps its site in sight", shown.ends_with(sites[i]) && is_whole, "$shown ${short(t.link(), 200)}")
+    }
+    t.rest(p, win.Point { x: 40, y: 28 + 4 * 40 })
+    t.check("a look-alike name is shown as what it is", t.link().contains("xn--"), t.link())
+    t.rest(p, win.Point { x: 40, y: 28 + 8 * 40 })
+    t.check("text that turns around is not let through", !t.link().contains("\u{202e}") && t.link().starts_with("http://a.localhost/"), t.link())
+    t.rest(p, away)
+    t.check("off the link, it goes", t.link().is_empty(), t.link())
+
+    // A link right where the address would be.
+    let _ = t.eval(p, "(document.links[0].style.top='auto',document.links[0].style.bottom='10px',1)")
+    t.rest(p, win.Point { x: 40, y: r.bottom - r.top - 18 })
+    t.shot("status-6-corner")
+    let (box, _) = t.over_page("link/box") ?? (ui.Rect.zero(), "")
+    let tile = t.tile_in_use()
+    t.check("it makes way for the mouse", box.x > tile.x + tile.w / 2.0 && is_within(box, tile), "${box.x} ${t.link()}")
+
+    t.rest(p, away)
+    let _ = t.eval(p, "(document.links[2].focus(),1)")
+    t.idle(500)
+    t.check("a link reached by keyboard shows it too", t.link().contains("evil.example"), t.link())
+    t.hold([VK_SHIFT], 0x57) // W
+    t.idle(500)
+    t.check("the overview shows none", t.link().is_empty(), t.link())
+    t.key(0x1B)
+    let _ = t.eval(p, "(document.activeElement.blur(),1)")
+    t.idle(500)
+    t.check("and leaving the link hides it", t.link().is_empty(), t.link())
+
+    t.rest(p, win.Point { x: 40, y: 68 })
+    let on = !t.link().is_empty()
+    let _ = t.open("/status/after")
+    t.check("a new page starts without one", on && t.link().is_empty(), "$on ${t.link()}")
+}
+
+// ---------- find ----------
+fn Test.find_count(mut t: Test) needs { std.Unsafe, win.Win, Os } {
+    let p = t.open("/status/find")
+    t.hold([VK_CONTROL], 0x46) // Ctrl+F
+    let _ = t.until_typing()
+    t.type_text("pony")
+    let before = t.count()
+    t.key(0x0D)
+    let first = t.counts("1 of 12")
+    t.key(0x0D)
+    t.key(0x0D)
+    let third = t.counts("3 of 12")
+    t.idle(300)
+    t.shot("status-11-find")
+    t.check("find counts from the first match on", before.is_empty() && first && third, "$before $first ${t.count()}")
+    t.hold([VK_SHIFT], 0x0D)
+    let back = t.counts("2 of 12")
+    t.hold([VK_SHIFT], 0x0D)
+    t.hold([VK_SHIFT], 0x0D)
+    t.check("Shift+Enter counts back, and round to the last", back && t.counts("12 of 12"), "$back ${t.count()}")
+    t.type_text("tail")
+    let edited = t.count()
+    t.key(0x0D)
+    let none = t.counts("No matches")
+    t.idle(100)
+    t.shot("status-12-find-none")
+    t.check("other words start afresh, and none is said plainly", edited.is_empty() && none, "$edited ${t.count()}")
+
+    t.hold([VK_CONTROL], 0x41)
+    t.type_text("pony")
+    t.key(0x0D)
+    let again = t.counts("1 of 12")
+    let _ = t.eval(p, "location.reload()")
+    let gone = t.counts("")
+    t.idle(800)
+    t.key(0x0D)
+    t.check("a page that loads anew forgets the count, and can be searched again", again && gone && t.counts("1 of 12"), "$again $gone ${t.count()}")
+    t.key(0x1B)
+    t.check("Escape closes it", t.count() == "closed", t.count())
+
+    // What an engine without a find of its own gets.
+    let _ = t.eval(p, "(getSelection().removeAllRanges(),1)")
+    let at: Vec<str> = []
+    for forward in [true, true, false] {
+        page.find_by_script(t.a, p, "pony", forward)
+        t.idle(400)
+        at.push(t.text(p, "[getSelection().toString(),getSelection().anchorNode?.textContent.slice(0,12)].join()"))
+    }
+    t.check("the simple find goes on and back", at[0] == "pony,Paragraph 1 " && at[1] == "pony,Paragraph 2 " && at[2] == "pony,Paragraph 1 ", seen(at))
+}
+
+// ---------- sound ----------
+fn Test.plays(t: Test, v: view.View) -> bool needs { std.Unsafe, win.Win } { page.newer_flag(v.wv, slot.WV8_ID, slot.WV8_IS_DOCUMENT_PLAYING_AUDIO) }
+fn Test.is_muted(t: Test, v: view.View) -> bool needs { std.Unsafe, win.Win } { page.newer_flag(v.wv, slot.WV8_ID, slot.WV8_IS_MUTED) }
+fn Test.sound(t: Test, v: view.View) -> str needs { std.Unsafe, win.Win } { "plays ${t.plays(v)}, muted ${t.is_muted(v)}" }
+/// Pages may only play once they were clicked.
+fn Test.play(t: Test, v: view.View) -> bool needs { std.Unsafe, win.Win, Os } {
+    t.click_page(v, 300.0, 400.0)
+    t.wait(4000) { => t.plays(v) }
+}
+/// Only the tiles count. Glub keeps the page before a link alive out of sight.
+fn Test.badges(t: Test) -> u64 {
+    layer.peek(t.a) { l =>
+        let n: u64 = 0
+        for x in l.state.tiles {
+            let id = ui.Id.root().child("glub").child("tiles").child("tile-${x.page}").child("in").child("status").child("muted")
+            if l.scene.slab.v.decl.find(id).is_some() { n += 1 }
+        }
+        n
+    }
+}
+/// The texts of the panel in front that are so. In small letters, as some are drawn in large ones.
+fn Test.texts(t: Test, is_it: str -> bool) -> Vec<str> {
+    layer.peek(t.a) { l =>
+        let out: Vec<str> = []
+        let (from, end) = dialog_keys.part_on_top(l.scene, l.state)
+        for i in from..end {
+            let text = words_in(l.scene, i, i + 1).trim().lower()
+            if text != "" && is_it(text) { out.push(text) }
+        }
+        out
+    }
+}
+/// What Page Control says about the page that plays.
+fn Test.player_says(t: Test) -> str { std.text.join(t.texts({ x => x.starts_with("audio p") }), " / ") }
+fn Test.muted_pages(t: Test) -> u64 needs { std.Unsafe, win.Win } {
+    let n: u64 = 0
+    for id in view.ids(t.a) { if id != glub.SHELL { if view.find(t.a, id) is .Some(v) { if t.is_muted(v) { n += 1 } } } }
+    n
+}
+
+fn Test.muting(mut t: Test) needs { std.Unsafe, win.Win, Os } {
+    let p = t.open("/status/sound")
+    let plays = t.play(p)
+    t.check("the page plays, and is not muted", plays && !t.is_muted(p) && t.badges() == 0, t.sound(p))
+    t.hold([VK_ALT], 0x4D) // Alt+M
+    t.idle(1800) // the note about the key is gone by then
+    t.shot("status-7-muted")
+    t.check("Alt+M mutes it, says so, and it plays on", t.plays(p) && t.is_muted(p) && t.badges() == 1, "${t.sound(p)} ${t.badges()}")
+
+    t.key(0x52) // r
+    t.idle(800)
+    let after_reload = t.is_muted(p)
+    t.enter_address(t.url("/status/sound?address"))
+    let there = t.expect_page("/status/sound?address")
+    t.check("it stays muted over a reload and a new address", after_reload && t.is_muted(there) && t.badges() == 1, "$after_reload ${t.sound(there)}")
+    t.click_page(there, 40.0, 220.0)
+    let next = t.expect_page("/status/sound?followed")
+    t.idle(500)
+    let goes_on = t.play(next)
+    t.check("and after following a link", goes_on && t.is_muted(next) && t.badges() == 1, t.sound(next))
+
+    // Another tile with sound.
+    t.key(0x1B)
+    let right = t.open_right("/status/sound?right")
+    t.idle(800)
+    let new_plays = t.play(right)
+    t.check("a new tile is not muted", new_plays && !t.is_muted(right), t.sound(right))
+    t.hold([VK_ALT], 0x48) // Alt+H
+    t.hold([VK_ALT], 0x4D)
+    t.check("Alt+M gives the sound back", !t.is_muted(next) && !t.is_muted(right) && t.badges() == 0, "${t.sound(next)} ${t.sound(right)}")
+    t.hold([VK_ALT, VK_SHIFT], 0x4D)
+    t.idle(300)
+    t.shot("status-8-others")
+    t.check("Alt+Shift+M mutes the other one only", !t.is_muted(next) && t.is_muted(right), "${t.sound(next)} ${t.sound(right)}")
+    t.muted_elsewhere(next, right)
+}
+fn Test.muted_elsewhere(mut t: Test, next: view.View, right: view.View) needs { std.Unsafe, win.Win, Os } {
+    t.hold([VK_SHIFT], 0x57) // W
+    t.idle(700)
+    t.shot("status-9-overview")
+    t.check("the overview marks the muted tile", t.named("Muted") == 1 && t.badges() == 0, "${t.badges()}")
+    t.hold([VK_ALT], 0x4D)
+    t.check("and Alt+M works on the selected one there", t.is_muted(next), t.sound(next))
+    t.key(0x1B)
+    t.idle(500)
+
+    t.hold([VK_SHIFT], 0x54) // T
+    t.idle(700)
+    t.shot("status-10-page-control")
+    let rows = t.texts({ x => x == "muted" }).len()
+    let before = t.player_says()
+    let count = t.muted_pages()
+    t.key(0x4D)
+    t.idle(300)
+    let after = t.player_says()
+    t.check("Page Control shows both, and M gives the one that plays its sound back", rows == 2 && before.contains("muted") && !after.contains("muted") && t.muted_pages() + 1 == count, "$rows / $before / $after / $count ${t.muted_pages()}")
+    t.key(0x4D)
+    t.key(0x41) // a, the first page
+    t.idle(200)
+    t.key(0x4D)
+    t.check("or of the selected page", !t.is_muted(next) && t.is_muted(right), "${t.sound(next)} ${t.sound(right)}")
+    t.key(0x1B)
+    t.idle(300)
+    t.check("closing Page Control gives the keyboard back to the page", focused(t) == next.id, "${focused(t)} ${next.id}")
+    t.hold([VK_CONTROL, VK_SHIFT], 0x4E) // private mode
+    let private = t.until_private(true)
+    t.idle(500)
+    t.shot("status-10b-private")
+    t.check("private mode knows nothing of it", private && t.badges() == 0, "$private ${t.badges()}")
+    t.hold([VK_CONTROL, VK_SHIFT], 0x4E)
+    t.idle(2000)
+    t.check("and it is still there afterwards", t.badges() == 1, "${t.badges()}")
+}

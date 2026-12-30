@@ -1,0 +1,277 @@
+/// `bookmarks`: bringing them over, by keyboard and with a restart, as a new user in a data folder of its own.
+/// The other browsers are made up here, inside that folder: a test never looks at the real ones.
+namespace glub.selftest
+
+/// The names of the things that satisfy `is_like`, from `from` to `end` in the picture.
+fn names_in(scene: ui.Scene<face.Msg>, from: u64, end: u64, is_like: (u64, str) -> bool from { is_like }) -> Vec<str> {
+    let out: Vec<str> = []
+    for m in scene.slab.v.decl.marks {
+        let i = m.node.to_u64()
+        if m.extra != ui.engine.MARK_LABEL || i < from || i >= end { continue }
+        let name = std.text.from_utf8_lossy(scene.slab.v.decl.bytes.view_of()[m.value_at.to_u64()..(m.value_at + m.value_len).to_u64()])
+        if is_like(i, name) { out.push(name) }
+    }
+    out
+}
+/// A screen reader hears this about it: `ui.SELECTED` and the like.
+fn is_described(scene: ui.Scene<face.Msg>, i: u64, flag: u8) -> bool { scene.slab.v.decl.marks.any({ m => m.node.to_u64() == i && m.flags & flag != 0 }) }
+fn is_picked(scene: ui.Scene<face.Msg>, i: u64) -> bool { is_described(scene, i, ui.SELECTED) }
+/// The row that is selected in the panel in front. "none" while there is none.
+fn Test.picked_row(t: Test) -> str {
+    layer.peek(t.a) { l =>
+        let (from, end) = dialog_keys.part_on_top(l.scene, l.state)
+        let all = names_in(l.scene, from, end, { i, _ => is_picked(l.scene, i) })
+        if all.is_empty() { "none" } else { all[0].clone() }
+    }
+}
+/// The row of the Stash that the keys are for. "" while they are for something else.
+fn Test.on_stash(t: Test) -> str {
+    layer.peek(t.a) { l =>
+        if l.state.overview != .Workspaces || !l.state.board.is_on_stash || l.state.top() != .None { return "" }
+        let .Some(i) = part_named(l.scene, "Stashed tiles") else { return "" }
+        let all = names_in(l.scene, i, l.scene.slab.v.decl.end[i].to_u64(), { i, _ => is_picked(l.scene, i) })
+        if all.is_empty() { "" } else { all[0].clone() }
+    }
+}
+fn Test.until_on_stash(t: Test, start: str) -> bool needs { std.Unsafe, win.Win, Os } { t.wait(8000) { => t.on_stash().starts_with(start) } }
+/// How many things in the picture have a name with these words.
+fn Test.count_names(t: Test, part: str) -> u64 { layer.peek(t.a) { l => names_in(l.scene, 0, l.scene.slab.v.decl.len(), { _, name => name.contains(part) }).len() } }
+
+fn Test.mark_page(t: Test, name: str) -> str { js.object().str("type", "url").str("name", name).str("url", t.url("/target?mark-${std.text.lower(name)}")).end() }
+fn mark_folder(name: str, children: Vec<str>) -> str { js.object().str("type", "folder").str("name", name).raw("children", js.list(children)).end() }
+/// A file of another browser, last changed this many seconds ago.
+fn Test.write_marks(t: Test, path: str, text: str, age: u64) -> str needs { win.Win, Os } {
+    let full = files.join(files.join(t.dir, "browsers"), path)
+    files.make_dirs(files.parent(full) ?? "")
+    let _ = files.replace(full, std.bytes.of_str(text))
+    let when: u64 = 0
+    win.Win.file_time(mut when)
+    let h = win.Win.create_file(win.wide(full), 0x100, 7, 0, 3, 0, 0)
+    when -= age * 10_000_000
+    let _ = Os.set_file_time(h, 0, 0, mut when)
+    let _ = win.Win.close_handle(h)
+    full
+}
+fn Test.mark_hits(t: Test) -> u64 { t.pages_hit("mark-").len() }
+fn Test.press(t: Test, all: Vec<u32>) needs { std.Unsafe, win.Win, Os } { for vk in all { t.key(vk) } }
+fn Test.is_choosing(t: Test) -> bool needs { std.Unsafe, win.Win, Os } { t.until_on("Bookmark folders") }
+fn Test.is_picking(t: Test) -> bool needs { std.Unsafe, win.Win, Os } { t.wait(8000) { => t.on().starts_with("Chrome") } }
+fn Test.saved_now(t: Test) -> str needs { std.Unsafe, win.Win, Os } {
+    t.idle(900)
+    t.saved("workspace-v1.json")
+}
+/// With one space between the words, however they are divided into lines.
+fn on_one_line(text: str) -> str { std.text.join([w.clone() for w in text.split(" ") if w != ""], " ") }
+/// What the panel in front says.
+fn Test.dialog_words(t: Test) -> str { on_one_line(t.panel_words()) }
+fn Test.dialog_has(t: Test, part: str) -> bool { t.dialog_words().contains(part) }
+/// These come one after the other in it.
+fn Test.dialog_lists(t: Test, parts: Vec<str>) -> bool {
+    let rest = t.dialog_words()
+    for p in parts {
+        let at = rest.find(p) ?? return false
+        rest = rest[at + p.len()..rest.len()].clone()
+    }
+    true
+}
+
+pub fn Test.bookmarks(mut t: Test) needs { std.Unsafe, win.Win, Os } {
+    let outer = t.dir.clone()
+    let _ = t.until_shell()
+    window.shut_down(t.a)
+    t.dir = files.join(outer, "bookmarks")
+    files.make_dirs(t.dir)
+    let news = [t.mark_page("News$i") for i in 0..300u64]
+    let recipes: Vec<str> = [t.mark_page("Soup"), t.mark_page("Cake"), mark_folder("Bread", [t.mark_page("Rye")])]
+    let bar: Vec<str> = [t.mark_page("Mail"), js.object().str("type", "url").str("name", "Bookmarklet").str("url", "javascript:alert(1)").end(), mark_folder("Recipes", recipes),
+        mark_folder("Trip", [t.mark_page("Map"), t.mark_page("Hotel"), t.mark_page("Train")]), mark_folder("News", news)]
+    let roots = js.object().raw("bookmark_bar", mark_folder("Bookmarks bar", bar)).raw("other", mark_folder("Other bookmarks", [t.mark_page("Later")])).raw("synced", mark_folder("Mobile bookmarks", [])).end()
+    let chrome = js.object().num("version", 1).raw("roots", roots).end()
+    let edge = js.object().raw("roots", js.object().raw("bookmark_bar", mark_folder("Favorites bar", [t.mark_page("Kept")])).raw("other", mark_folder("Other", [])).end()).end()
+    let original = t.write_marks("Google\\Chrome\\User Data\\Default\\Bookmarks", chrome, 60)
+    let _ = t.write_marks("Microsoft\\Edge\\User Data\\Profile 1\\Bookmarks", edge[0..edge.len() / 2].clone(), 90_000)
+    let _ = t.write_marks("Microsoft\\Edge\\User Data\\Profile 1\\Bookmarks.bak", edge, 180_000)
+    let changed = files.changed_at(original)
+    let _ = t.restart()
+    let _ = t.skip_welcome()
+    t.pick_source()
+    t.choose_marks()
+    t.marks_in_the_stash()
+    t.marks_again()
+    t.marks_after_restart()
+    let same = std.text.from_utf8_lossy((files.read(original) ?? []).view_of()) == chrome && files.changed_at(original) == changed
+    t.check("the other browser's file is as it was", same, "")
+    t.dir = outer
+}
+
+/// Sees the Windows dialog and cancels it. The dialog runs inside the thread of the test, so this is another one.
+@c_fn("glub_selftest_cancel")
+pub fn cancel_dialog(_with: u64) -> u32 {
+    provide { std.Unsafe } { provide { win.Win } { cancel_when_shown() } }
+}
+fn cancel_when_shown() -> u32 needs { win.Win } {
+    for _ in 0..40u64 {
+        win.Win.sleep(300)
+        let w = win.Win.find_window(0, 0, win.wide("#32770"), 0)
+        if w != 0 {
+            win.Win.sleep(900) // it is still being filled
+            let _ = win.Win.post(w, 0x111, 2, 0)
+            return 1
+        }
+    }
+    0
+}
+
+/// From the empty start pane.
+fn Test.pick_source(mut t: Test) needs { std.Unsafe, win.Win, Os } {
+    t.key(0x09)
+    let offer = t.on()
+    t.shot("bookmarks-1-offer")
+    t.check("the start pane offers bookmarks, one Tab away", offer == "Bring bookmarks over from another browser", offer)
+    t.key(0x0D)
+    let ok = t.is_picking()
+    t.idle(300)
+    t.shot("bookmarks-2-source")
+    t.check("the browsers of this PC are listed, the last used first", ok && t.dialog_lists(["Chrome", "Edge · Profile 1", "A bookmarks file"]), t.dialog_words())
+
+    t.press([0x28, 0x28])
+    let cancel = win.Win.create_thread(0, 0, Os.on_cancel(), 0, 0, 0)
+    t.key(0x0D)
+    let _ = t.wait(13_000) { => win.Win.wait(cancel, 0) == 0 }
+    let code: u32 = 0
+    let _ = Os.thread_code(cancel, mut code)
+    let _ = win.Win.close_handle(cancel)
+    t.idle(500)
+    t.check("a bookmarks file is picked in the usual Windows dialog", code == 1, show_windows(t.a.hwnd))
+    let focus = t.on()
+    t.check("cancelling it leaves the keyboard where it was", focus.starts_with("A bookmarks file") && focused(t) == glub.SHELL, focus)
+    // The file itself is handed over here, because the Windows dialog would remember it.
+    let file = t.write_marks("firefox.html", "<DL><p><DT><H3>Fox</H3><DL><p><DT><A HREF=\"https://fox.test/\">Fox</A><DT><A HREF=\"place:x\">Tags</A></DL><p></DL>", 0)
+    glub.tell(t.a, .BookmarkFile(bookmarks.read_file(file, bookmarks.MAX_BYTES)))
+    let is_read = t.is_choosing()
+    t.check("a bookmarks file is read", is_read && t.picked_row() == "Fox, 1 bookmark" && t.dialog_has("1 skipped"), "${t.picked_row()} / ${t.dialog_words()}")
+    t.key(0x08)
+
+    // A damaged file.
+    let _ = t.is_picking()
+    t.press([0x28, 0x0D])
+    let fell_back = t.is_choosing()
+    t.check("a damaged file falls back to the browser's own copy", fell_back && t.dialog_has("Edge's own older copy"), t.dialog_words())
+    t.key(0x08)
+}
+
+fn Test.choose_marks(mut t: Test) needs { std.Unsafe, win.Win, Os } {
+    let _ = t.is_picking()
+    t.key(0x0D)
+    let _ = t.is_choosing()
+    t.press([0x28, 0x27]) // Recipes, and what is in it
+    t.shot("bookmarks-3-choose")
+    let all = t.dialog_has("308 bookmarks in 5 Stash groups") && t.dialog_has("1 skipped")
+    t.check("folders are shown with counts before anything changes", all && !t.saved_now().contains("mark-"), t.dialog_words())
+    t.press([0x27, 0x20, 0x28, 0x57]) // without Bread; Trip as a Workspace
+    let row = t.picked_row()
+    t.shot("bookmarks-4-workspace")
+    t.check("Space leaves a folder out and W makes a Workspace", row == "Trip, 3 bookmarks, as a Workspace" && t.dialog_has("304 bookmarks in 4 Stash groups, and 1 new Workspace"), "$row / ${t.dialog_words()}")
+    t.key(0x0D)
+    let _ = t.until_on("Show them")
+    t.idle(200) // until Windows shows the new frame
+    t.shot("bookmarks-5-done")
+    let views = view.ids(t.a).len()
+    t.check("hundreds of bookmarks come in and no page loads", t.saved_now().contains("mark-news299") && t.mark_hits() == 0 && views == 0, "${t.mark_hits()} $views")
+}
+
+/// Taking it back at once, bringing it in again, and looking at it.
+fn Test.marks_in_the_stash(mut t: Test) needs { std.Unsafe, win.Win, Os } {
+    t.key(0x55)
+    let back = t.is_choosing()
+    t.check("U takes it all back", back && !t.saved_now().contains("mark-"), t.dialog_words())
+    t.press([0x28, 0x28, 0x57, 0x0D])
+    let _ = t.until_on("Show them")
+    t.key(0x0D)
+    let shown = t.until_on_stash("Bookmarks bar, group of 1")
+    t.idle(600)
+    t.shot("bookmarks-6-stash")
+    t.check("the groups are in the Stash, closed, and have the keyboard", shown && t.mark_hits() == 0, "${t.mark_hits()} ${t.on_stash()}")
+    t.press([0x28, 0x28, 0x27])
+    // As fast as a held key counts: the host drops the same shortcut within 80 ms.
+    for _ in 0..40u64 {
+        t.key_down_up(0x28)
+        t.idle(100)
+    }
+    let there = t.until_on_stash("News39,")
+    t.idle(400)
+    // Those that are in the list, of which only the ones in sight are in the picture.
+    let listed = t.state { s => trail.trim_rows(s.trail.stash_rows(s.board.group), s.board.stash).rows.filter({ r => r is .Link { .. } }).len() }
+    let drawn = t.count_names(", bookmark, ")
+    t.shot("bookmarks-7-long-group")
+    t.check("a long group scrolls by key and draws only part of itself", there && listed > 20 && listed < 60 && drawn > 0 && drawn <= listed, "${t.on_stash()} $listed $drawn")
+    t.press([0x25, 0x26, 0x27, 0x28])
+    let soup = t.on_stash()
+    t.press([0x0D, 0x0D])
+    let _ = t.expect_page("/target?mark-soup")
+    t.idle(600)
+    t.check("opening one bookmark loads that page and no other", soup.starts_with("Soup,") && t.mark_hits() == 1, "$soup ${t.mark_hits()}")
+    t.press([0x1B, 0x1B])
+    t.idle(700)
+}
+
+/// A second time, from Settings.
+fn Test.marks_again(mut t: Test) needs { std.Unsafe, win.Win, Os } {
+    t.hold([VK_CONTROL], 0xBC)
+    let _ = t.until_panel(.Settings)
+    let _ = t.go_on("Bring bookmarks over")
+    t.idle(300)
+    t.shot("bookmarks-8-settings")
+    t.key(0x0D)
+    t.check("Settings starts an import too", t.is_picking(), t.dialog_words())
+    t.key(0x0D)
+    let _ = t.is_choosing()
+    t.shot("bookmarks-9-again")
+    t.check("importing twice brings in nothing twice", t.dialog_has("Nothing new to bring in") && t.dialog_has("308 left out"), t.dialog_words())
+    t.key(0x1B)
+    t.idle(500)
+    t.check("closing it gives the keyboard back to the page", mode_of(t) == .Normal, "")
+}
+
+fn Test.marks_after_restart(mut t: Test) needs { std.Unsafe, win.Win, Os } {
+    let before = t.mark_hits()
+    let _ = t.close()
+    let _ = t.restart()
+    let _ = t.expect_page("/target?mark-soup")
+    t.check("after a restart only the open page loads", t.mark_hits() == before + 1, "$before ${t.mark_hits()}")
+    for _ in 0..2u64 {
+        t.hold([VK_SHIFT], 0x57)
+        t.idle(700)
+    }
+    t.key(0x53)
+    let shown = t.until_on_stash("Bookmarks bar, group of 1")
+    t.shot("bookmarks-10-restarted")
+    t.check("the groups are still in the Stash after a restart", shown && t.count_names(", group of ") == 4, t.words_of("Stashed tiles"))
+    t.press([0x53, 0x27, 0x0D])
+    let loads = t.wait(8000) { => t.mark_hits() == before + 4 }
+    t.idle(900)
+    t.shot("bookmarks-11-workspace")
+    t.check("the imported Workspace loads its pages once it is opened", loads, "$before ${t.mark_hits()}")
+    t.key(0x0D)
+    t.idle(500)
+
+    // --- removing the import from Settings ---
+    t.hold([VK_CONTROL], 0xBC)
+    let _ = t.until_panel(.Settings)
+    let tabs: u64 = 0
+    while tabs < 15 && t.on() != "Remove the bookmarks from Chrome" {
+        t.key(0x09)
+        tabs += 1
+    }
+    t.key(0x0D)
+
+    t.idle(200)
+    t.shot("bookmarks-12-settings")
+    t.key(0x0D)
+    t.idle(500)
+    let state = t.saved_now()
+    t.key(0x1B)
+    t.idle(700)
+    t.shot("bookmarks-13-removed")
+    t.check("removing the import keeps the page that was opened and nothing else", !state.contains("mark-news") && !state.contains("mark-map") && state.contains("mark-soup") && t.page("mark-soup").is_some(), "${state.len()} ${t.words()}")
+}
