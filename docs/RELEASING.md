@@ -17,7 +17,8 @@ downloaded. Updates from inside Bloodhound do not cause that warning.
    Bloodhound shows the notes in its update dialog as plain text with headings and bullets. Put what changed first.
 
 5. Download the draft's setup file, run it once, then publish the draft.
-6. After the first release, change "Get it" in `README.md`: until then it says that there is nothing to download.
+6. After the first release, change "Get it" in `README.md`: until then it says that people have to
+   build the setup file themselves. Link to the releases there, and say that SmartScreen warns.
 
 ## How installed copies find a release
 

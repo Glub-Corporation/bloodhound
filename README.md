@@ -41,20 +41,30 @@ The mouse works too.
 
 ## Get it
 
-There is no setup file to download yet. Until the first release you can build Bloodhound yourself, on 64-bit Windows:
+Bloodhound has a setup program, but there is no release to download yet. Until the first one you build the setup file
+yourself, on 64-bit Windows:
 
 1. Install [Blood 0.0.28](https://github.com/anomalyco/blood/blob/v0.0.28/docs/windows-bootstrap.md), LLVM
    (`scoop install llvm`), and the C++ build tools of Visual Studio with the Windows SDK.
-2. Build and open it:
+2. Build it:
 
    ```
    git clone https://github.com/Glub-Corporation/bloodhound
    cd bloodhound
-   tools\hound.cmd run
+   tools\hound.cmd package
    ```
 
-A short tour shows how it works. Your other browsers stay as they are. This copy keeps its data in `target\dev-data`
-and does not update itself: `git pull`, then run it again.
+3. Open the `Bloodhound-Setup-…` file in `target\package`.
+
+Setup lets you choose the folder, bring bookmarks over from another browser and add a shortcut to the desktop. It does not
+need an administrator. Your other browsers stay as they are, and a short tour shows how Bloodhound works.
+
+Once there are releases, the installed Bloodhound tells you about a new version and downloads it when you say so. You
+remove it like any other app, in the settings of Windows. Your Workspaces and history stay unless you choose to delete
+them too.
+
+To try it without installing, use `tools\hound.cmd run` instead of `package`. That copy keeps its data in `target\dev-data`
+and does not look for updates.
 
 ## Keys
 
