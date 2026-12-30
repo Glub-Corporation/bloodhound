@@ -225,7 +225,7 @@ fn facts(mut v: ui.View<face.Msg>, l: theme.Look, f: finder.Found, now: i64, is_
     let parts: Vec<f32> = []
     if f.is_landmark { parts.push(kit.state_width(mut v, l, "Landmark", .Landmark)) }
     if f.last > 0 { parts.push(std.num.max(12.8, v.measure_text(since(f.last, now), font))) }
-    if f.count > 0 { parts.push(v.measure_text("${f.count} visits", font)) }
+    if f.count > 0 { parts.push(v.measure_text(kit.count_of(f.count, "visit"), font)) }
     let out: f32 = 0.0
     for p in parts { out = if is_narrow { out + p + if out > 0.0 { 4.5 } else { 0.0 } } else { std.num.max(out, p) } }
     out
@@ -240,7 +240,7 @@ fn draw_facts(mut v: ui.View<face.Msg>, f: finder.Found, s: face.State, ground: 
             v.text("since", since(f.last, s.now), quiet)
         }
     }
-    if f.count > 0 { v.text("count", "${f.count} visits", quiet) }
+    if f.count > 0 { v.text("count", kit.count_of(f.count, "visit"), quiet) }
 }
 /// How long ago something was, in one word.
 pub fn since(then: i64, now: i64) -> str {

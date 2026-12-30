@@ -38,6 +38,14 @@ test "a result says where it is, what it is and how often it was seen" {
     l.step()
     assert l.says("Search all browsing history")
 }
+test "one visit is not several" {
+    let l = start()
+    let page = overview_scene.page_of(l.s, "Child A")
+    l.s.visits.summaries.insert(page, visits.Summary { first: 1, last: l.s.now, count: 1 })
+    on(mut l.s, .Typed("child a"))
+    l.step()
+    assert l.says("1 visit") && !l.says("1 visits")
+}
 test "the arrows and Ctrl with N and P move, and stop at both ends" {
     let l = start()
     on(mut l.s, .Typed("child"))
