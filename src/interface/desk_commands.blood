@@ -93,10 +93,14 @@ fn carry_out(mut s: face.State, c: commands.Command) -> bool {
         .ChooseTileDirection(way) => choose_side(mut s, way)
         .OpenTileSpawnInCurrent => open_here(mut s)
         .FocusTile(way) => {
+            let was = s.trail.tiles.active.clone()
             s.trail.focus_tile(way)
             s.save()
-            s.context = .Normal
-            s.focus_page = s.page()
+            // With no tile on that side the caret stays where it is.
+            if s.context != .Insert || s.trail.tiles.active != was {
+                s.context = .Normal
+                s.focus_page = s.page()
+            }
         }
         .SwapTile(way) => if is_layout_free(mut s) {
             s.trail.tiles.swap(way)
@@ -115,13 +119,13 @@ fn carry_out(mut s: face.State, c: commands.Command) -> bool {
                 s.trail.tiles.reset_sizes()
                 s.save()
             }
-            s.context = if s.overview == .Tiles { .TileOverview } else { .Normal }
+            if s.overview == .Tiles { s.context = .TileOverview } else { keep_typing(mut s) }
         }
         .CloseActiveTile => close_tile(mut s)
         .ToggleTileFullscreen => {
             let pane = s.trail.tiles.active.clone()
             if pane != "" { s.full = if s.full == pane { "" } else { pane } }
-            s.context = .Normal
+            keep_typing(mut s)
         }
         .ToggleMute => {
             let on = page_for_sound(s)
@@ -181,10 +185,13 @@ fn carry_out(mut s: face.State, c: commands.Command) -> bool {
     true
 }
 
+/// Letters are commands again, but not for somebody who is typing: the caret stays in its field when tiles change, and
+/// what is typed next belongs there too.
+fn keep_typing(mut s: face.State) { if s.context != .Insert { s.context = .Normal } }
 /// The keys for the layout. In Window Overview they go to the chosen tile, and only while its layout is edited.
 fn is_layout_free(mut s: face.State) -> bool {
     if s.overview != .Tiles {
-        s.context = .Normal
+        keep_typing(mut s)
         return true
     }
     s.context = .TileOverview
