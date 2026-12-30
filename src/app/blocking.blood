@@ -139,35 +139,33 @@ fn load(a: glub.App) needs { std.Unsafe, win.Win } {
 }
 @c_fn("glub_blocking_work")
 pub fn work(job: u64) -> u32 {
-    provide { std.Unsafe } {
-        provide { win.Win } {
-            let j = take(job)
-            let folder = j.folder.clone()
-            let lists = j.lists.clone()
-            let window = j.window
-            let works = !j.reads
-            std.hot.box_put<Job>(job, move j)
-            if !works {
-                match try read_lists(folder) {
-                    .Ok(engine) => {
-                        works = true
-                        tell(job, window, engine, .None, false)
-                    }
-                    .Err(e) => { if lists.is_empty() { tell(job, window, 0, .Some(e.why.clone()), false) } }
+    provide { std.Unsafe, win.Win } {
+        let j = take(job)
+        let folder = j.folder.clone()
+        let lists = j.lists.clone()
+        let window = j.window
+        let works = !j.reads
+        std.hot.box_put<Job>(job, move j)
+        if !works {
+            match try read_lists(folder) {
+                .Ok(engine) => {
+                    works = true
+                    tell(job, window, engine, .None, false)
                 }
+                .Err(e) => { if lists.is_empty() { tell(job, window, 0, .Some(e.why.clone()), false) } }
             }
-            match try fetch_lists(folder, lists) {
-                .Ok(0) => {}
-                .Ok(_) => match try read_lists(folder) {
-                    .Ok(engine) => tell(job, window, engine, .None, false)
-                    .Err(e) => tell(job, window, 0, .Some(e.why.clone()), false)
-                }
-                // Old lists still work, and being offline is normal.
-                .Err(e) => { if !works { tell(job, window, 0, .Some(e.why.clone()), false) } }
-            }
-            tell(job, window, 0, .None, true)
-            0
         }
+        match try fetch_lists(folder, lists) {
+            .Ok(0) => {}
+            .Ok(_) => match try read_lists(folder) {
+                .Ok(engine) => tell(job, window, engine, .None, false)
+                .Err(e) => tell(job, window, 0, .Some(e.why.clone()), false)
+            }
+            // Old lists still work, and being offline is normal.
+            .Err(e) => { if !works { tell(job, window, 0, .Some(e.why.clone()), false) } }
+        }
+        tell(job, window, 0, .None, true)
+        0
     }
 }
 

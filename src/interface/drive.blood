@@ -511,10 +511,13 @@ pub fn on_mouse(a: glub.App, message: u32, w: u64, p: win.Point) needs { std.Uns
         LBUTTONUP => layer.put(a, .Input(.Up { x, y }))
         MOUSEMOVE => layer.put(a, .Input(.Move { x, y }))
         WHEEL | HWHEEL => {
-            let by = win.low(w >> 16).to_f32() / 120.0 * NOTCH
+            let turned = win.low(w >> 16)
+            let by = turned.to_f32() / 120.0 * NOTCH
+            // Whole notches glide, as in the pages. A wheel or touchpad that sends less than one is smooth already.
+            let notch = turned % 120 == 0
             // Shift turns it, and the other wheel goes the other way round.
             let is_across = message == HWHEEL || w & 4 != 0
-            layer.put(a, .Input(.Wheel { x, y, dy: if is_across { 0.0 } else { -by }, dx: if !is_across { 0.0 } else if message == HWHEEL { by } else { -by } }))
+            layer.put(a, .Input(.Wheel { x, y, dy: if is_across { 0.0 } else { -by }, dx: if !is_across { 0.0 } else if message == HWHEEL { by } else { -by }, notch, precise: !notch }))
         }
         _ => {}
     }

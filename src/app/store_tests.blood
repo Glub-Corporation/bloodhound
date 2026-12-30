@@ -7,7 +7,7 @@ fn folder(name: str) -> str needs { std.Unsafe, win.Win } {
 }
 
 test "passwords are saved only after a yes" {
-    provide { std.Unsafe } { provide { win.Win } {
+    provide { std.Unsafe, win.Win } {
         let dir = folder("passwords")
         let s = open(dir)
         assert !s.saves_passwords()
@@ -16,11 +16,11 @@ test "passwords are saved only after a yes" {
         assert files.replace(files.join(dir, "passwords-v1.json"), std.bytes.of_str("{ half"))
         assert !s.saves_passwords()
         files.remove_tree(dir)
-    } }
+    }
 }
 
 test "files round trip and unreadable ones are kept" {
-    provide { std.Unsafe } { provide { win.Win } {
+    provide { std.Unsafe, win.Win } {
         let dir = folder("store")
         let s = open(files.join(dir, "new"))
         assert s.load_workspace().is_none()
@@ -45,11 +45,11 @@ test "files round trip and unreadable ones are kept" {
         assert fresh.load_workspace() == .Some("older")
         files.remove_tree(dir)
         assert !files.exists(dir)
-    } }
+    }
 }
 
 test "the window's place is kept" {
-    provide { std.Unsafe } { provide { win.Win } {
+    provide { std.Unsafe, win.Win } {
         let dir = folder("window")
         let s = open(dir)
         assert s.load_window().is_none()
@@ -57,5 +57,5 @@ test "the window's place is kept" {
         let p = s.load_window() ?? [0, 0, 0, 0, 0]
         assert p[0] == -8 && p[1] == 5 && p[2] == 1200 && p[3] == 900 && p[4] == 1
         files.remove_tree(dir)
-    } }
+    }
 }

@@ -164,6 +164,58 @@ test "a list that was scrolled by hand stays where it is" {
     step(mut w, mut s)
     assert w.scroll_of(list()) == at
 }
+/// A scene that moves as on a PC with animations, scrolled by one notch of the wheel.
+fn notched(mut s: App) -> ui.Scene<Msg> {
+    let w = scene()
+    w.prefer(.Full)
+    // No row is selected, which would be scrolled to.
+    s.at = 99
+    step(mut w, mut s)
+    let r = place(w, list())
+    w.input_with(mut s, .Wheel { x: r.x + 20.0, y: r.y + 20.0, dy: 60.0, notch: true }, draw, on)
+    step(mut w, mut s)
+    w
+}
+/// So many frames of a screen with 60 a second.
+fn play(mut w: ui.Scene<Msg>, mut s: App, frames: u64) {
+    for _ in 0..frames {
+        w.input_with(mut s, .Tick { now_ns: w.now_ns + 16_666_667 }, draw, on)
+        step(mut w, mut s)
+    }
+}
+test "a notch of the wheel glides, and the bar goes along with what is shown" {
+    let s = app()
+    let w = notched(mut s)
+    let bar = panel().child("list").child("bar").child("thumb")
+    let top = place(w, bar).y
+    let first = place(w, row(0)).y
+    play(mut w, mut s, 5)
+    let half = place(w, bar).y
+    let moved = first - place(w, row(0)).y
+    assert moved > 0.0 && moved < 60.0
+    assert half > top
+    play(mut w, mut s, 30)
+    assert first - place(w, row(0)).y == 60.0
+    assert place(w, bar).y > half
+    assert !w.eph.scroll_busy(w.now_ns)
+}
+test "a list that closes while the wheel glides starts at the top again" {
+    for frames in [0u64, 5] {
+        let s = app()
+        let w = notched(mut s)
+        let first = place(w, row(0)).y + w.eph.scroll_at(list(), w.now_ns).x
+        play(mut w, mut s, frames)
+        let shell = ui.FakeShell {}
+        for _ in 0..2u64 {
+            w.invalidate()
+            let _ = w.step_with(s, mut shell, ui.OutlineText {}, draw_short)
+            kit.follow(mut w, mut s.look)
+        }
+        w.invalidate()
+        play(mut w, mut s, 30)
+        assert w.scroll_of(list()) == 0.0 && place(w, row(0)).y == first
+    }
+}
 test "the bar of a list shows only when there is something to scroll" {
     let s = app()
     let w = scene()

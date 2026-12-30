@@ -18,7 +18,7 @@ fn list_blocks(folder: str, url: str, page: str) -> Option<bool> needs { std.Uns
     .Some(blocked)
 }
 test "reads only real lists and survives a bad one" {
-    provide { std.Unsafe } { provide { win.Win } {
+    provide { std.Unsafe, win.Win } {
         let folder = files.join(files.temp_dir(), "glub-blood-filters-${win.Win.process_id()}")
         let mine = files.join(folder, "mine.txt")
         assert list_blocks(folder, "https://x.ads.example/a.js", "https://news.example/").is_none()
@@ -35,5 +35,5 @@ test "reads only real lists and survives a bad one" {
         assert list_blocks(folder, "https://x.ads.example/a.js", "https://news.example/").is_none()
         assert files.exists(files.join(folder, "mine.bad")) && !files.exists(files.join(folder, "reading"))
         files.remove_tree(folder)
-    } }
+    }
 }

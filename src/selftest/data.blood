@@ -88,6 +88,8 @@ fn Test.turn_wheel(t: Test, notches: i32) needs { std.Unsafe, win.Win, Os } {
     for _ in 0..std.i32.abs(notches) { t.mouse(0x20A, (by.to_u32() << 16).to_u64(), at.x, at.y) }
     t.idle(500)
 }
+/// How far the panel in front is scrolled right now, which is what its bar shows.
+fn Test.scrolled(t: Test) -> f32 { t.state { s => std.num.max(s.look.seen.areas[0].at, s.look.seen.areas[1].at) } }
 fn Test.sign_in(t: Test, path: str, user: str) needs { std.Unsafe, win.Win, Os } {
     let p = t.open(path)
     t.click_page(p, 60.0, 35.0)
@@ -201,6 +203,14 @@ fn Test.private_passwords(mut t: Test) needs { std.Unsafe, win.Win, Os } {
     t.check("a private page never saves or fills in passwords", view.private_of(t.a, p.id).is_some() && !saves_passwords(p) && form == ",", form)
     let _ = t.settings()
     t.idle(300)
+    let r = window.client(t.a.hwnd)
+    let middle = win.Point { x: r.right / 2, y: r.bottom / 2 }
+    let _ = win.Win.to_screen(t.a.hwnd, mut middle)
+    let _ = win.Win.post(t.a.hwnd, 0x20A, ((-120i32).to_u32() << 16).to_u64(), (middle.y.to_u32().to_u64() << 16) | (middle.x.to_u32() & 0xffff).to_u64())
+    let between = t.wait(1000) { => t.scrolled() > 0.0 && t.scrolled() < 100.0 }
+    let arrived = t.wait(1000) { => t.scrolled() == 100.0 }
+    // Windows can be set to show less movement, and then it is there at once.
+    t.check("a notch of the wheel glides to where it goes", arrived && (between || t.state { s => s.look.seen.still }), "$between ${t.scrolled()}")
     t.turn_wheel(40)
     t.shot("data-5-private")
     t.check("and its settings show no switch", !t.has(SWITCH) && t.panel_words().contains("Private mode never saves"), t.panel_words())

@@ -22,16 +22,14 @@ extern service Gpu {
 /// tools/glub.blood puts this in the place of `ui_gpu_create` in Blood's Windows host.
 @c_fn("glub_gpu_create")
 pub fn create_gpu(asked: u64, w: u32, h: u32, scale: f32) -> u64 {
-    provide { std.Unsafe } {
-        provide { win.Win, Gpu } {
-            let s = std.ffi.Ptr.from_raw<Surface>(asked).read()
-            let hwnd = waiting_window()
-            // No window of ours: a picture is being made.
-            if hwnd == 0 { return Gpu.create(s, w, h, scale) }
-            let g = Gpu.create(Surface { kind: INTO_WINDOW, hwnd, ..s }, w, h, scale)
-            let _ = win.Win.set_prop(hwnd, win.wide(GPU), g)
-            g
-        }
+    provide { std.Unsafe, win.Win, Gpu } {
+        let s = std.ffi.Ptr.from_raw<Surface>(asked).read()
+        let hwnd = waiting_window()
+        // No window of ours: a picture is being made.
+        if hwnd == 0 { return Gpu.create(s, w, h, scale) }
+        let g = Gpu.create(Surface { kind: INTO_WINDOW, hwnd, ..s }, w, h, scale)
+        let _ = win.Win.set_prop(hwnd, win.wide(GPU), g)
+        g
     }
 }
 /// The window that `open` has marked. There is no other way to tell a callback from C which one it is for.
@@ -101,30 +99,28 @@ pub fn scale_of(hwnd: u64) -> f32 needs { win.Win } { win.Win.window_dpi(hwnd).t
 /// 0 when there is no graphics card and no software for it.
 @c_fn("glub_layer_open")
 pub fn open_in(hwnd: u64, dcomp: u64, root: u64, is_test: u32) -> u64 {
-    provide { std.Unsafe } { provide { win.Win, ui.WindowHost, Gpu } { make(hwnd, dcomp, root, is_test != 0) } }
+    provide { std.Unsafe, win.Win, ui.WindowHost, Gpu } { make(hwnd, dcomp, root, is_test != 0) }
 }
 /// Takes in what has come. What the interface wants done is in `todo` then.
 @c_fn("glub_layer_feed")
 pub fn feed_in(layer: u64, dcomp: u64) {
-    provide { std.Unsafe } { provide { win.Win, ui.WindowHost, Gpu } { std.hot.with_box_mut<Layer, ()>(layer) { mut l => feed(mut l, dcomp) } } }
+    provide { std.Unsafe, win.Win, ui.WindowHost, Gpu } { std.hot.with_box_mut<Layer, ()>(layer) { mut l => feed(mut l, dcomp) } }
 }
 /// Draws if there is something new to see. Returns for how many milliseconds nothing more will change by itself.
 @c_fn("glub_layer_draw")
 pub fn draw_in(layer: u64, dcomp: u64) -> u32 {
-    provide { std.Unsafe } { provide { win.Win, ui.WindowHost, Gpu } { std.hot.with_box_mut<Layer, u32>(layer) { mut l =>
+    provide { std.Unsafe, win.Win, ui.WindowHost, Gpu } { std.hot.with_box_mut<Layer, u32>(layer) { mut l =>
         if l.scene.wants_frame_now() { draw(mut l, dcomp) }
         rest(l)
-    } } }
+    } }
 }
 @c_fn("glub_layer_close")
 pub fn close_in(layer: u64, root: u64) {
-    provide { std.Unsafe } {
-        provide { win.Win, ui.WindowHost, Gpu } {
-            std.hot.with_box_mut<Layer, ()>(layer) { mut l =>
-                let _ = com.call1(root, slot.VISUAL_REMOVE_VISUAL, l.visual)
-                com.release(l.visual)
-                l.shell.close()
-            }
+    provide { std.Unsafe, win.Win, ui.WindowHost, Gpu } {
+        std.hot.with_box_mut<Layer, ()>(layer) { mut l =>
+            let _ = com.call1(root, slot.VISUAL_REMOVE_VISUAL, l.visual)
+            com.release(l.visual)
+            l.shell.close()
         }
     }
     std.hot.box_drop<Layer>(layer)

@@ -3,9 +3,7 @@
 namespace glub
 
 pub fn main() -> u8 {
-    provide { std.Unsafe } {
-        provide { win.Win } { run(open.read(win.command_line()), .None) }
-    }
+    provide { std.Unsafe, win.Win } { run(open.read(win.command_line()), .None) }
 }
 
 /// A preview, for now: it only opens the data folder it is told to, and does not install itself.

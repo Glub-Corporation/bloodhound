@@ -156,16 +156,14 @@ const DPICHANGED: u32 = 0x2E0
 
 @c_fn("glub_window")
 pub fn window_proc(h: u64, m: u32, w: u64, l: u64) -> i64 {
-    provide { std.Unsafe } {
-        provide { win.Win } {
-            if m == NCCALCSIZE && w != 0 {
-                frame(h, l)
-                return 0
-            }
-            let me = win.Win.get_window_long(h, STATE)
-            if me == 0 { return win.Win.default_proc(h, m, w, l) }
-            on_message(glub.at(me), h, m, w, l)
+    provide { std.Unsafe, win.Win } {
+        if m == NCCALCSIZE && w != 0 {
+            frame(h, l)
+            return 0
         }
+        let me = win.Win.get_window_long(h, STATE)
+        if me == 0 { return win.Win.default_proc(h, m, w, l) }
+        on_message(glub.at(me), h, m, w, l)
     }
 }
 

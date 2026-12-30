@@ -479,13 +479,14 @@ pub fn follow<Msg>(mut scene: ui.Scene<Msg>, mut l: theme.Look) {
             if list != l.seen.list { show(mut scene, id, list, range.most, ROOM_FOR_ROW) }
             now.list = list
         }
-        now.areas[n] = Area { id, at: scene.scroll_of(id), most: range.most, view: range.height, chosen }
+        now.areas[n] = Area { id, at: shown_at(scene, id), most: range.most, view: range.height, chosen }
         n += 1
     }
     // A panel that is opened again starts at the top.
     for a in l.seen.areas {
-        if a.at != 0.0 && scene.slab.v.decl.find(a.id).is_none() {
-            let _ = scene.eph.scroll_by(a.id, -scene.scroll_of(a.id), a.most, scene.now_ns)
+        // Also when it is at the top still: the wheel may have been turned just before it closed.
+        if !a.id.is_none() && scene.slab.v.decl.find(a.id).is_none() {
+            let _ = scene.eph.scroll_by(a.id, -shown_at(scene, a.id), a.most, scene.now_ns)
         }
     }
     if last is .Some((id, most)) {
@@ -505,6 +506,8 @@ pub fn follow<Msg>(mut scene: ui.Scene<Msg>, mut l: theme.Look) {
 }
 /// Scrolls the panel in front, for a key. `follow` does it: what is drawn cannot be scrolled from a message.
 pub fn scroll_by(mut l: theme.Look, by: f32) { l.seen.ahead += by }
+/// Where it is right now. While the wheel glides, `scroll_of` says where it will end up.
+fn shown_at<Msg>(scene: ui.Scene<Msg>, id: ui.Id) -> f32 { scene.eph.scroll_at(id, scene.now_ns).x }
 fn area_of(s: Seen, id: ui.Id) -> Area {
     for a in s.areas { if a.id == id { return a } }
     Area {}
