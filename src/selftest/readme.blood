@@ -1,0 +1,110 @@
+/// `readme`: the pictures of README.md, taken from the real app with real keys. Its pages are those of the tour, so
+/// nothing in them comes from the internet or from somebody's browsing. CONTRIBUTING.md says how they get into
+/// `docs/images`.
+namespace hound.selftest
+
+const SMALL_WIDTH: i32 = 920
+const SMALL_HEIGHT: i32 = 620
+
+/// Waits for a practice page, and for what the interface says in the corner after a key to be gone again.
+fn Test.pond_page(t: Test, part: str) -> view.View needs { std.Unsafe, win.Win, Os } {
+    let v = t.expect_page(part)
+    t.settle(2200)
+    v
+}
+/// f, the letters of the link to this page, and the side.
+fn Test.pond_link(mut t: Test, from: view.View, file: str, side: u32) needs { std.Unsafe, win.Win, Os } {
+    t.pick(from, file)
+    t.key(side)
+    let _ = t.pond_page(file)
+}
+
+pub fn Test.readme(mut t: Test) needs { std.Unsafe, win.Win, Os } {
+    // A picture left from an earlier run would look like one from this run.
+    for f in files.list("target\\selftest") { if f.name.starts_with("readme-") { let _ = try files.remove("target\\selftest\\${f.name}") } }
+    let _ = t.until_shell()
+    // The three steps are shown side by side, so what is in them has to be large.
+    let _ = win.Win.set_window_pos(t.a.hwnd, 0, 0, 0, SMALL_WIDTH * 2, SMALL_HEIGHT * 2, 0x14)
+    t.sharpen()
+    let _ = t.skip_welcome()
+    t.type_text(page.PRACTICE_ORIGIN)
+    t.key(0x0D)
+    let pond = t.pond_page(PRACTICE)
+
+    // --- one link ---
+    t.key(0x46)
+    t.idle(600)
+    t.shot("readme-link-1-letters")
+    t.key(0x1B)
+    t.idle(300)
+    t.pick(pond, "heron.html")
+    t.idle(600)
+    t.shot("readme-link-2-side")
+    t.key(0x4C)
+    let heron = t.pond_page("heron.html")
+    t.shot("readme-link-3-beside")
+    t.check("the heron is beside the pond", t.rect(heron).left >= t.rect(pond).right, "${show_rect(t.rect(pond))} ${show_rect(t.rect(heron))}")
+    let _ = win.Win.set_window_pos(t.a.hwnd, 0, 0, 0, WIDTH * 2, HEIGHT * 2, 0x14)
+    t.settle(1500)
+    t.pond_link(heron, "koi.html", 0x4A)
+    t.check("three pages are open", t.are_there(3), "${t.pages().len()}")
+
+    // --- where they came from ---
+    t.hold([VK_ALT], 0x57)
+    t.settle(900)
+    t.click_page(heron, 6.0, 200.0)
+    t.key(0x52) // the small picture in the map is taken when a page loads, and the window had another size then
+    t.settle(3500)
+    t.pond_link(heron, "frog.html", 0x4A)
+    t.hold([VK_SHIFT], 0x48)
+    let _ = t.until_panel(.History)
+    t.idle(600)
+    t.key(0x48) // to the page before, so that the map shows both ways on from it
+    let all = t.state { s => [id.clone() for id in s.trail.nodes.keys_view() if s.trail.page(id) is .Some(n) && n.url.starts_with(page.PRACTICE_ORIGIN)] }
+    let is_seen = t.wait(8000) { => all.len() == 4 && !all.any({ id => !t.has_picture(id) }) }
+    t.settle(commands.HUD_TIME.to_u64() + 900)
+    t.shot("readme-history")
+    t.check("the history map shows a picture of all four pages", is_seen, "${all.len()}")
+    t.key(0x1B)
+    t.settle(900)
+    t.hold([VK_ALT], 0x57)
+    t.settle(900)
+    t.every_theme(heron)
+}
+/// Like `shot_after`, once the name of the key is gone from the corner.
+fn Test.shot_later(t: Test, mods: Vec<u64>, vk: u32, name: str) needs { std.Unsafe, win.Win, Os } {
+    t.hold(mods, vk)
+    t.settle(commands.HUD_TIME.to_u64() + 900)
+    t.shot(name)
+}
+/// The same window in each theme, in the order of the library. Pages keep their own colors, so one tile has none.
+fn Test.every_theme(mut t: Test, heron: view.View) needs { std.Unsafe, win.Win, Os } {
+    t.click_page(heron, 6.0, 200.0)
+    t.key(0x54)
+    t.key(0x4A)
+    let is_empty = t.until_start_field()
+    t.key(0x1B)
+    t.settle(500)
+    // Room for all of the heron.
+    for _ in 0..2u64 { t.hold([VK_ALT, VK_SHIFT], 0x4A) }
+    t.settle(commands.HUD_TIME.to_u64() + 900)
+    t.shot("readme-window")
+    t.check("a third tile has no page", is_empty && !t.is_typing() && t.are_there(2), t.scene_line())
+    let is_first = true
+    for it in theme.built_in() {
+        // Keys that miss the library would be typed into the empty tile, and searched for on the internet.
+        if !t.themes_from_settings() {
+            t.check("the themes open for ${it.name}", false, t.scene_line())
+            return
+        }
+        if !is_first { t.key(0x27) }
+        let found = t.wait(4000) { => t.theme_card() == it.id }
+        is_first = false
+        t.key(0x0D)
+        t.settle(900)
+        t.shot_later([VK_SHIFT], 0x57, "readme-theme-${it.id}")
+        t.check("the window is in ${it.name}", found && t.canvas() == theme.write(it.colors.canvas), "${t.theme_card()} ${t.canvas()}")
+        t.key(0x1B)
+        t.settle(700)
+    }
+}

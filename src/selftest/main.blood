@@ -135,6 +135,7 @@ fn on_this_desktop(args: Vec<str>) -> u8 needs { std.Unsafe, win.Win, Os } {
         "blocking" => { t.blocking() }
         "pictures" => { t.pictures() }
         "memory" => { t.memory() }
+        "readme" => { t.readme() }
         "links" => { t.links_alone() }
         "update" => { t.update() }
         "permissions" => { t.permissions() }
