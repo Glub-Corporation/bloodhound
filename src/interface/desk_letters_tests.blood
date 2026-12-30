@@ -185,6 +185,46 @@ test "a page that closes itself closes its tile" {
 
 // ---------- history ----------
 
+test "a picked link that loads before its side is chosen is a visit once it has a place" {
+    for key in ["l", "Enter"] {
+        let p = with_page("pond.test")
+        p.picks = [link("https://heron.test/")]
+        presses(mut p, ["Ctrl+2", "f", "a"])
+        assert(p.s.waiting == "trail-2")
+        emit(mut p, "trail-2", .Navigated("https://www.heron.test/"))
+        emit(mut p, "trail-2", .Title("The heron"))
+        emit(mut p, "trail-2", .LoadStopped)
+        assert(p.s.visits.events.is_empty())
+        presses(mut p, [key.clone()])
+        assert(p.s.visits.events.len() == 1 && here(p) == "https://www.heron.test/")
+        let v: view visits.Visit = p.s.visits.events[0]
+        assert(v.page == "trail-2" && v.title == "The heron" && v.has_page_title)
+        assert(p.history.contains("www.heron.test") && !was_told(p, " go "))
+    }
+}
+test "a picked link that is given up is no visit, and neither is it part of the next" {
+    let p = with_page("pond.test")
+    p.picks = [link("https://heron.test/"), link("https://koi.test/")]
+    presses(mut p, ["Ctrl+2", "f", "a"])
+    emit(mut p, "trail-2", .Navigated("https://heron.test/"))
+    presses(mut p, ["Escape"])
+    assert(p.s.waiting == "" && p.s.visits.events.is_empty())
+    presses(mut p, ["f", "a", "l"])
+    assert(p.s.visits.events.is_empty())
+    emit(mut p, p.s.page(), .Navigated("https://koi.test/"))
+    assert(p.s.visits.events.len() == 1 && p.s.visits.events[0].url == "https://koi.test/")
+}
+test "a slow page is a visit, also when its tile was left before it came" {
+    let p = with_page("pond.test")
+    p.picks = [link("https://heron.test/")]
+    presses(mut p, ["Ctrl+2", "f", "a", "l", "Alt+h"])
+    assert(p.s.page() == "trail-1")
+    emit(mut p, "trail-2", .Navigated("https://heron.test/"))
+    emit(mut p, "trail-2", .Title("The heron"))
+    assert(p.s.visits.events.len() == 1 && p.s.visits.events[0].page == "trail-2" && p.s.visits.events[0].title == "The heron")
+    assert(p.s.page() == "trail-1")
+}
+
 test "visits are in the history with the title of their page" {
     let p = with_page("pond.test")
     emit(mut p, "trail-1", .Navigated("https://pond.test/#reeds"))

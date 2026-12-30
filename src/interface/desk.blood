@@ -21,6 +21,8 @@ pub struct State {
     policies: std.Map<str, page_scripts.Policy> = std.Map.new()
     /// Only the active page can open a page, so there is one for all.
     watch: page_events.Watch = page_events.Watch {}
+    /// What the page of a picked link said before it had a place. It is no visit until then.
+    early: Vec<page_events.Event> = []
 
     stage: Stage = Stage {}
 

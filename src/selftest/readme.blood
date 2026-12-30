@@ -65,6 +65,8 @@ pub fn Test.readme(mut t: Test) needs { std.Unsafe, win.Win, Os } {
     t.settle(commands.HUD_TIME.to_u64() + 900)
     t.shot("readme-history")
     t.check("the history map shows a picture of all four pages", is_seen, "${all.len()}")
+    let is_known = t.state { s => !all.any({ id => !s.visits.summaries.contains_str(id) }) }
+    t.check("and says when each was visited", is_known && !t.words().contains("No recorded visit"), t.panel_words())
     t.key(0x1B)
     t.settle(900)
     t.hold([VK_ALT], 0x57)

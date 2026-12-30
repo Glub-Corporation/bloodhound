@@ -29,9 +29,27 @@ test "a page that is not in use tells its title and icon, but makes no history" 
     let s = state(node("trail-2", START))
     s.nodes.insert("trail-1", node("trail-1", "https://example.com/other"))
     assert(on(s, .Navigated("https://example.com/next")) == [])
-    let want: Vec<Outcome> = [.SetTitle { page: "trail-1", title: "Pond" }]
+    // The history looks itself whether the page was at this address.
+    let want: Vec<Outcome> = [.SetTitle { page: "trail-1", title: "Pond" }, .NameVisit { page: "trail-1", title: "Pond", url: START.clone() }]
     assert(on(s, .Title("Pond")) == want)
     assert(on(s, .Editable(true)) == [])
+}
+test "a load that began in use is a visit, also when another page is in use by then" {
+    let s = state(node("trail-1", START))
+    s.nodes.insert("trail-2", node("trail-2", "https://example.com/other"))
+    let w = Watch {}
+    let to = "https://example.com/slow"
+    assert(w.on(s, "trail-1", START, .LoadStarted) == [])
+    s.active = "trail-2"
+    let want: Vec<Outcome> = [.SetAddress { page: "trail-1", url: to.clone() }, .AddVisit { page: "trail-1", from: "", url: to.clone(), how: .InPlace }]
+    assert(w.on(s, "trail-1", START, .Navigated("$to")) == want)
+    // Only that one. Where it goes by itself later is nobody's visit.
+    assert(w.on(s, "trail-1", to, .Navigated(START.clone())) == [])
+    s.active = "trail-1"
+    let _ = w.on(s, "trail-1", START, .LoadStarted)
+    let _ = w.on(s, "trail-1", START, .LoadStopped)
+    s.active = "trail-2"
+    assert(w.on(s, "trail-1", START, .Navigated("$to")) == [])
 }
 test "titles and icons are for the page they came from" {
     let s = state(node("trail-1", START))
