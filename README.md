@@ -114,4 +114,4 @@ same terms.
 The license is for the code. It gives no right to the name Bloodhound or its icon: please give a changed version that you share
 a name and an icon of its own. The names are all in `src/app/brand.blood`, and with others there, both can be installed.
 
-What Bloodhound uses from others, and under which terms, is in `assets/licenses`.
+What Bloodhound uses from others, and under which terms, is in `assets/licenses`, and in Bloodhound under Settings, Licenses.

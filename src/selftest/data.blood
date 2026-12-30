@@ -101,6 +101,7 @@ pub fn Test.data(mut t: Test) needs { std.Unsafe, win.Win, Os } {
     t.saved_passwords(p)
     t.private_passwords()
     t.closed_while_asked()
+    t.licenses()
 }
 
 const KEPT: str = "Promise.all([caches.keys(),fetch('/data/auth?plain').then(r=>r.text())]).then(([c,a])=>[document.cookie,localStorage.hound??'',c.length,a].join())"
@@ -215,4 +216,35 @@ fn Test.closed_while_asked(mut t: Test) needs { std.Unsafe, win.Win, Os } {
     t.key(0x1B)
     let form = t.filled("/data/login?deleted")
     t.check("and nothing is filled in any more", form == ",", form)
+}
+
+/// Settings, Licenses: every text in the exe is there to read.
+fn Test.licenses(mut t: Test) needs { std.Unsafe, win.Win, Os } {
+    let _ = t.settings()
+    let _ = t.go_on("Open licenses")
+    t.key(0x0D)
+    let open = t.until_panel(.Licenses)
+    t.idle(300)
+    t.shot("data-7-licenses")
+    let lost: Vec<str> = []
+    let listed = [it.file.clone() for it in licenses_panel.items()]
+    for file in assets.names("licenses/") { if !listed.contains(file) { lost.push("$file is not in the list") } }
+    for it in licenses_panel.items() {
+        let _ = t.go_on(it.name)
+        t.key(0x0D)
+        let is_there = t.wait(4000) { => t.state { s => s.licenses.text.len() > 500 } }
+        if !is_there { lost.push("${it.file} has no text") }
+        if it.file == "hound.txt" {
+            t.idle(300)
+            t.shot("data-8-license")
+            t.key(0x23) // End
+            let _ = t.until_shows("why-not-lgpl")
+            t.shot("data-9-license-end")
+            t.check("End goes to the end of a long license", t.shows("why-not-lgpl"), t.panel_words())
+        }
+        t.key(0x1B)
+        let _ = t.wait(2000) { => t.on() == it.name }
+    }
+    t.check("Settings has the text of every license", open && lost.is_empty() && t.on() == "Themes", "${seen(lost)} ${t.on()}")
+    t.key(0x1B)
 }

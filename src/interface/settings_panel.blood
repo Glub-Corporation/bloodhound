@@ -66,6 +66,7 @@ pub enum Msg {
     Saving
     AgreePasswords
     DeletePasswords
+    Licenses
 }
 
 const CHECK_AGAIN_MS: i64 = 2000
@@ -100,6 +101,7 @@ pub fn on(mut s: face.State, move m: Msg) {
     let was_removing = std.mem.replace(mut s.options.removing, "")
     match move m {
         .Themes => desk.open(mut s, .Themes)
+        .Licenses => desk.open(mut s, .Licenses)
         .MakeDefault => if s.options.is_default != .Some(true) { s.ask(.DefaultApps) }
         .CheckDefault(n) => {
             // This is no press of anybody.

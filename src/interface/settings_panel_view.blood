@@ -26,6 +26,7 @@ pub fn draw(mut v: ui.View<face.Msg>, s: face.State) {
                     draw_imports(mut v, s)
                     draw_search(mut v, s)
                     draw_passwords(mut v, s)
+                    draw_licenses(mut v, s)
                 }
             }
             kit.key_hints(mut v, [["J K | Tab", "Move"], ["Enter", "Press"], ["H L", "Change a list"], ["F", "Letters"],
@@ -317,5 +318,12 @@ fn draw_passwords(mut v: ui.View<face.Msg>, s: face.State) {
         agree(mut v, s, o.is_passwords_agreed, "I understand that deleted passwords cannot be brought back.", AGREE_PASSWORDS, .AgreePasswords)
         kit.gap(mut v, "g3", 16.0)
         button_and_text(mut v, s, "Delete all saved passwords", .Danger, .DeletePasswords, o.is_passwords_agreed && !o.is_working, o.passwords_text)
+    }
+}
+
+fn draw_licenses(mut v: ui.View<face.Msg>, s: face.State) {
+    kit.section(mut v, "licenses", "Licenses", "Bloodhound is free software under the GNU General Public License. Read it here, with the licenses of what Bloodhound uses from others.", false, wide_of(s), s.look) { mut v =>
+        kit.gap(mut v, "g1", 16.0)
+        kit.button(mut v, "open", "Open licenses", .Soft, s.look, msg(.Licenses))
     }
 }

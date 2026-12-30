@@ -27,6 +27,8 @@ pub enum Ask {
     Tint(str)
     /// A theme to share.
     Copy { name: str, code: str }
+    /// The text of one, by its file.
+    License(str)
     Monitors
     /// By the number that Windows has for it.
     ToMonitor(u64)
@@ -110,6 +112,8 @@ pub enum Heard {
     Remembered(Vec<site.Remembered>)
     PermissionSet { origin: str, permission: site.Permission, ok: bool }
     Copied { name: str, ok: bool }
+    /// "" when there is no such text.
+    License { file: str, text: str }
     /// JPEG, as an address with the picture in it. "" when there is none.
     Picture { page: str, n: u64, picture: str }
     Player { page: str, n: u64, said: Option<std.json.Value> }

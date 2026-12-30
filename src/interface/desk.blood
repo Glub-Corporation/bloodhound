@@ -227,6 +227,7 @@ pub fn open(mut s: face.State, p: face.Panel) {
         .Help => help_panel.open(mut s)
         .History => history_panel.open(mut s)
         .Import => import_panel.open(mut s)
+        .Licenses => licenses_panel.open(mut s)
         .Monitors | .Placing => monitors_panel.open(mut s)
         .Settings => settings_panel.open(mut s)
         .Site => site_panel.open(mut s)
@@ -388,6 +389,7 @@ fn heard(mut s: face.State, move h: ask.Heard) {
         .Monitors(_) | .OnMonitor(_) | .Placed { .. } => monitors_panel.heard(mut s, h)
         .BookmarkSources(_) | .Bookmarks { .. } | .BookmarkFile(_) => import_panel.heard(mut s, h)
         .AskedBookmarks { from, found } => on_asked_bookmarks(mut s, from, found)
+        .License { .. } => licenses_panel.heard(mut s, h)
         .Copied { .. } => themes_panel.heard(mut s, h)
         .PermissionsChanged | .BlockingChanged | .Remembered(_) => {
             site_panel.heard(mut s, h.clone())

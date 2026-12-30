@@ -27,6 +27,8 @@ enum Keys {
 fn keys_of(s: face.State) -> Keys {
     if is_request(s) { return .All }
     match s.top() {
+        // A text has nothing to choose.
+        .Licenses => if s.licenses.at.is_some() { .Tab } else { .All }
         .Downloads | .Import | .Name | .Question | .Settings | .Site | .StopDownloads | .Themes | .Update => .All
         // Nothing in it can have the keyboard: all keys move the window.
         .Placing => .None
@@ -387,6 +389,7 @@ pub fn panel_key(mut s: face.State, k: commands.Key) -> bool {
         .Help => help_panel.key(mut s, k)
         .History => history_panel.key(mut s, k)
         .Import => import_panel.key(mut s, k)
+        .Licenses => licenses_panel.key(mut s, k)
         .Monitors | .Placing => monitors_panel.key(mut s, k)
         .Name | .Question => board_panel.key(mut s, k)
         .Settings => settings_panel.key(mut s, k)

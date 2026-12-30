@@ -37,6 +37,11 @@ pub fn find(path: str) -> Option<File> needs { std.Unsafe, win.Win } {
     }
     .None
 }
+/// What there is in one folder of them, which `from` names with its slash.
+pub fn names(from: str) -> Vec<str> needs { std.Unsafe, win.Win } {
+    let .Some(list) = resource(LIST) else { return [] }
+    [line[from.len()..line.len()].clone() for line in text(list).lines() if line.starts_with(from)]
+}
 /// Writes the letters of the themes to `dir`, if they are not there yet: Windows takes them only from a file.
 pub fn unpack_fonts(dir: str) needs { std.Unsafe, win.Win } {
     files.make_dirs(dir)

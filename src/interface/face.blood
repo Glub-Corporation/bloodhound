@@ -21,6 +21,7 @@ pub enum Panel {
     Help
     History
     Import
+    Licenses
     Monitors
     /// Naming a Workspace.
     Name
@@ -128,6 +129,7 @@ pub struct State {
     help: help_panel.State = help_panel.State {}
     history: history_panel.State = history_panel.State {}
     importing: import_panel.State = import_panel.State {}
+    licenses: licenses_panel.State = licenses_panel.State {}
     monitors: monitors_panel.State = monitors_panel.State {}
     options: settings_panel.State = settings_panel.State {}
     site: site_panel.State = site_panel.State {}
@@ -282,6 +284,7 @@ pub enum Msg {
     Help(help_panel.Msg)
     History(history_panel.Msg)
     Import(import_panel.Msg)
+    Licenses(licenses_panel.Msg)
     Monitors(monitors_panel.Msg)
     Settings(settings_panel.Msg)
     Site(site_panel.Msg)
@@ -410,6 +413,7 @@ pub fn act(mut s: State, move msg: Msg) {
         .Help(m) => help_panel.on(mut s, m)
         .History(m) => history_panel.on(mut s, m)
         .Import(m) => import_panel.on(mut s, m)
+        .Licenses(m) => licenses_panel.on(mut s, m)
         .Monitors(m) => monitors_panel.on(mut s, m)
         .Settings(m) => settings_panel.on(mut s, m)
         .Site(m) => site_panel.on(mut s, m)
@@ -455,6 +459,7 @@ fn draw_panel(mut v: ui.View<Msg>, s: State, p: Panel) {
         .Help => help_panel.draw(mut v, s)
         .History => history_panel.draw(mut v, s)
         .Import => import_panel.draw(mut v, s)
+        .Licenses => licenses_panel.draw(mut v, s)
         .Monitors | .Placing => monitors_panel.draw(mut v, s)
         .Name | .Question => board_panel.draw_dialog(mut v, s)
         .Settings => settings_panel.draw(mut v, s)

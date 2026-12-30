@@ -1,0 +1,76 @@
+namespace licenses_panel.tests
+
+fn opened() -> face.State {
+    let s = face.new_state()
+    desk.open(mut s, .Licenses)
+    s
+}
+fn press(mut w: ui.Scene<face.Msg>, mut s: face.State, name: str) -> bool {
+    let t = dialog_keys.press(mut w, mut s, commands.Key { name: name.clone() })
+    for i in t.then { w.input_with(mut s, i, face.draw, face.on) }
+    screen_tests.step(mut w, mut s)
+    t.is_used
+}
+fn long_text() -> str { std.text.join(["Line $n of the text" for n in 0..700u64], "\n") }
+
+test "Enter opens the text of a license, and Escape goes back to where it was" {
+    let s = opened()
+    let w = screen_tests.open(mut s)
+    assert screen_tests.is_on(w, "Bloodhound") && screen_tests.shows(w, "without any warranty")
+    let _ = press(mut w, mut s, "j")
+    assert screen_tests.is_on(w, "Blood")
+    let _ = press(mut w, mut s, "Enter")
+    assert screen_tests.asked(mut s).any({ q => q == .License("blood.txt") })
+    // That of another one comes too late.
+    face.act(mut s, .Heard(.License { file: "hound.txt", text: "Not this" }))
+    face.act(mut s, .Heard(.License { file: "blood.txt", text: "MIT License" }))
+    screen_tests.step(mut w, mut s)
+    assert screen_tests.shows(w, "MIT License") && !screen_tests.shows(w, "Not this")
+    assert press(mut w, mut s, "Escape")
+    assert s.panel == .Licenses && screen_tests.is_on(w, "Blood")
+    assert press(mut w, mut s, "Escape")
+    assert s.panel == .None
+}
+test "a long text scrolls to its end, and only what is in sight is drawn" {
+    let s = opened()
+    let w = screen_tests.open(mut s)
+    let _ = press(mut w, mut s, "Enter")
+    face.act(mut s, .Heard(.License { file: "hound.txt", text: long_text() }))
+    screen_tests.step(mut w, mut s)
+    assert screen_tests.shows(w, "Line 0 of") && !screen_tests.shows(w, "Line 200 of")
+    assert press(mut w, mut s, "End")
+    for _ in 0..40u64 { screen_tests.step(mut w, mut s) }
+    assert screen_tests.shows(w, "Line 699 of") && !screen_tests.shows(w, "Line 0 of")
+    // The next one starts at its top.
+    let _ = press(mut w, mut s, "Backspace")
+    let _ = press(mut w, mut s, "Enter")
+    face.act(mut s, .Heard(.License { file: "hound.txt", text: long_text() }))
+    screen_tests.step(mut w, mut s)
+    assert screen_tests.shows(w, "Line 0 of")
+}
+test "a text that is not there says so" {
+    let s = opened()
+    let w = screen_tests.open(mut s)
+    let _ = press(mut w, mut s, "Enter")
+    face.act(mut s, .Heard(.License { file: "hound.txt", text: "" }))
+    screen_tests.step(mut w, mut s)
+    assert screen_tests.shows(w, "This text is missing.")
+}
+test "the list and a text fit in a small window" {
+    let s = opened()
+    s.wide = 640.0
+    s.high = 420.0
+    let w = screen_tests.open(mut s)
+    let panel = ui.Id.root().child("hound").child("licenses").child("middle").child("panel")
+    for _ in 0..2u64 {
+        let r = screen_tests.place(w, panel)
+        assert r.h > 100.0 && r.h <= s.high * 0.9 + 0.5 && r.w <= s.wide
+        let keys = screen_tests.place(w, panel.child("keys"))
+        assert keys.y + keys.h <= r.y + r.h + 0.5
+        let _ = press(mut w, mut s, "Enter")
+    }
+}
+test "a line that is too long goes on below, as far in as it was" {
+    assert licenses_panel.wrapped("short\n\n  one two three four", 12) == ["short", "", "  one two", "  three four"]
+    assert licenses_panel.wrapped("https://a.very.long.address/ x", 10) == ["https://a.very.long.address/", "x"]
+}
