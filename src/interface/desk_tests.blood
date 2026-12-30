@@ -417,7 +417,7 @@ test "tiles are sized with keys, and Escape leaves full screen after the letters
     // Letters come off first, and full screen stays.
     p.did = []
     presses(mut p, ["f", "Escape"])
-    assert(was_told(p, "GlubHints.clear()") && p.s.full != "")
+    assert(was_told(p, "BloodhoundHints.clear()") && p.s.full != "")
     presses(mut p, ["Escape"])
     assert(p.s.full == "")
     presses(mut p, ["Alt+="])

@@ -1,8 +1,8 @@
 /// `themes`: trying, choosing, making and adding themes with real keys, and the window's own color.
 /// The clipboard belongs to whoever is using this PC, so nothing here copies.
-namespace glub.selftest
+namespace hound.selftest
 
-const SHARED: str = "Look at this: glub-theme/Pond%20night/102030-1c3040-e8f0f0-7fd0c0-8fb0e0-9fd08f-f0d080-f09090 !"
+const SHARED: str = "Look at this: bloodhound-theme/Pond%20night/102030-1c3040-e8f0f0-7fd0c0-8fb0e0-9fd08f-f0d080-f09090 !"
 
 /// The theme on the card that has the keyboard, and nothing anywhere else.
 fn Test.theme_card(t: Test) -> str {
@@ -13,7 +13,7 @@ fn Test.theme_card(t: Test) -> str {
         if is_there { it.id.clone() } else { "" }
     }
 }
-/// The background that all of Glub is drawn with.
+/// The background that all of Bloodhound is drawn with.
 fn Test.canvas(t: Test) -> str { t.state { s => theme.write(s.look.canvas) } }
 fn Test.themes_title(t: Test) -> str {
     if t.panel() != .Themes { return "" }
@@ -30,7 +30,7 @@ fn Test.clearer_colors(t: Test) -> str {
 }
 
 fn Test.themes_from_settings(t: Test) -> bool needs { std.Unsafe, win.Win, Os } {
-    glub.focus(t.a, glub.SHELL)
+    hound.focus(t.a, hound.SHELL)
     t.idle(300)
     t.hold([VK_CONTROL], 0xBC)
     let _ = t.until_on("Open themes")
@@ -64,7 +64,7 @@ fn Test.has_ring(t: Test, left: view.View, right: view.View, ring: u32) -> bool 
     }
     false
 }
-fn Test.window_color(t: Test) -> str { glub.peek(t.a) { c => c.color.clone() } ?? "" }
+fn Test.window_color(t: Test) -> str { hound.peek(t.a) { c => c.color.clone() } ?? "" }
 
 pub fn Test.themes(mut t: Test) needs { std.Unsafe, win.Win, Os } {
     let _ = t.until_shell()
@@ -80,17 +80,17 @@ pub fn Test.themes(mut t: Test) needs { std.Unsafe, win.Win, Os } {
     let open = t.themes_from_settings()
     t.idle(400)
     t.shot("themes-2-library")
-    t.check("Settings opens the themes on the one in use", open && t.theme_card() == "glub" && t.themes_title() == "Themes", "${t.theme_card()} ${t.themes_title()}")
+    t.check("Settings opens the themes on the one in use", open && t.theme_card() == "blood" && t.themes_title() == "Themes", "${t.theme_card()} ${t.themes_title()}")
     let found = t.go_to_theme("gruvbox-dark")
     t.idle(400)
     t.shot("themes-3-trying")
-    t.check("the arrow keys try a theme on all of Glub", found && t.canvas() == "#282828", "${t.theme_card()} ${t.canvas()}")
+    t.check("the arrow keys try a theme on all of Bloodhound", found && t.canvas() == "#282828", "${t.theme_card()} ${t.canvas()}")
     let row = t.top_of_focus()
     t.key(0x28)
     t.check("Down goes to the next row", t.top_of_focus() > row, "$row ${t.theme_card()}")
     t.key(0x1B)
     t.idle(400)
-    t.check("Escape brings the old theme back", t.canvas() == "#2e3440" && t.themes_title() == "", "${t.canvas()} ${t.themes_title()}")
+    t.check("Escape brings the old theme back", t.canvas() == "#0a0a0a" && t.themes_title() == "", "${t.canvas()} ${t.themes_title()}")
     t.key(0x4A)
     t.check("and the keyboard is back at the page", mode_of(t) == .Normal && focused(t) == right.id, "${focused(t)} ${right.id}")
 
@@ -162,7 +162,7 @@ fn Test.own_themes(mut t: Test) needs { std.Unsafe, win.Win, Os } {
     // --- after a restart ---
     let _ = t.close()
     let .Some(again) = launch(t.dir) else {
-        t.check("Glub starts again", false, "")
+        t.check("Bloodhound starts again", false, "")
         return
     }
     t.a = again
@@ -182,6 +182,6 @@ fn Test.own_themes(mut t: Test) needs { std.Unsafe, win.Win, Os } {
     t.key(0x2E)
     t.idle(400)
     t.shot("themes-8-deleted")
-    t.check("Delete asks once, then Glub has its own theme again", still.starts_with("own-") && t.theme_card() == "glub" && t.canvas() == "#2e3440", "$still ${t.theme_card()} ${t.canvas()}")
+    t.check("Delete asks once, then Bloodhound has its own theme again", still.starts_with("own-") && t.theme_card() == "blood" && t.canvas() == "#0a0a0a", "$still ${t.theme_card()} ${t.canvas()}")
     t.key(0x1B)
 }

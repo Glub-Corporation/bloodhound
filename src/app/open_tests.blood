@@ -5,7 +5,7 @@ test "only web addresses are accepted" {
         for ok in ["http://a.b", "https://a.b/c?d=e#f", "HTTPS://A.B/", "http://user@a.b:8080/x", "http://localhost:1/", "https://[::1]/", "https://münchen.example/ü"] { assert address(ok) == .Some(ok.clone()) }
         assert address("https://a.b/two words") == .Some("https://a.b/two%20words")
         for bad in ["", " ", "a.b", "http:", "http://", "http:///x", "https://?x", "https://:80/", "https://user@/", "https:/a.b", "ftp://a.b", "javascript:alert(1)", "data:text/html,x", "about:blank"] { assert address(bad).is_none() }
-        for bad in ["edge://settings", "ms-settings:defaultapps", "GlubHTML:x", " https://a.b", "https://a.b/\n--uninstall", "https://a.b/\0", "https://a b/", "view-source:https://a.b", "--uninstall"] { assert address(bad).is_none() }
+        for bad in ["edge://settings", "ms-settings:defaultapps", "BloodhoundHTML:x", " https://a.b", "https://a.b/\n--uninstall", "https://a.b/\0", "https://a b/", "view-source:https://a.b", "--uninstall"] { assert address(bad).is_none() }
         let long = "https://a.b/"
         while long.len() < MAX_BYTES { long.push("x") }
         assert address(long).is_some()
@@ -26,7 +26,7 @@ test "only documents on this pc are accepted" {
             assert url.contains("tests-open%20%C3%BC%23%25/")
             assert url.ends_with(f)
             assert local_document(url) == .Some(path.clone())
-            // The same after it was sent to a running Glub.
+            // The same after it was sent to a running Bloodhound.
             assert address(url) == .Some(url.clone())
             assert local_document("$url?q#part") == .Some(path.clone())
             assert address("$url?q=a b#part") == .Some("$url?q=a%20b#part")
@@ -55,7 +55,7 @@ test "nothing in an address becomes an option" {
         assert started(["https://a.b/"]) == "|https://a.b/"
         assert started(["--data-dir=x", "https://a.b/"]) == "--data-dir=x|https://a.b/"
         assert started(["--open", "https://a.b/"]) == "|https://a.b/"
-        // `"glub-browser.exe" --open "%1"` with a quote inside the address, or an "address" that is an option.
+        // `"bloodhound.exe" --open "%1"` with a quote inside the address, or an "address" that is an option.
         assert started(["--open", "https://a.b/", "--uninstall", "--silent"]) == "|"
         assert started(["--open", "--uninstall"]) == "|"
         assert started(["--open", "--data-dir=x"]) == "|"
@@ -107,6 +107,6 @@ test "what arrives is checked again" {
 test "data folders have different marks" {
     assert mark_of(r"C:\A\Data") == mark_of(r"c:\a\data")
     assert mark_of(r"C:\A\Data") != mark_of(r"C:\A\Data2")
-    // A Glub of another version looks for the same mark.
-    assert mark_of("x") == 0xe438_8ca4_af2a_a497
+    // A Bloodhound of another version looks for the same mark.
+    assert mark_of("x") == 6944863901081692279
 }

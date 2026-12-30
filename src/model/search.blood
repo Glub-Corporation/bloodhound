@@ -1,7 +1,7 @@
 /// Turning words into a search, with the engine somebody chose.
 namespace search
 
-/// `home` is what Glub opens where it needs a page and nobody has typed anything.
+/// `home` is what Bloodhound opens where it needs a page and nobody has typed anything.
 pub struct Engine { id: str, name: str, home: str, search: str }
 const ENGINES: [[str; 4]; 6] = [
     ["google", "Google", "https://www.google.com/", "https://www.google.com/search?q=%s"]

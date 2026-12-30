@@ -24,7 +24,6 @@ pub fn key(mut s: face.State, k: commands.Key) -> bool {
     true
 }
 
-const ROW: ui.Font = ui.Font { size_pt: 13.0, face: ui.FACE_REGULAR }
 /// Between a key and its words, and between the two sides.
 const BESIDE_KEY: f32 = 14.4
 const BETWEEN: f32 = 40.0
@@ -49,8 +48,8 @@ pub fn draw(mut v: ui.View<face.Msg>, s: face.State) {
         for part in side {
             tall += 16.0 + (23.2 + ROWS) * part.rows.len().to_f32()
             for row in part.rows {
-                most = std.num.max(most, kit.key_width(mut v, row[0]))
-                words = std.num.max(words, v.measure_text(row[1], ROW))
+                most = std.num.max(most, kit.key_width(mut v, l, row[0]))
+                words = std.num.max(words, v.measure_text(row[1], kit.font(l, kit.NORMAL, ui.FACE_REGULAR)))
             }
         }
         high = std.num.max(high, tall)
@@ -58,7 +57,7 @@ pub fn draw(mut v: ui.View<face.Msg>, s: face.State) {
         wide += most + BESIDE_KEY + words + BETWEEN
     }
     // A short list is still as wide as its title and the keys along the bottom.
-    wide = std.num.max(wide, v.measure_text(help.heading(), ui.Font.sized(kit.LARGE, ui.FACE_BOLD)) + 74.0)
+    wide = std.num.max(wide, v.measure_text(help.heading(), kit.font(l, kit.LARGE, ui.FACE_BOLD)) + 74.0)
     wide = std.num.min(std.num.max(wide, hints_wide(mut v, s)), s.wide - 48.0)
     // In a low window the list scrolls, and its title and the keys along the bottom stay.
     let fits: ui.Sizing = .Fixed { pt: std.num.min(high, s.high * 0.9 - AROUND) }
@@ -75,13 +74,13 @@ pub fn draw(mut v: ui.View<face.Msg>, s: face.State) {
     }
 }
 fn draw_sides(mut v: ui.View<face.Msg>, help: help_text.Help, keys: Vec<f32>, l: theme.Look) {
-    let words = v.style(kit.plain(l.second, kit.NORMAL))
+    let words = v.style(kit.plain(l, l.second, kit.NORMAL))
     for c in 0..help.columns.len() {
         v.col_ix(c, ui.Box { w: .Hug, gap: SECTIONS }) { mut v =>
             for i in 0..help.columns[c].len() {
                 let part: view help_text.Section = help.columns[c][i]
                 v.col_ix(i, ui.Box { w: .Hug, gap: ROWS }) { mut v =>
-                    kit.heading(mut v, "title", part.title, l.accent)
+                    kit.heading(mut v, l, "title", part.title, l.accent)
                     for r in 0..part.rows.len() {
                         v.row_ix(r, ui.Box { w: .Hug, gap: BESIDE_KEY, align: .Center }) { mut v =>
                             v.row("keys", ui.Box { w: .Fixed { pt: keys[c] } }) { mut v => kit.key(mut v, "key", part.rows[r][0], l) }
@@ -94,11 +93,11 @@ fn draw_sides(mut v: ui.View<face.Msg>, help: help_text.Help, keys: Vec<f32>, l:
         }
     }
 }
-fn hint(mut v: ui.View<face.Msg>, h: [str; 2]) -> f32 { kit.key_width(mut v, h[0]) + 6.4 + v.measure_text(h[1], ui.Font.sized(kit.TINY, ui.FACE_REGULAR)) }
+fn hint(mut v: ui.View<face.Msg>, l: theme.Look, h: [str; 2]) -> f32 { kit.key_width(mut v, l, h[0]) + 6.4 + v.measure_text(h[1], kit.font(l, kit.TINY, ui.FACE_REGULAR)) }
 fn hints_wide(mut v: ui.View<face.Msg>, s: face.State) -> f32 {
     let out: f32 = 41.0
-    for h in help_text.HINTS { out += hint(mut v, h) + 17.6 }
-    if s.is_private() { out - 17.6 } else { out + hint(mut v, help_text.TOUR) }
+    for h in help_text.HINTS { out += hint(mut v, s.look, h) + 17.6 }
+    if s.is_private() { out - 17.6 } else { out + hint(mut v, s.look, help_text.TOUR) }
 }
 /// The keys along the bottom. The one of the tour can also be clicked.
 fn draw_hints(mut v: ui.View<face.Msg>, s: face.State) {
@@ -110,7 +109,7 @@ fn draw_hints(mut v: ui.View<face.Msg>, s: face.State) {
         if !s.is_private() {
             // Over the last of them, which ends at the right end of a row in the middle.
             let whole = hints_wide(mut v, s) - 41.0
-            let last = hint(mut v, help_text.TOUR)
+            let last = hint(mut v, l, help_text.TOUR)
             v.row("tour", ui.Box { h: .Fixed { pt: 52.0 }, align: .Center, justify: .Center, pad: ui.Insets { left: whole - last, top: 1.0, right: 0.0, bottom: 0.0 } }) { mut v =>
                 v.rect("press", ui.Box.fixed(last, 23.2))
                 v.on_click(.Help(.StartTour))

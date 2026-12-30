@@ -1,12 +1,12 @@
 /// `keyboard`: letters on fields inside web components and frames, Escape, sound in Open page control,
 /// and every setting without a mouse.
-namespace glub.selftest
+namespace hound.selftest
 
-const LETTERS: str = r##"document.querySelectorAll('[data-glub-hint]').length"##
+const LETTERS: str = r##"document.querySelectorAll('[data-hound-hint]').length"##
 
-const ALL_LETTERS: str = r##"[...document.querySelectorAll('[data-glub-hint]')].map(e=>[e.dataset.glubHint,Math.round(parseFloat(e.style.left)),Math.round(parseFloat(e.style.top))].join(' '))"##
+const ALL_LETTERS: str = r##"[...document.querySelectorAll('[data-hound-hint]')].map(e=>[e.dataset.houndHint,Math.round(parseFloat(e.style.left)),Math.round(parseFloat(e.style.top))].join(' '))"##
 /// The community, the title and the comments: never the invisible link in the corner.
-const LETTERS_AT_TITLES: str = r##"(()=>{const t=[...document.querySelectorAll('h3 b')].map(a=>a.getBoundingClientRect());return [document.querySelectorAll('[data-glub-hint]').length,t.map(r=>[...document.querySelectorAll('[data-glub-hint]')].filter(m=>{const b=m.getBoundingClientRect();return Math.abs(b.right-r.left)<6&&Math.abs((b.top+b.bottom-r.top-r.bottom)/2)<4}).length)]})()"##
+const LETTERS_AT_TITLES: str = r##"(()=>{const t=[...document.querySelectorAll('h3 b')].map(a=>a.getBoundingClientRect());return [document.querySelectorAll('[data-hound-hint]').length,t.map(r=>[...document.querySelectorAll('[data-hound-hint]')].filter(m=>{const b=m.getBoundingClientRect();return Math.abs(b.right-r.left)<6&&Math.abs((b.top+b.bottom-r.top-r.bottom)/2)<4}).length)]})()"##
 const SHOWN_CONTROLS: str = r##"['bar','tools','menu'].map(id=>Math.round(getComputedStyle(document.getElementById(id)).opacity)).join('')"##
 const F: u32 = 0x46
 const I: u32 = 0x49
@@ -254,7 +254,7 @@ fn Test.letters_on_a_login(mut t: Test) needs { std.Unsafe, win.Win, Os } {
     // The button, two fields, and the field of the frame, which has its letter in its own document.
     let n = t.letters(v, 2)
     t.shot("keyboard-1-fields")
-    let tops = t.eval(v, "[...document.querySelectorAll('[data-glub-hint]')].map(e=>e.dataset.glubHint+Math.round(parseFloat(e.style.top)))")
+    let tops = t.eval(v, "[...document.querySelectorAll('[data-hound-hint]')].map(e=>e.dataset.houndHint+Math.round(parseFloat(e.style.top)))")
     t.check("i finds the button and the fields inside web components, each once", n == 3 && tops == "[\"A31\",\"S72\",\"D132\"]", "$n $tops")
     t.key(0x53)
     t.check("a letter puts the caret in such a field", mode_of(t) == .Insert && t.no_letters(v), "")
@@ -391,7 +391,7 @@ fn Test.dialogs_without_a_mouse(mut t: Test) needs { std.Unsafe, win.Win, Os } {
     t.key(0x27)
     // The card with the keyboard is the one that is chosen, by its name.
     let moved = t.state { s => if themes_panel.card_name(s, themes_panel.selected(s)) == s.focused { s.themes.selected.clone() } else { "" } }
-    t.check("the arrows work with the keyboard on no card", moved != "glub" && moved != "", moved)
+    t.check("the arrows work with the keyboard on no card", moved != "hound" && moved != "", moved)
     t.key(F)
     t.shot("keyboard-7-themes-letters")
     t.key(ESC)
@@ -568,7 +568,7 @@ fn Test.dialogs_and_what_is_around_them(mut t: Test) needs { std.Unsafe, win.Win
     let _ = t.until_panel(.Question)
     t.idle(300)
     t.shot("keyboard-12-last-workspace")
-    t.check("the only Workspace cannot be deleted, and Glub says why", t.panel() == .Question && t.controls().len() == 1, t.panel_words())
+    t.check("the only Workspace cannot be deleted, and Bloodhound says why", t.panel() == .Question && t.controls().len() == 1, t.panel_words())
     t.key(ENTER)
     t.check("Enter takes the message away", t.panel() != .Question, "")
     t.back_to_normal()

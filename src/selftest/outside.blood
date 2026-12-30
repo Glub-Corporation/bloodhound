@@ -1,5 +1,5 @@
-/// What reaches Glub from outside it: links from other programs, Windows' list of browsers, and the monitors.
-namespace glub.selftest
+/// What reaches Bloodhound from outside it: links from other programs, Windows' list of browsers, and the monitors.
+namespace hound.selftest
 
 
 fn Test.no_default_browser(mut t: Test) needs { std.Unsafe, win.Win, Os } {
@@ -89,7 +89,7 @@ fn Test.go_to_monitor(mut t: Test, all: Vec<monitors.Monitor>, n: u64) needs { s
     t.shot("monitors-${n + 1}-moved")
     let now = t.own_rect()
     let is_scaled = gap(ratio, to.dpi.to_f64() / 96.0) < 0.01 && gap(filled, width(now).to_f64()) < 3.0
-    t.check("Ctrl+Shift+M and ${n + 1} move Glub there, with the right size and scaling", shown && moved && bar && now == want && is_scaled && t.panel() == .None, "$shown $bar $moved ${show_rect(now)} ${show_rect(want)} $ratio $filled")
+    t.check("Ctrl+Shift+M and ${n + 1} move Bloodhound there, with the right size and scaling", shown && moved && bar && now == want && is_scaled && t.panel() == .None, "$shown $bar $moved ${show_rect(now)} ${show_rect(want)} $ratio $filled")
 }
 
 /// How wide the interface is, in pixels.
@@ -125,7 +125,7 @@ fn Test.placing(mut t: Test) needs { std.Unsafe, win.Win, Os } {
     t.hold([VK_SHIFT], 0x4B)
     t.idle(400)
     let sized = t.own_rect()
-    let said = t.words_of("Move and resize Glub")
+    let said = t.words_of("Move and resize Bloodhound")
     t.check("Shift+L makes it wider and Shift+K lower", sized == win.Rect { right: want.right + step, bottom: want.bottom - step, ..want } && said.contains("1040 × 660"), "${show_rect(sized)} $said")
     let filled = t.wide()
     t.check("and the interface fills the new size", gap(filled, width(sized).to_f64()) < 3.0, "$filled")

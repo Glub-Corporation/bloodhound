@@ -18,7 +18,6 @@ pub struct Update {
 /// How much of it is here.
 pub fn Update.percent(u: Update) -> u32 { if u.total == 0 { 0 } else { std.f64.round(u.got.to_f64() * 100.0 / u.total.to_f64()).to_u32_sat() } }
 
-pub const NAME: str = "Glub Browser"
 pub fn Update.icon(u: Update) -> str { match u.stage { .Failed => "icon:triangle-alert", .Ready => "icon:refresh-cw", _ => "icon:download" } }
 pub fn Update.heading(u: Update) -> str {
     match u.stage {
@@ -32,9 +31,9 @@ pub fn Update.version_text(u: Update) -> str { "Version ${u.version}" }
 /// The line above the notes, or why it failed. While it downloads there is `progress_text` instead.
 pub fn Update.summary(u: Update) -> str {
     match u.stage {
-        .Available => "Review what changed, then choose when Glub should download the update."
-        .Ready => "The update is downloaded. Restart now, or install it when Glub closes."
-        .Failed => if u.message == "" { "Glub could not complete the update." } else { u.message.clone() }
+        .Available => "Review what changed, then choose when Bloodhound should download the update."
+        .Ready => "The update is downloaded. Restart now, or install it when Bloodhound closes."
+        .Failed => if u.message == "" { "Bloodhound could not complete the update." } else { u.message.clone() }
         .Downloading => ""
     }
 }
@@ -134,7 +133,7 @@ pub fn Update.note_lines(u: Update) -> Vec<Note> {
         else if after_marks(line, if line.starts_with("*") { "*" } else { "-" }, 1) is .Some(rest) { out.push(.Bullet(plain(rest))) }
         else if !line.starts_with("```") && !line.starts_with("> [!") { out.push(.Line(plain(unquoted(line)))) }
     }
-    if !has_text { out.push(.Line("A new Glub Browser preview is ready.")) }
+    if !has_text { out.push(.Line("A new version of Bloodhound is ready.")) }
     out
 }
 /// What follows one to `most` marks and a space.

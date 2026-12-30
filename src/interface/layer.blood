@@ -1,8 +1,8 @@
 /// Where the interface is drawn: one see-through surface above the pages.
 ///
 /// Blood's own windows are not used, because the pages have to live in the same window. Its Windows host runs
-/// without a window here, and `create_gpu` gives it a surface that goes into Glub's. So text, icons, pictures and
-/// the renderer are Blood's, and the window, the keyboard and the mouse stay Glub's.
+/// without a window here, and `create_gpu` gives it a surface that goes into Bloodhound's. So text, icons, pictures and
+/// the renderer are Blood's, and the window, the keyboard and the mouse stay Bloodhound's.
 namespace layer
 
 /// What the renderer is told about its surface.
@@ -11,7 +11,7 @@ namespace layer
 struct Surface { kind: i32, hwnd: u64, software: u8, overlay: u8, light: u8 }
 const INTO_WINDOW: i32 = 1
 
-const GPU: str = "GlubSurface"
+const GPU: str = "BloodhoundSurface"
 extern service Gpu {
     fn create(s: Surface, w: u32, h: u32, scale: f32) -> u64 = "ui_gpu_create"
     fn swapchain(g: u64) -> u64 = "ui_gpu_swapchain"
@@ -19,8 +19,8 @@ extern service Gpu {
     fn forget_smoothing() = "ui_gpu_refresh_cleartype"
 }
 
-/// tools/glub.blood puts this in the place of `ui_gpu_create` in Blood's Windows host.
-@c_fn("glub_gpu_create")
+/// tools/hound.blood puts this in the place of `ui_gpu_create` in Blood's Windows host.
+@c_fn("hound_gpu_create")
 pub fn create_gpu(asked: u64, w: u32, h: u32, scale: f32) -> u64 {
     provide { std.Unsafe, win.Win, Gpu } {
         let s = std.ffi.Ptr.from_raw<Surface>(asked).read()
@@ -56,6 +56,8 @@ pub struct Layer {
     icons: std.Map<str, Vec<u8>>
     /// Where they are kept from one start to the next. "" for nowhere.
     icons_dir: str
+    /// The folder with the letters of the themes.
+    fonts: str
     drawn: Vec<str>
     /// The last key did something here, so it is not a letter for a field.
     was_used: bool
@@ -97,24 +99,24 @@ pub fn scale_of(hwnd: u64) -> f32 needs { win.Win } { win.Win.window_dpi(hwnd).t
 // The renderer is a service of its own. These start with none and are called through Windows' own list, so that
 // nothing else has to name it.
 /// 0 when there is no graphics card and no software for it.
-@c_fn("glub_layer_open")
-pub fn open_in(hwnd: u64, dcomp: u64, root: u64, is_test: u32) -> u64 {
-    provide { std.Unsafe, win.Win, ui.WindowHost, Gpu } { make(hwnd, dcomp, root, is_test != 0) }
+@c_fn("hound_layer_open")
+pub fn open_in(hwnd: u64, dcomp: u64, root: u64, fonts: u64, is_test: u32) -> u64 {
+    provide { std.Unsafe, win.Win, ui.WindowHost, Gpu } { make(hwnd, dcomp, root, win.text_at(fonts), is_test != 0) }
 }
 /// Takes in what has come. What the interface wants done is in `todo` then.
-@c_fn("glub_layer_feed")
+@c_fn("hound_layer_feed")
 pub fn feed_in(layer: u64, dcomp: u64) {
     provide { std.Unsafe, win.Win, ui.WindowHost, Gpu } { std.hot.with_box_mut<Layer, ()>(layer) { mut l => feed(mut l, dcomp) } }
 }
 /// Draws if there is something new to see. Returns for how many milliseconds nothing more will change by itself.
-@c_fn("glub_layer_draw")
+@c_fn("hound_layer_draw")
 pub fn draw_in(layer: u64, dcomp: u64) -> u32 {
     provide { std.Unsafe, win.Win, ui.WindowHost, Gpu } { std.hot.with_box_mut<Layer, u32>(layer) { mut l =>
         if l.scene.wants_frame_now() { draw(mut l, dcomp) }
         rest(l)
     } }
 }
-@c_fn("glub_layer_close")
+@c_fn("hound_layer_close")
 pub fn close_in(layer: u64, root: u64) {
     provide { std.Unsafe, win.Win, ui.WindowHost, Gpu } {
         std.hot.with_box_mut<Layer, ()>(layer) { mut l =>
@@ -127,24 +129,24 @@ pub fn close_in(layer: u64, root: u64) {
 }
 
 struct Surfaced { shell: ui.Window, gpu: u64 }
-fn surface(hwnd: u64, w: f32, h: f32, scale: f32) -> Surfaced needs { std.Unsafe, win.Win, ui.WindowHost } {
+fn surface(hwnd: u64, w: f32, h: f32, scale: f32, fonts: str) -> Surfaced needs { std.Unsafe, win.Win, ui.WindowHost } {
     let _ = win.Win.set_prop(hwnd, win.wide(GPU), WAITING)
-    let shell = ui.Window.open(w, h, "Glub Browser", .Dark,
+    let shell = ui.Window.open(w, h, brand.NAME, .Dark,
         .Headless { scale: if is_double(scale) { ui.BackingScale.Retina2x } else { ui.BackingScale.Scale1x } })
     let gpu = win.Win.prop(hwnd, win.wide(GPU))
     let _ = win.Win.remove_prop(hwnd, win.wide(GPU))
     if shell.is_open() {
         let _ = shell.set_ui_scale(rest_of(scale))
-        kit.use_fonts(mut shell)
+        kit.use_fonts(mut shell, fonts)
     }
     Surfaced { shell: move shell, gpu }
 }
-fn make(hwnd: u64, dcomp: u64, root: u64, is_test: bool) -> u64 needs { std.Unsafe, win.Win, ui.WindowHost } {
+fn make(hwnd: u64, dcomp: u64, root: u64, fonts: str, is_test: bool) -> u64 needs { std.Unsafe, win.Win, ui.WindowHost } {
     let r = window.client(hwnd)
     let scale = scale_of(hwnd)
     let w = points(r.right, scale)
     let h = points(r.bottom, scale)
-    let made = surface(hwnd, w, h, scale)
+    let made = surface(hwnd, w, h, scale, fonts)
     if !made.shell.is_open() || made.gpu <= WAITING {
         made.shell.close()
         return 0
@@ -163,6 +165,7 @@ fn make(hwnd: u64, dcomp: u64, root: u64, is_test: bool) -> u64 needs { std.Unsa
         inbox: []
         icons: std.Map.new()
         icons_dir: ""
+        fonts: fonts.clone()
         drawn: []
         was_used: false
         is_test
@@ -246,7 +249,7 @@ fn take(mut l: Layer, move one: In, dcomp: u64) needs { std.Unsafe, win.Win, ui.
             if scale == l.scale { return }
             l.scale = scale
             l.shell.close()
-            let made = surface(l.hwnd, points(l.width, scale), points(l.height, scale), scale)
+            let made = surface(l.hwnd, points(l.width, scale), points(l.height, scale), scale, l.fonts)
             l.gpu = made.gpu
             l.shell = move made.shell
             l.shown = 0
@@ -353,15 +356,15 @@ fn data_of(url: str) -> Vec<u8> {
     if data is .Ok(b) { b } else { [] }
 }
 
-// ---------- for the rest of Glub ----------
-pub fn put(a: glub.App, move one: In) { if a.layer != 0 { std.hot.with_box_mut<Layer, ()>(a.layer) { mut l => l.inbox.push(one.clone()) } } }
-pub fn tell(a: glub.App, m: face.Msg) { put(a, .Msg(m.clone())) }
-pub fn peek<R: ?Discard>(a: glub.App, f: Layer -> R from { f }) -> R { std.hot.with_box<Layer, R>(a.layer, f) }
-pub fn edit<R: ?Discard>(a: glub.App, f: (mut Layer) -> R from { f }) -> R { std.hot.with_box_mut<Layer, R>(a.layer, f) }
+// ---------- for the rest of Bloodhound ----------
+pub fn put(a: hound.App, move one: In) { if a.layer != 0 { std.hot.with_box_mut<Layer, ()>(a.layer) { mut l => l.inbox.push(one.clone()) } } }
+pub fn tell(a: hound.App, m: face.Msg) { put(a, .Msg(m.clone())) }
+pub fn peek<R: ?Discard>(a: hound.App, f: Layer -> R from { f }) -> R { std.hot.with_box<Layer, R>(a.layer, f) }
+pub fn edit<R: ?Discard>(a: hound.App, f: (mut Layer) -> R from { f }) -> R { std.hot.with_box_mut<Layer, R>(a.layer, f) }
 /// 0 when there is none.
-pub fn visual(a: glub.App) -> u64 { if a.layer == 0 { 0 } else { std.hot.with_box<Layer, u64>(a.layer) { l => l.visual } } }
+pub fn visual(a: hound.App) -> u64 { if a.layer == 0 { 0 } else { std.hot.with_box<Layer, u64>(a.layer) { l => l.visual } } }
 /// Where the caret of the field with the keyboard is, in the pixels of the window.
-pub fn caret(a: glub.App) -> Option<win.Rect> {
+pub fn caret(a: hound.App) -> Option<win.Rect> {
     peek(a) { l =>
         let c = l.scene.slab.shown.ime_cursor
         if c.active == 0 { .None } else {
@@ -371,7 +374,7 @@ pub fn caret(a: glub.App) -> Option<win.Rect> {
 }
 fn pixels(points: f32, scale: f32) -> i32 { std.f32.round(points * scale).to_i32() }
 /// A place in the window, in points.
-pub fn point(a: glub.App, p: win.Point) -> (f32, f32) {
+pub fn point(a: hound.App, p: win.Point) -> (f32, f32) {
     let k = std.hot.with_box<Layer, f32>(a.layer) { l => l.scale }
     (p.x.to_f32() / k, p.y.to_f32() / k)
 }
@@ -394,7 +397,7 @@ fn on_top(l: Layer, x: f32, y: f32) -> u64 {
     NOTHING
 }
 /// Whether the mouse is for the interface here, and not for a page below it.
-pub fn covers(a: glub.App, p: win.Point) -> bool {
+pub fn covers(a: hound.App, p: win.Point) -> bool {
     let (x, y) = point(a, p)
     peek(a) { l =>
         let i = on_top(l, x, y)
@@ -402,7 +405,7 @@ pub fn covers(a: glub.App, p: win.Point) -> bool {
     }
 }
 /// What lies beside a dialog, or between the tiles of the overview, moves the window.
-pub fn is_drag_area(a: glub.App, p: win.Point) -> bool {
+pub fn is_drag_area(a: hound.App, p: win.Point) -> bool {
     let (x, y) = point(a, p)
     peek(a) { l =>
         let i = on_top(l, x, y)
@@ -410,7 +413,7 @@ pub fn is_drag_area(a: glub.App, p: win.Point) -> bool {
     }
 }
 /// The text field at a place.
-pub fn field_at(a: glub.App, p: win.Point) -> ui.Id {
+pub fn field_at(a: hound.App, p: win.Point) -> ui.Id {
     let (x, y) = point(a, p)
     peek(a) { l =>
         let i = on_top(l, x, y)

@@ -1,10 +1,10 @@
-/// The pages of the tour and of the reader, and scripts for pages, built into the exe as Windows resources by `tools/glub.blood`.
+/// The pages of the tour and of the reader, scripts for pages, letters and licenses, built into the exe as Windows resources by `tools/hound.blood`.
 /// Resource 1000 lists them, one path a line. The first of them is 1001.
 namespace assets
 
 const RAW: u64 = 10
 const LIST: u64 = 1000
-/// The scripts that Glub runs beside a page.
+/// The scripts that Bloodhound runs beside a page.
 pub const GUEST: u64 = 900
 pub const READER_PAGE: u64 = 901
 pub const READER_EXTRACT: u64 = 902
@@ -36,4 +36,19 @@ pub fn find(path: str) -> Option<File> needs { std.Unsafe, win.Win } {
         if line == path { return resource(id) }
     }
     .None
+}
+/// What there is in one folder of them, which `from` names with its slash.
+pub fn names(from: str) -> Vec<str> needs { std.Unsafe, win.Win } {
+    let .Some(list) = resource(LIST) else { return [] }
+    [line[from.len()..line.len()].clone() for line in text(list).lines() if line.starts_with(from)]
+}
+/// Writes the letters of the themes to `dir`, if they are not there yet: Windows takes them only from a file.
+pub fn unpack_fonts(dir: str) needs { std.Unsafe, win.Win } {
+    files.make_dirs(dir)
+    for name in kit.INK_FILES {
+        let .Some(f) = find("fonts/$name") else { continue }
+        let path = files.join(dir, name)
+        // Without them the interface has the letters of Windows.
+        if files.size_of(path) != .Some(f.size.to_u64()) { let _ = try files.write(path, win.bytes_at(f.at, f.size.to_u64())) }
+    }
 }

@@ -168,10 +168,10 @@ test "more than can be saved is refused" {
     let links = [samples.bookmark("b$i", "Page", "https://site$i.test/", "") for i in 0..10000]
     s.shelf = samples.shelf("Huge", links)
     assert(import_model.problem(s, 9000000) == "")
-    assert(import_model.problem(s, 9000001) == "That is more than Glub can save. Choose fewer folders.")
+    assert(import_model.problem(s, 9000001) == "That is more than Bloodhound can save. Choose fewer folders.")
     links.push(samples.bookmark("more", "Page", "https://more.test/", ""))
     s.shelf = samples.shelf("Huge", links)
-    assert(import_model.problem(s, 1) == "Glub keeps up to 10,000 bookmarks. Choose fewer folders.")
+    assert(import_model.problem(s, 1) == "Bloodhound keeps up to 10,000 bookmarks. Choose fewer folders.")
 }
 test "the folders inside are listed only while a folder is open" {
     let t = import_model.build([folder("A", [], [folder("B", [link("C")], [], false)], false)])

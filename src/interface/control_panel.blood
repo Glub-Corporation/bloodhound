@@ -208,7 +208,7 @@ pub fn draw(mut v: ui.View<face.Msg>, s: face.State) {
     let wide = std.num.min(WIDE, s.wide - 48.0)
     let is_searching = s.control.list.is_searching
     let p = kit.Panel { title: "Open page control", name: "Center navigator", icon: "icon:layers", w: .Fixed { pt: wide },
-        max_h: s.high - 64.0, radius: kit.RADIUS_LG, airy: true }
+        max_h: s.high - 64.0, radius: l.round(kit.RADIUS_LG), airy: true }
     let above = HEADER + if playing.is_some() { 12.0 + PLAYER } else { 0.0 } + if is_searching { SEARCH_LINE } else { 0.0 }
     kit.backdrop(mut v, "control", l, .Close) { mut v =>
         let head = kit.open_headed(mut v, "panel", p, l)
@@ -236,10 +236,10 @@ fn player(mut v: ui.View<face.Msg>, s: face.State, x: desk.Playing, mute: str, w
     let ground = theme.mix(bar, l.panel2, 0.68)
     // The glow of the header shows through at the left.
     let glow = kit.color(theme.mix(theme.mix(bar, l.accent, 0.096), l.panel2, 0.68))
-    let box = v.style(ui.Style { bg: .Some(kit.color(ground)), border: .Some(kit.over(ground, l.second, 0.14)), border_w: 1.0, radius: 16.0
+    let box = v.style(ui.Style { bg: .Some(kit.color(ground)), border: .Some(kit.over(ground, l.second, 0.14)), border_w: 1.0, radius: l.round(16.0)
         gradient: .Some(ui.Gradient { from: glow, to: kit.color(ground), vertical: false }) })
     let circle = v.style(ui.Style { bg: .Some(kit.over(ground, l.accent, 0.04)), border: .Some(kit.over(ground, l.accent, 0.14)),
-        border_w: 1.0, radius: 18.0 })
+        border_w: 1.0, radius: l.round(18.0) })
     let is_muted = s.muted.ids.contains_str(x.page)
     let picture = s.picture(x.favicon)
     let has_keys = !s.control.list.is_searching
@@ -252,15 +252,15 @@ fn player(mut v: ui.View<face.Msg>, s: face.State, x: desk.Playing, mute: str, w
                 v.canvas("sound", ui.Size { w: 20.0, h: 20.0 }) { mut c, _ => icons.draw(mut c, "icon:volume-2", 20.0,
                     kit.color(l.text), 1.9) }
             } else {
-                let round = v.style(ui.Style { radius: 12.0 })
+                let round = v.style(ui.Style { radius: l.round(12.0) })
                 v.image_styled("site", ui.Size { w: 24.0, h: 24.0 }, picture, round)
             }
         }
         v.describe_label(if x.favicon == "" { "" } else { "Site icon for ${x.title}" })
         v.col("words", ui.Box {}) { mut v =>
-            let small = v.style(kit.words(theme.mix(ground, l.accent, 0.58), kit.TINY, 16.5, ui.FACE_SEMIBOLD))
-            let name = kit.words(l.text, kit.MEDIUM, 20.0, ui.FACE_SEMIBOLD)
-            let quiet = kit.words(l.muted, kit.SMALL, 16.0)
+            let small = v.style(kit.words(l, theme.mix(ground, l.accent, 0.58), kit.TINY, 16.5, ui.FACE_SEMIBOLD))
+            let name = kit.words(l, l.text, kit.MEDIUM, 20.0, ui.FACE_SEMIBOLD)
+            let quiet = kit.words(l, l.muted, kit.SMALL, 16.0)
             let state = "${if x.is_playing { "Audio playing" } else { "Audio paused" }}${if is_muted { " · Muted" } else { "" }}"
             v.text("state", state.upper(), small)
             v.describe_label(state)
@@ -296,7 +296,7 @@ fn button(mut v: ui.View<face.Msg>, l: theme.Look, ground: u32, b: Button, name:
     let wash = kit.over(ground, l.accent, 0.08)
     let box = v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(wash),
         pressed_bg: .Some(if ringed { ui.Color.clear() } else { wash }), border: .Some(edge), hover_border: .Some(hover),
-        pressed_border: .Some(hover), border_w: 1.0, radius: 12.0 })
+        pressed_border: .Some(hover), border_w: 1.0, radius: l.round(12.0) })
     v.row(id, ui.Box { w: .Hug, h: .Fixed { pt: 36.0 }, gap: 6.0, align: .Center, justify: .Center, style: box,
         pad: ui.Insets.xy(11.0, 0.0) }) { mut v =>
         kit.ring(mut v, l, 12.0)
@@ -334,8 +334,8 @@ fn floor(l: theme.Look) -> u32 { theme.mix(kit.floor(l), l.deep, 0.85) }
 fn none(mut v: ui.View<face.Msg>, s: face.State) {
     let l = s.look
     let has_query = s.control.list.is_searching && address.trim(s.control.list.query) != ""
-    let box = v.style(ui.Style { bg: .Some(kit.over(floor(l), l.panel2, 0.68)), border: .Some(kit.border(l)), border_w: 1.0, radius: 16.0 })
-    let quiet = v.style(kit.words(l.muted, kit.MEDIUM, 20.0))
+    let box = v.style(ui.Style { bg: .Some(kit.over(floor(l), l.panel2, 0.68)), border: .Some(kit.border(l)), border_w: 1.0, radius: l.round(16.0) })
+    let quiet = v.style(kit.words(l, l.muted, kit.MEDIUM, 20.0))
     v.row("none", ui.Box { h: .Fixed { pt: 86.0 }, align: .Center, justify: .Center, style: box }) { mut v =>
         v.text("text", if has_query { "No matching pages." } else { "No pages here yet." }, quiet)
     }
@@ -344,7 +344,7 @@ fn section(mut v: ui.View<face.Msg>, s: face.State, items: Vec<navigator.Item>, 
     let l = s.look
     let i = s.control.list
     v.col("section-${items[from].section}", ui.Box {}) { mut v =>
-        kit.heading(mut v, "name", items[from].label, l.muted, LINE)
+        kit.heading(mut v, l, "name", items[from].label, l.muted, LINE)
         v.spacer("under-name", .Fixed { pt: 0.0 }, .Fixed { pt: 8.0 })
         v.stack("pages", ui.Box {}) { mut v =>
             line(mut v, l, (end - from).to_f32() * ROW + 6.4 - 38.4)
@@ -377,8 +377,8 @@ fn row(mut v: ui.View<face.Msg>, s: face.State, i: navigator.Item, is_marked: bo
     let is_playing = is_open && if s.sounds.get_cloned_str(i.page) is .Some(x) { x.is_playing } else { false }
     let mark = if is_muted { "Muted" } else if is_playing { "Playing" } else { "" }
     let is_landmark = if s.trail.page(i.page) is .Some(n) { n.landmark.is_some() } else { false }
-    let quiet = v.style(kit.words(l.muted, kit.SMALL, 16.0))
-    let mark_room = if mark == "" { 0.0 } else { 38.0 + v.measure_text(mark, ui.Font.sized(kit.SMALL, ui.FACE_REGULAR)) }
+    let quiet = v.style(kit.words(l, l.muted, kit.SMALL, 16.0))
+    let mark_room = if mark == "" { 0.0 } else { 38.0 + v.measure_text(mark, kit.font(l, kit.SMALL, ui.FACE_REGULAR)) }
     let g = v.open_stack("row-${i.id}", ui.Box {})
     if is_marked {
         let wash = v.style(ui.Style { bg: .Some(kit.over(floor(l), l.accent, 0.065)) })
@@ -405,8 +405,8 @@ fn row(mut v: ui.View<face.Msg>, s: face.State, i: navigator.Item, is_marked: bo
     v.describe(if is_marked { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
 }
 fn words(mut v: ui.View<face.Msg>, l: theme.Look, i: navigator.Item, is_marked: bool, is_landmark: bool, room: f32) {
-    let bold = kit.words(if is_marked { l.text } else { l.second }, kit.MEDIUM, 20.0, ui.FACE_SEMIBOLD)
-    let quiet = kit.words(l.muted, kit.SMALL, 16.0)
+    let bold = kit.words(l, if is_marked { l.text } else { l.second }, kit.MEDIUM, 20.0, ui.FACE_SEMIBOLD)
+    let quiet = kit.words(l, l.muted, kit.SMALL, 16.0)
     let title = kit.cut(mut v, i.title, bold.font, room - if is_landmark { 15.8 } else { 0.0 })
     let about = kit.cut(mut v, i.subtitle, quiet.font, room)
     let high = v.style(bold)

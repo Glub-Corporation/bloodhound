@@ -12,6 +12,8 @@ pub struct Colors {
     good: u32
     mark: u32
     danger: u32
+    /// Set like the pages of Blood: letters of one width, and corners that are nearly square.
+    is_ink: bool = false
 }
 /// In the order they are written in a theme code, so new ones may only go at the end.
 pub const KEYS: [str; 8] = ["canvas", "panel", "text", "accent", "link", "good", "mark", "danger"]
@@ -22,11 +24,14 @@ pub struct Theme { id: str, name: str, colors: Colors }
 @derive(Eq)
 pub struct Setting { chosen: str, own: Vec<Theme> }
 
+pub const DEFAULT: str = "blood"
 pub const MAX_OWN: u64 = 60
 pub const MAX_NAME: u64 = 40
 
+/// The first one is what a new user sees.
 /// Colors of the projects each theme is named after. Their licenses are in assets/licenses/themes.txt.
-const BUILT_IN: [[str; 3]; 18] = [
+const BUILT_IN: [[str; 3]; 19] = [
+    ["blood", "Blood", "0a0a0a 151413 f4f2ee dc1f3a d1bc8c e6e6e6 ff93ae ff5e3a"]
     ["glub", "Glub", "2e3440 3b4252 eceff4 88c0d0 81a1c1 a3be8c ebcb8b bf616a"]
     ["catppuccin-mocha", "Catppuccin Mocha", "1e1e2e 313244 cdd6f4 cba6f7 89b4fa a6e3a1 f9e2af f38ba8"]
     ["dracula", "Dracula", "282a36 44475a f8f8f2 bd93f9 8be9fd 50fa7b f1fa8c ff5555"]
@@ -48,7 +53,7 @@ const BUILT_IN: [[str; 3]; 18] = [
 ]
 pub fn built_in() -> Vec<Theme> {
     let out: Vec<Theme> = []
-    for t in BUILT_IN { if colors_of(t[2].split(" ")) is .Some(colors) { out.push(Theme { id: t[0].clone(), name: t[1].clone(), colors }) } }
+    for t in BUILT_IN { if colors_of(t[2].split(" ")) is .Some(colors) { out.push(Theme { id: t[0].clone(), name: t[1].clone(), colors: Colors { is_ink: t[0] == DEFAULT, ..colors } }) } }
     out
 }
 
@@ -139,7 +144,7 @@ fn move_until(color: u32, goal: u32, one: u32, two: u32, least: f64) -> Option<u
     .None
 }
 
-/// The colors as Glub shows them. Text that cannot be read would also hide the way back to another theme, so
+/// The colors as Bloodhound shows them. Text that cannot be read would also hide the way back to another theme, so
 /// colors too close to their background are moved until they stand out.
 pub fn settle(c: Colors) -> Colors {
     let up = luminance(c.text) >= luminance(c.canvas)
@@ -159,7 +164,7 @@ pub fn settle(c: Colors) -> Colors {
     for i in 3..8u64 { out = out.with(i, move_until(all[i], ink, c.canvas, panel, VISIBLE) ?? ink) }
     out
 }
-/// The colors, by number, that Glub does not show quite as they were chosen.
+/// The colors, by number, that Bloodhound does not show quite as they were chosen.
 pub fn moved(c: Colors) -> Vec<u64> {
     let was = c.list()
     let now = settle(c).list()
@@ -170,6 +175,7 @@ pub fn moved(c: Colors) -> Vec<u64> {
 @derive(Copy, Eq)
 pub struct Look {
     is_light: bool
+    is_ink: bool
     canvas: u32
     /// Darker than the canvas.
     deep: u32
@@ -213,6 +219,7 @@ pub fn look(chosen: Colors) -> Look {
     else { BLACK }
     Look {
         is_light: light
+        is_ink: c.is_ink
         canvas: c.canvas
         deep: mix(c.canvas, BLACK, deepen)
         ground: mix(c.canvas, BLACK, deepen / 2.0)
@@ -237,6 +244,21 @@ pub fn look(chosen: Colors) -> Look {
         depth: if light { 0.45 } else { 1.0 }
     }
 }
+/// The letters over a page, and their bar: those of links have the color of the selection. Those of buttons have whichever
+/// other color is further from it, so that the two can be told apart.
+pub fn Look.letters(l: Look, are_links: bool) -> page_scripts.Letters {
+    let paper = if are_links { l.accent } else if distance(l.mark, l.accent) > distance(l.link, l.accent) { l.mark } else { l.link }
+    let ink = if contrast(l.deep, paper) >= READABLE { l.deep } else if contrast(WHITE, paper) > contrast(BLACK, paper) { WHITE } else { BLACK }
+    page_scripts.Letters { paper, ink, is_ink: l.is_ink }
+}
+fn distance(a: u32, b: u32) -> f64 {
+    let out: f64 = 0.0
+    for i in 0..3u32 { out += (channel(a, i) - channel(b, i)) * (channel(a, i) - channel(b, i)) }
+    out
+}
+/// Corners that are `radius` round in every other theme.
+pub fn Look.round(l: Look, radius: f32) -> f32 { if l.is_ink { std.num.min(radius, 3.0) } else { radius } }
+pub fn Colors.round(c: Colors, radius: f32) -> f32 { if c.is_ink { std.num.min(radius, 3.0) } else { radius } }
 pub fn default_look() -> Look { look(built_in()[0].colors) }
 
 // ---------- sharing ----------
@@ -266,10 +288,12 @@ pub fn clean_name(input: str) -> str {
     }
     out
 }
+/// After the colors of a theme with letters like those of Blood.
+const INK: str = "-ink"
 /// One word without spaces: chat apps leave it alone, and a double click selects all of it.
 pub fn write_code(name: str, colors: Colors) -> str {
     let values = std.text.join([ write(c)[1..7].clone() for c in colors.list() ], "-")
-    "glub-theme/${percent_encode(name)}/$values"
+    "bloodhound-theme/${percent_encode(name)}/$values${if colors.is_ink { INK } else { "" }}"
 }
 /// As `encodeURIComponent` does it.
 fn percent_encode(s: str) -> str {
@@ -288,15 +312,16 @@ fn percent_encode(s: str) -> str {
     }
     out
 }
-/// Finds a theme code anywhere in the text, since people copy the words around it too.
+/// Finds a theme code anywhere in the text, since people copy the words around it too. The name of the app before it does
+/// not matter: its relatives share the same colors.
 pub fn read_code(text: str) -> Option<Theme> {
     let from: u64 = 0
     let lower = text.lower()
     while true {
         let rest = lower[from..lower.len()].clone()
-        let at = rest.find("glub-theme/") ?? rest.len()
+        let at = rest.find("-theme/") ?? rest.len()
         if at == rest.len() { return .None }
-        let start = from + at + 11
+        let start = from + at + 7
         from = start
         let tail = text[start..text.len()].clone()
         let slash = tail.find("/") ?? tail.len()
@@ -310,6 +335,7 @@ pub fn read_code(text: str) -> Option<Theme> {
         let values = std.text.from_utf8_lossy(std.bytes.of_str(tail)[slash + 1..slash + 56]).split("-")
         if values.any({ v => v.len() != 6 }) { continue }
         let .Some(colors) = colors_of(values) else { continue }
+        colors.is_ink = tail[slash + 56..tail.len()].lower().starts_with(INK)
         let .Some(plain) = percent_decode(raw) else { return .None }
         let name = clean_name(plain)
         return .Some(Theme { id: "", name: if name.is_empty() { "Shared theme" } else { name }, colors })
@@ -342,7 +368,7 @@ pub fn read_setting(saved: str) -> Setting {
     let own: Vec<Theme> = []
     let list = js.get(v, "own")
     for i in 0..list.len() { if own.len() < MAX_OWN && read_own(list.at(i) ?? .Null) is .Some(t) { own.push(t) } }
-    let s = Setting { chosen: "glub", own }
+    let s = Setting { chosen: DEFAULT, own }
     let id = js.str(v, "chosenId")
     if s.find(id) is .Some(t) { s.chosen = t.id.clone() }
     s
@@ -359,7 +385,7 @@ fn read_own(v: std.json.Value) -> Option<Theme> {
         values.push(c)
     }
     let .Some(read) = colors_of(values) else { return .None }
-    .Some(Theme { id, name, colors: read })
+    .Some(Theme { id, name, colors: Colors { is_ink: js.is(colors, "ink", false), ..read } })
 }
 pub fn write_setting(s: Setting) -> str {
     let own = std.text.join([ write_own(t) for t in s.own ], ",")
@@ -369,6 +395,7 @@ fn write_own(t: Theme) -> str {
     let colors = js.object()
     let values = t.colors.list()
     for i in 0..8u64 { colors = colors.str(KEYS[i], write(values[i])) }
+    if t.colors.is_ink { colors = colors.flag("ink", true) }
     js.object().raw("colors", colors.end()).str("id", t.id).str("name", t.name).end()
 }
 pub fn Setting.find(s: Setting, id: str) -> Option<Theme> {

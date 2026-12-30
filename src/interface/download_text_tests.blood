@@ -128,7 +128,7 @@ test "running downloads come first, then the newest, and private ones are apart"
 }
 test "notices" {
     assert(download_text.stop_notice(0, false) == "")
-    assert(download_text.stop_notice(1, false) == "Closing Glub stops the download that is not finished.")
+    assert(download_text.stop_notice(1, false) == "Closing Bloodhound stops the download that is not finished.")
     assert(download_text.stop_notice(2, true) == "Leaving private mode stops the 2 downloads that are not finished.")
     assert(download_text.failure(.Show) == "That file is no longer there." && download_text.failure(.Retry) == "That did not work.")
 }

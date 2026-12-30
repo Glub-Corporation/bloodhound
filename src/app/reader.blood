@@ -4,7 +4,7 @@
 /// never changed, so leaving the reader needs nothing restored: scroll position, half-typed text and
 /// history are simply still there. It also keeps the two apart, which matters because the article is
 /// untrusted:
-/// - Glub's interface can talk to the host, so nothing from a page may ever be put in it.
+/// - Bloodhound's interface can talk to the host, so nothing from a page may ever be put in it.
 /// - An element drawn over the page inside the page's own document could be read, moved, covered or
 ///   imitated by that page, and a mistake in the cleaning would run as that site.
 /// - Here the article lands in a site of its own that has scripts turned off, a content policy that allows
@@ -17,8 +17,8 @@ namespace reader
 /// A reader's id is its page's id with this bit set.
 const READER: u32 = 0x4000_0000
 /// The scheme follows the page's: pictures of an http page would be blocked on an https one.
-pub const ORIGIN: str = "https://reader.glub.invalid/"
-pub const PLAIN_ORIGIN: str = "http://reader.glub.invalid/"
+pub const ORIGIN: str = "https://reader.hound.invalid/"
+pub const PLAIN_ORIGIN: str = "http://reader.hound.invalid/"
 pub const FOLDER: str = "reader/"
 pub const HEADERS: str = "\nReferrer-Policy: no-referrer\nContent-Security-Policy: default-src 'none'; img-src http: https: data:; style-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
 /// Extraction runs in the page's process. A page that takes longer than this is not worth freezing.
@@ -56,18 +56,18 @@ pub fn is_own(url: str) -> bool { url.starts_with(ORIGIN) || url.starts_with(PLA
 /// The same for an address as the engine shows it, which has no `http://`.
 pub fn is_own_link(shown: str) -> bool { is_own(shown) || is_own("http://$shown") }
 
-fn stage_of(a: glub.App, page: u32) -> Stage { view.peek(a, page, Stage.Off) { s => s.page.reader.stage } }
-pub fn is_shown(a: glub.App, page: u32) -> bool {
+fn stage_of(a: hound.App, page: u32) -> Stage { view.peek(a, page, Stage.Off) { s => s.page.reader.stage } }
+pub fn is_shown(a: hound.App, page: u32) -> bool {
     let stage = stage_of(a, page)
     stage == .Appearing || stage == .Shown
 }
-fn set_stage(a: glub.App, page: u32, stage: Stage) { view.edit(a, page) { mut s => s.page.reader.stage = stage } }
+fn set_stage(a: hound.App, page: u32, stage: Stage) { view.edit(a, page) { mut s => s.page.reader.stage = stage } }
 
 /// The surface the user is looking at: the page, or its reader.
-pub fn in_front(a: glub.App, v: view.View) -> view.View { if is_shown(a, v.id) { view.find(a, v.id | READER) ?? v } else { v } }
+pub fn in_front(a: hound.App, v: view.View) -> view.View { if is_shown(a, v.id) { view.find(a, v.id | READER) ?? v } else { v } }
 
 /// What to draw where the interface puts a page, lowest first.
-pub fn layers(a: glub.App, id: u32) -> Vec<u32> {
+pub fn layers(a: hound.App, id: u32) -> Vec<u32> {
     match stage_of(a, id) {
         .Off | .Preparing => [id]
         .Appearing => [id, id | READER]
@@ -76,7 +76,7 @@ pub fn layers(a: glub.App, id: u32) -> Vec<u32> {
 }
 
 /// What means something else while the reader is open. Returns true when that was all.
-pub fn on_order(a: glub.App, v: view.View, what: face.Order) -> bool needs { std.Unsafe, win.Win } {
+pub fn on_order(a: hound.App, v: view.View, what: face.Order) -> bool needs { std.Unsafe, win.Win } {
     if stage_of(a, v.id) == .Off { return false }
     match what {
         .Back => {
@@ -97,15 +97,15 @@ pub fn on_order(a: glub.App, v: view.View, what: face.Order) -> bool needs { std
 }
 
 /// The page finished going somewhere. One that only refreshes itself does not take the article away.
-pub fn on_page_loaded(a: glub.App, id: u32, url: str) needs { std.Unsafe, win.Win } {
+pub fn on_page_loaded(a: hound.App, id: u32, url: str) needs { std.Unsafe, win.Win } {
     let same = view.peek(a, id, true) { s => s.page.reader.url == url }
     if stage_of(a, id) != .Off && !same { close(a, id) }
 }
 
-pub fn toggle(a: glub.App, v: view.View) needs { std.Unsafe, win.Win } {
+pub fn toggle(a: hound.App, v: view.View) needs { std.Unsafe, win.Win } {
     if stage_of(a, v.id) != .Off {
         close(a, v.id)
-        glub.tell(a, .Reader(.Closed))
+        hound.tell(a, .Reader(.Closed))
         return
     }
     let url = page.url(v)
@@ -116,20 +116,20 @@ pub fn toggle(a: glub.App, v: view.View) needs { std.Unsafe, win.Win } {
     }
     page.exec_isolated(a, v, WAIT_FOR_TEXT, 0, .ReaderReady { page: v.id, turn: turn_of(a, v.id) })
 }
-fn turn_of(a: glub.App, id: u32) -> u64 { view.peek(a, id, 0) { s => s.page.reader.turn } }
-fn current(a: glub.App, id: u32, turn: u64) -> Option<view.View> { if turn_of(a, id) == turn { view.find(a, id) } else { .None } }
+fn turn_of(a: hound.App, id: u32) -> u64 { view.peek(a, id, 0) { s => s.page.reader.turn } }
+fn current(a: hound.App, id: u32, turn: u64) -> Option<view.View> { if turn_of(a, id) == turn { view.find(a, id) } else { .None } }
 
-pub fn on_ready(a: glub.App, id: u32, turn: u64) needs { std.Unsafe, win.Win } {
+pub fn on_ready(a: hound.App, id: u32, turn: u64) needs { std.Unsafe, win.Win } {
     let .Some(v) = current(a, id, turn) else {
-        glub.tell(a, .Reader(.Closed))
+        hound.tell(a, .Reader(.Closed))
         return
     }
     page.exec_isolated(a, v, assets.script(assets.READER_EXTRACT), EXTRACT_LIMIT_MS, .ReaderFound { page: id, turn })
 }
 /// `said` is the article, or what went wrong.
-pub fn on_found(a: glub.App, id: u32, turn: u64, said: glub.Said) needs { std.Unsafe, win.Win } {
+pub fn on_found(a: hound.App, id: u32, turn: u64, said: hound.Said) needs { std.Unsafe, win.Win } {
     let .Some(v) = current(a, id, turn) else {
-        glub.tell(a, .Reader(.Closed))
+        hound.tell(a, .Reader(.Closed))
         return
     }
     let found = if said is .Value(value) { value.as_str() ?? "" } else { "" }
@@ -137,25 +137,25 @@ pub fn on_found(a: glub.App, id: u32, turn: u64, said: glub.Said) needs { std.Un
         close(a, id)
         // `extract.js` itself says "long" too.
         let is_long = found == "long" || (said is .Failed(why) && ran_too_long(why))
-        glub.tell(a, .Reader(if is_long { .TooLong } else { .NoArticle }))
+        hound.tell(a, .Reader(if is_long { .TooLong } else { .NoArticle }))
         return
     }
     view.edit(a, id) { mut s => s.page.reader.article = found.clone() }
     create(a, v)
-    glub.tell(a, .Reader(.Opened))
+    hound.tell(a, .Reader(.Opened))
 }
 
-fn is_being_made(a: glub.App, id: u32) -> bool { glub.peek(a) { c => c.pending.contains(id) } }
-fn create(a: glub.App, v: view.View) needs { std.Unsafe, win.Win } {
+fn is_being_made(a: hound.App, id: u32) -> bool { hound.peek(a) { c => c.pending.contains(id) } }
+fn create(a: hound.App, v: view.View) needs { std.Unsafe, win.Win } {
     let id = v.id | READER
     if is_being_made(a, id) { return } // it will show the newest article
-    glub.create_view(a, id, view.private_of(a, v.id), .Reader)
+    hound.create_view(a, id, view.private_of(a, v.id), .Reader)
 }
 /// The surface is there.
-pub fn first_page(a: glub.App, v: view.View) needs { std.Unsafe, win.Win } {
+pub fn first_page(a: hound.App, v: view.View) needs { std.Unsafe, win.Win } {
     let id = page_id(v.id)
     if stage_of(a, id) != .Preparing {
-        glub.close_view(a, v)
+        hound.close_view(a, v)
         return
     }
     let is_plain = view.peek(a, id, false) { s => s.page.reader.url.starts_with("http:") }
@@ -167,7 +167,7 @@ pub fn first_page(a: glub.App, v: view.View) needs { std.Unsafe, win.Win } {
 }
 
 /// Back to the page, exactly as it was left.
-pub fn close(a: glub.App, id: u32) needs { std.Unsafe, win.Win } {
+pub fn close(a: hound.App, id: u32) needs { std.Unsafe, win.Win } {
     let was = stage_of(a, id)
     if was == .Off { return }
     view.edit(a, id) { mut s =>
@@ -175,12 +175,12 @@ pub fn close(a: glub.App, id: u32) needs { std.Unsafe, win.Win } {
         s.page.reader.turn += 1
         s.page.reader.article = ""
     }
-    glub.apply_layout(a)
+    hound.apply_layout(a)
     let its = id | READER
     if is_being_made(a, its) { return } // it closes itself once it exists
-    let had_keyboard = glub.peek(a) { c => c.focused == its }
-    if view.find(a, its) is .Some(v) { glub.close_view(a, v) }
-    if had_keyboard { glub.focus(a, id) }
+    let had_keyboard = hound.peek(a) { c => c.focused == its }
+    if view.find(a, its) is .Some(v) { hound.close_view(a, v) }
+    if had_keyboard { hound.focus(a, id) }
     if was != .Preparing {
         if view.find(a, id) is .Some(v) { report_zoom(a, id, v.ctrl) }
         forget_link(a, id)
@@ -188,18 +188,18 @@ pub fn close(a: glub.App, id: u32) needs { std.Unsafe, win.Win } {
 }
 
 /// Undo one step: a jump to a note first, then the reader itself.
-fn back(a: glub.App, id: u32) needs { std.Unsafe, win.Win } {
+fn back(a: hound.App, id: u32) needs { std.Unsafe, win.Win } {
     if view.find(a, id | READER) is .Some(v) && com.flag(v.wv, slot.WV_CAN_GO_BACK) { let _ = com.call(v.wv, slot.WV_GO_BACK) } else { close(a, id) }
 }
 /// A link of the surface that just went out of sight is no longer the one pointed at.
-fn forget_link(a: glub.App, id: u32) needs { std.Unsafe, win.Win } { page.emit(a, id, .Link { text: "", x: 0, y: 0 }) }
+fn forget_link(a: hound.App, id: u32) needs { std.Unsafe, win.Win } { page.emit(a, id, .Link { text: "", x: 0, y: 0 }) }
 /// The interface counts zoom steps from what it was last told, and the reader has its own zoom.
-pub fn report_zoom(a: glub.App, id: u32, shown: u64) needs { std.Unsafe, win.Win } {
+pub fn report_zoom(a: hound.App, id: u32, shown: u64) needs { std.Unsafe, win.Win } {
     page.emit(a, id, .Zoomed(com.float(shown, slot.CTRL_ZOOM_FACTOR)))
 }
 
 /// Settings and events of the reader's own surface.
-pub fn listen(a: glub.App, v: view.View) needs { std.Unsafe, win.Win } fails { com.Refused } {
+pub fn listen(a: hound.App, v: view.View) needs { std.Unsafe, win.Win } fails { com.Refused } {
     let id = v.id
     let s = com.object(v.wv, slot.WV_SETTINGS)
     let quiet = com.set(s, slot.SET_SET_IS_SCRIPT_ENABLED, false)
@@ -215,23 +215,23 @@ pub fn listen(a: glub.App, v: view.View) needs { std.Unsafe, win.Win } fails { c
 }
 
 /// Let the page itself open a link of its article, so it goes out with the page's referrer and history.
-pub fn follow(a: glub.App, id: u32, url: str, anew: bool) needs { std.Unsafe, win.Win } {
+pub fn follow(a: hound.App, id: u32, url: str, anew: bool) needs { std.Unsafe, win.Win } {
     if !page.is_web_url(url) { return }
-    if view.find(a, id) is .Some(v) { page.exec_isolated(a, v, "__glubFollow(${js.quote(url)}, $anew)", 0, .ReaderWent { page: id }) }
+    if view.find(a, id) is .Some(v) { page.exec_isolated(a, v, "__houndFollow(${js.quote(url)}, $anew)", 0, .ReaderWent { page: id }) }
 }
 /// The page went there itself, so it is the page that should show.
-pub fn on_went(a: glub.App, id: u32, opened_new: std.json.Value) needs { std.Unsafe, win.Win } { if opened_new.as_bool() == .Some(false) { close(a, id) } }
+pub fn on_went(a: hound.App, id: u32, opened_new: std.json.Value) needs { std.Unsafe, win.Win } { if opened_new.as_bool() == .Some(false) { close(a, id) } }
 
 /// Text size and width chosen in private mode are never written down.
-fn look(a: glub.App, private: Option<str>) -> str needs { std.Unsafe, win.Win } {
+fn look(a: hound.App, private: Option<str>) -> str needs { std.Unsafe, win.Win } {
     let chosen: Option<str> = .None
-    if private is .Some(p) { chosen = glub.peek(a) { c => c.private_looks.lookup(p) } }
-    let look = if chosen is .Some(c) { c } else { glub.files_of(a).load_reader() }
+    if private is .Some(p) { chosen = hound.peek(a) { c => c.private_looks.lookup(p) } }
+    let look = if chosen is .Some(c) { c } else { hound.files_of(a).load_reader() }
     if look.starts_with("{") { look } else { "{\"size\":2,\"width\":2}" }
 }
 
 /// From `page.js`. Its world is out of the article's reach, but the numbers and the link are still checked.
-pub fn on_message(a: glub.App, v: view.View, m: std.json.Value) needs { std.Unsafe, win.Win } {
+pub fn on_message(a: hound.App, v: view.View, m: std.json.Value) needs { std.Unsafe, win.Win } {
     if !is_reader(v.id) { return }
     let id = page_id(v.id)
     let .Some(shown) = view.find(a, id) else { return }
@@ -246,7 +246,7 @@ pub fn on_message(a: glub.App, v: view.View, m: std.json.Value) needs { std.Unsa
             let place = view.peek(a, id, 0.0) { s => if s.page.reader.place_url == s.page.reader.url { s.page.reader.place } else { 0.0 } }
             let article = view.peek(a, id, "") { s => s.page.reader.article.clone() }
             // As a string, so the article can only ever be data here.
-            page.exec_isolated(a, v, "__glubRead(${js.quote(article)}, ${look(a, view.private_of(a, id))}, $place)", 0, .Nobody)
+            page.exec_isolated(a, v, "__houndRead(${js.quote(article)}, ${look(a, view.private_of(a, id))}, $place)", 0, .Nobody)
         }
         "ready" => {
             if stage != .Preparing { return }
@@ -254,16 +254,16 @@ pub fn on_message(a: glub.App, v: view.View, m: std.json.Value) needs { std.Unsa
                 s.page.reader.stage = .Appearing
                 s.page.reader.article = ""
             }
-            glub.apply_layout(a)
-            let on_page = glub.peek(a) { c => c.focused == id }
-            if on_page { glub.focus(a, v.id) }
+            hound.apply_layout(a)
+            let on_page = hound.peek(a) { c => c.focused == id }
+            if on_page { hound.focus(a, v.id) }
             report_zoom(a, id, v.ctrl)
             forget_link(a, id)
         }
         "drawn" => {
             if stage != .Appearing { return }
             set_stage(a, id, .Shown)
-            glub.apply_layout(a)
+            hound.apply_layout(a)
         }
         "back" => back(a, id)
         "link" => follow(a, id, js.str(m, "href"), js.is(m, "anew", true))
@@ -276,7 +276,7 @@ pub fn on_message(a: glub.App, v: view.View, m: std.json.Value) needs { std.Unsa
         }
         "look" => {
             let look = js.object().num("size", step(m, "size")).num("width", step(m, "width")).end()
-            if view.private_of(a, shown.id) is .Some(p) { glub.edit(a) { mut c => c.private_looks.insert(p.clone(), look.clone()) } } else { glub.files_of(a).save_reader(look) }
+            if view.private_of(a, shown.id) is .Some(p) { hound.edit(a) { mut c => c.private_looks.insert(p.clone(), look.clone()) } } else { hound.files_of(a).save_reader(look) }
         }
         _ => {}
     }

@@ -27,7 +27,7 @@ test "private mode has no answers to show" {
     assert(kicker(.Some(c)) == "Private site controls")
 }
 test "a page that is not a website has no controls" {
-    for url in ["file:///c:/x.html", "about:blank", "", "glub"] { assert(controls(url, false, meet()).is_none()) }
+    for url in ["file:///c:/x.html", "about:blank", "", "hound"] { assert(controls(url, false, meet()).is_none()) }
 }
 
 test "a question names who asks, and offers to remember only where that is possible" {

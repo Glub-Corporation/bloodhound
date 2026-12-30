@@ -158,8 +158,8 @@ fn collect(
 /// Why this cannot be brought in, or "": a refused save would lose it later. `next` is what everything would be with it,
 /// and `bytes` how long that is when it is saved.
 pub fn problem(next: trail.State, bytes: u64) -> str {
-    if next.count_bookmarks() > MAX_BOOKMARKS { return "Glub keeps up to 10,000 bookmarks. Choose fewer folders." }
-    if bytes > MAX_BYTES { "That is more than Glub can save. Choose fewer folders." } else { "" }
+    if next.count_bookmarks() > MAX_BOOKMARKS { return "Bloodhound keeps up to 10,000 bookmarks. Choose fewer folders." }
+    if bytes > MAX_BYTES { "That is more than Bloodhound can save. Choose fewer folders." } else { "" }
 }
 
 // The bookmarks file any browser can export: HTML from the nineties, with most of its tags never closed.

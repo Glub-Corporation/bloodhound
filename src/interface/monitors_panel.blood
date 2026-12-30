@@ -160,7 +160,7 @@ fn draw_map(mut v: ui.View<face.Msg>, s: face.State, map: placement.Picker, scal
     let l = s.look
     let (w, h): (f32, f32) = (map.width.to_f32() * scale, map.height.to_f32() * scale)
     let floor = ground(l)
-    let back = v.style(ui.Style { bg: .Some(kit.color(floor)), border: .Some(kit.border(l)), border_w: 1.0, radius: 16.0 })
+    let back = v.style(ui.Style { bg: .Some(kit.color(floor)), border: .Some(kit.border(l)), border_w: 1.0, radius: l.round(16.0) })
     v.stack("map", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, style: back }) { mut v =>
         paper(mut v, 0.0, 0.0, w - 2.0, h - 2.0, floor, l)
         for i in 0..map.displays.len() {
@@ -170,7 +170,7 @@ fn draw_map(mut v: ui.View<face.Msg>, s: face.State, map: placement.Picker, scal
         // Over its neighbors, which the ring reaches into.
         let b = scaled(map.displays[std.num.min(s.monitors.selected, map.displays.len() - 1)].bounds, scale)
         v.stack("ring", ui.Box.fill()) { mut v =>
-            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(b.x - 3.0, b.y - 3.0, b.w + 8.0, b.h + 8.0), fill: ui.Color.clear(), radius: 18.0
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(b.x - 3.0, b.y - 3.0, b.w + 8.0, b.h + 8.0), fill: ui.Color.clear(), radius: l.round(18.0)
                 border_w: 3.0, border_color: kit.color(l.accent) })
         }
         v.decorative()
@@ -201,10 +201,10 @@ fn draw_monitor(mut v: ui.View<face.Msg>, s: face.State, i: u64, d: placement.Di
     let plain = theme.mix(ground(l), l.panel, 0.68)
     let chosen = theme.mix(ground(l), l.accent, 0.12)
     let floor = if is_selected { chosen } else { plain }
-    let base = ui.Style { border_w: 1.0, radius: kit.RADIUS_MD, clip_children: true, bg: .Some(kit.color(plain)), border: .Some(kit.border(l))
+    let base = ui.Style { border_w: 1.0, radius: l.round(kit.RADIUS_MD), clip_children: true, bg: .Some(kit.color(plain)), border: .Some(kit.border(l))
         hover_bg: .Some(kit.over(ground(l), l.panel2, 0.78)), hover_border: .Some(kit.border_hover(l)) }
     let box = v.style(if is_selected {
-        ui.Style { bg: .Some(kit.color(chosen)), border: .Some(kit.color(l.accent)), border_w: 1.0, radius: kit.RADIUS_MD
+        ui.Style { bg: .Some(kit.color(chosen)), border: .Some(kit.color(l.accent)), border_w: 1.0, radius: l.round(kit.RADIUS_MD)
             clip_children: true, shadow_blur: 42.0, shadow_dy: 16.0, shadow_alpha: 0.38 * l.depth }
     } else if m.is_current { ui.Style { border: .Some(kit.over(plain, l.link, 0.56)), ..base } } else { base })
     let what = "${m.index} ${m.name}${if m.is_current { " Current" } else { "" }}"
@@ -217,7 +217,7 @@ fn draw_monitor(mut v: ui.View<face.Msg>, s: face.State, i: u64, d: placement.Di
                 // What the taskbar leaves.
                 let work = part(d.work, inner)
                 put(mut v, "work", work.x + 1.0, work.y + 1.0) { mut v =>
-                    v.rect("area", ui.Box { w: .Fixed { pt: work.w }, h: .Fixed { pt: work.h }, style: v.style(ui.Style { radius: 8.0, border_w: 1.0
+                    v.rect("area", ui.Box { w: .Fixed { pt: work.w }, h: .Fixed { pt: work.h }, style: v.style(ui.Style { radius: l.round(8.0), border_w: 1.0
                         border: .Some(kit.over(plain, l.accent, 0.14)), bg: .Some(kit.color(l.accent, 0.015)) }) })
                     v.decorative()
                 }
@@ -233,7 +233,7 @@ fn draw_monitor(mut v: ui.View<face.Msg>, s: face.State, i: u64, d: placement.Di
 /// The window as it would be on this monitor, with its tiles in the selected one.
 fn draw_window(mut v: ui.View<face.Msg>, s: face.State, at: ui.Rect, floor: u32, has_tiles: bool) {
     let l = s.look
-    let box = v.style(ui.Style { bg: .Some(kit.over(floor, l.canvas, 0.92)), border: .Some(kit.over(l.canvas, l.accent, 0.52)), border_w: 1.0, radius: 6.0
+    let box = v.style(ui.Style { bg: .Some(kit.over(floor, l.canvas, 0.92)), border: .Some(kit.over(l.canvas, l.accent, 0.52)), border_w: 1.0, radius: l.round(6.0)
         clip_children: true, shadow_blur: 24.0, shadow_dy: 8.0, shadow_alpha: 0.34 * l.depth })
     v.stack("frame", ui.Box { w: .Fixed { pt: at.w }, h: .Fixed { pt: at.h }, style: box }) { mut v =>
         if has_tiles {
@@ -255,7 +255,7 @@ fn draw_tile(mut v: ui.View<face.Msg>, s: face.State, page: str, r: ui.Rect) {
     v.stack("tile", ui.Box { w: .Fixed { pt: r.w }, h: .Fixed { pt: r.h }, style: box }) { mut v =>
         let picture = s.picture(node.preview)
         if picture.is_none() {
-            let style = kit.words(l.second, 9.0, 9.0, ui.FACE_SEMIBOLD)
+            let style = kit.words(l, l.second, 9.0, 9.0, ui.FACE_SEMIBOLD)
             v.row("name", ui.Box { w: .Fill, h: .Fill, align: .Center, pad: ui.Insets.xy(5.0, 0.0) }) { mut v =>
                 v.text("title", kit.cut(mut v, node.title, style.font, r.w - 10.0), v.style(style))
             }
@@ -269,12 +269,12 @@ fn draw_tile(mut v: ui.View<face.Msg>, s: face.State, page: str, r: ui.Rect) {
 }
 fn draw_words(mut v: ui.View<face.Msg>, m: Monitor, wide: f32, l: theme.Look) {
     let work = m.display.work
-    let quiet = ui.Style { font: ui.Font.sized(12.0, kit.FACE_CODE), color: .Some(kit.color(l.muted)) }
-    let bold = kit.words(l.text, 14.0, 20.0, ui.FACE_SEMIBOLD)
+    let quiet = ui.Style { font: kit.font(l, 12.0, kit.FACE_CODE), color: .Some(kit.color(l.muted)) }
+    let bold = kit.words(l, l.text, 14.0, 20.0, ui.FACE_SEMIBOLD)
     let room = std.num.max(wide - 82.0, 0.0)
     v.row("words", ui.Box { w: .Fill, h: .Fill, gap: 12.0, align: .Center, pad: ui.Insets.xy(13.0, 0.0) }) { mut v =>
         v.row("number", ui.Box { w: .Fixed { pt: 44.0 }, justify: .Center }) { mut v =>
-            v.text("n", "${m.index}", v.style(ui.Style { font: ui.Font.sized(12.0, kit.FACE_KEYS), ..quiet }))
+            v.text("n", "${m.index}", v.style(ui.Style { font: kit.font(l, 12.0, kit.FACE_KEYS), ..quiet }))
         }
         v.col("about", ui.Box { w: .Fixed { pt: room }, gap: 4.0 }) { mut v =>
             v.row("name", ui.Box { gap: 8.0, align: .Center }) { mut v =>
@@ -317,7 +317,7 @@ fn draw_bar(mut v: ui.View<face.Msg>, s: face.State) {
         kit.at_edge(mut v, "bottom", .Bottom, 16.0) { mut v =>
             kit.floating(mut v, "bar", .Placing, .Hug, l) { mut v =>
                 v.row("size", ui.Box { w: .Hug, h: .Fill, align: .Center, min_w: 120.0, pad: ui.Insets { left: 17.6, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
-                    v.text("t", "${size[0]} × ${size[1]}", v.style(kit.words(l.text, kit.SMALL, 18.0, ui.FACE_SEMIBOLD)))
+                    v.text("t", "${size[0]} × ${size[1]}", v.style(kit.words(l, l.text, kit.SMALL, 18.0, ui.FACE_SEMIBOLD)))
                     v.describe_live_polite()
                 }
                 v.col("keys", ui.Box { w: .Hug, align: .Center, pad: ui.Insets.xy(0.0, if lines.len() > 1 { 8.0 } else { 0.0 }) }) { mut v =>
@@ -325,7 +325,7 @@ fn draw_bar(mut v: ui.View<face.Msg>, s: face.State) {
                 }
             }
             v.describe_dialog()
-            v.describe_label("Move and resize Glub")
+            v.describe_label("Move and resize Bloodhound")
         }
     }
 }

@@ -1,5 +1,5 @@
 /// `status`: what a tile says about its page, tried on local pages.
-namespace glub.selftest
+namespace hound.selftest
 
 /// How many parts of the picture have this name.
 fn Test.named(t: Test, name: str) -> u64 {
@@ -15,7 +15,7 @@ fn Test.named(t: Test, name: str) -> u64 {
 fn Test.loadings(t: Test) -> u64 { t.named(page_status.LOADING) }
 /// What lies over the page of the tile in use: "muted", "link" or a part of one of them.
 fn status_part(s: face.State, part: str) -> ui.Id {
-    let at = ui.Id.root().child("glub").child("tiles").child("tile-${s.page()}").child("in").child("status")
+    let at = ui.Id.root().child("hound").child("tiles").child("tile-${s.page()}").child("in").child("status")
     for name in part.split("/") { at = at.child(name) }
     at
 }
@@ -115,7 +115,7 @@ fn Test.loading_shown(mut t: Test) needs { std.Unsafe, win.Win, Os } {
     t.idle(300)
     t.shot("status-1-loading")
     t.check("a slow page shows that it is loading, and the page does not move", on && t.rect(p) == before, "$on ${show_rect(before)} ${show_rect(t.rect(p))}")
-    let over = glub.target_at(t.a, win.Point { x: before.left + 40, y: before.top + 1 })
+    let over = hound.target_at(t.a, win.Point { x: before.left + 40, y: before.top + 1 })
     t.check("the mouse still goes to the page", over == p.id, "$over")
     let off = t.stops_loading(5000)
     t.check("it ends when the page is there", off && t.page("/status/slow?2500").is_some(), "$off")
@@ -310,12 +310,12 @@ fn Test.play(t: Test, v: view.View) -> bool needs { std.Unsafe, win.Win, Os } {
     t.click_page(v, 300.0, 400.0)
     t.wait(4000) { => t.plays(v) }
 }
-/// Only the tiles count. Glub keeps the page before a link alive out of sight.
+/// Only the tiles count. Bloodhound keeps the page before a link alive out of sight.
 fn Test.badges(t: Test) -> u64 {
     layer.peek(t.a) { l =>
         let n: u64 = 0
         for x in l.state.tiles {
-            let id = ui.Id.root().child("glub").child("tiles").child("tile-${x.page}").child("in").child("status").child("muted")
+            let id = ui.Id.root().child("hound").child("tiles").child("tile-${x.page}").child("in").child("status").child("muted")
             if l.scene.slab.v.decl.find(id).is_some() { n += 1 }
         }
         n
@@ -337,7 +337,7 @@ fn Test.texts(t: Test, is_it: str -> bool) -> Vec<str> {
 fn Test.player_says(t: Test) -> str { std.text.join(t.texts({ x => x.starts_with("audio p") }), " / ") }
 fn Test.muted_pages(t: Test) -> u64 needs { std.Unsafe, win.Win } {
     let n: u64 = 0
-    for id in view.ids(t.a) { if id != glub.SHELL { if view.find(t.a, id) is .Some(v) { if t.is_muted(v) { n += 1 } } } }
+    for id in view.ids(t.a) { if id != hound.SHELL { if view.find(t.a, id) is .Some(v) { if t.is_muted(v) { n += 1 } } } }
     n
 }
 

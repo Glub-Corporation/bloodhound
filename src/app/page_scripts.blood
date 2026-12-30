@@ -1,4 +1,4 @@
-/// What Glub does inside a web page: scrolling, the letters to click with, and the players of sound and video. The
+/// What Bloodhound does inside a web page: scrolling, the letters to click with, and the players of sound and video. The
 /// scripts are in `src/js`. Here is what to run when, and what the page answered.
 namespace page_scripts
 
@@ -30,7 +30,7 @@ pub struct Policy {
     excluded: Vec<str> = []
 }
 pub fn Policy.call(p: Policy) -> str {
-    "__glubPolicy({\"branch\":${p.opens_beside},\"excluded\":${js.list([js.quote(x) for x in p.excluded])}})"
+    "__houndPolicy({\"branch\":${p.opens_beside},\"excluded\":${js.list([js.quote(x) for x in p.excluded])}})"
 }
 
 @derive(Copy, Eq)
@@ -81,9 +81,12 @@ fn media_name(m: Media) -> str {
     }
 }
 
+/// What letters look like. `is_ink` is for a theme set like the pages of Blood.
+@derive(Copy, Eq)
+pub struct Letters { paper: u32, ink: u32, is_ink: bool }
 @derive(Eq)
 pub enum Ask {
-    ShowHints(Target)
+    ShowHints { target: Target, look: Letters }
     PickHint { typed: str, target: Target }
     /// Whether the letters went without a key, because the page was clicked or left.
     AreHintsGone
@@ -124,12 +127,12 @@ pub struct Task {
 pub fn new_task(f: Files, ask: Ask) -> Task {
     let run = match ask {
         // Each frame draws its own labels, but no two of them may be the same. So they are counted first.
-        .ShowHints(t) => f.with_hints("window.GlubHints.prepare('${target_name(t)}')")
+        .ShowHints { target, look } => f.with_hints("window.BloodhoundHints.prepare('${target_name(target)}', {ink: '${theme.write(look.ink)}', isInk: ${look.is_ink}, paper: '${theme.write(look.paper)}'})")
         .PickHint { typed, target } => {
             let q = js.quote(typed)
-            f.with_hints("window.GlubHints.pick($q, '${target_name(target)}') || window.GlubHints.missed($q)")
+            f.with_hints("window.BloodhoundHints.pick($q, '${target_name(target)}') || window.BloodhoundHints.missed($q)")
         }
-        .AreHintsGone => Run { code: "!window.GlubHints || !window.GlubHints.isShowing()", in_frames: true }
+        .AreHintsGone => Run { code: "!window.BloodhoundHints || !window.BloodhoundHints.isShowing()", in_frames: true }
         .ClearHints => clearing()
         // The player can be in a frame of another site. Everything may stop, but only one thing may start.
         .Control(m) => if m == .Pause || m == .Stop { f.with_media(media_name(m), "") } else { f.with_media("rank", "") }
@@ -137,7 +140,7 @@ pub fn new_task(f: Files, ask: Ask) -> Task {
     }
     Task { ask: ask.clone(), run }
 }
-fn clearing() -> Run { Run { code: "window.GlubHints && window.GlubHints.clear && window.GlubHints.clear();", in_frames: true } }
+fn clearing() -> Run { Run { code: "window.BloodhoundHints && window.BloodhoundHints.clear && window.BloodhoundHints.clear();", in_frames: true } }
 /// The script to run now.
 pub fn Task.script(t: Task) -> Run { t.run.clone() }
 
@@ -159,12 +162,12 @@ pub fn Task.on_answer(mut t: Task, f: Files, said: Option<std.json.Value>, url: 
 fn Task.after(mut t: Task, f: Files, all: Vec<std.json.Value>, url: str) -> Next {
     t.step += 1
     match t.ask {
-        .ShowHints(_) => {
+        .ShowHints { .. } => {
             if t.step == 2 { return .Done(.Hints { count: t.count, bar_on_top: any(all, "isBottomBusy") }) }
             let first = first_labels(all, mut t.count)
             if t.count == 0 { return .Done(.Hints { count: 0, bar_on_top: false }) }
             // A frame without any letter draws too: it fades like the rest of the page.
-            .Run(f.with_hints("window.GlubHints.draw($first, ${t.count})"))
+            .Run(f.with_hints("window.BloodhoundHints.draw($first, ${t.count})"))
         }
         .PickHint { .. } => {
             if t.step == 2 { return .Done(t.hit.clone()) }
@@ -216,7 +219,7 @@ fn read_pick(all: Vec<std.json.Value>, url: str) -> Answer {
             if js.is(v, "isOver", true) { over += 1 }
         } else if v.is_object() || v.is_array() {
             let href = js.str(v, "href")
-            // Only a file on this PC may lead to another one. A website could otherwise have Glub open it.
+            // Only a file on this PC may lead to another one. A website could otherwise have Bloodhound open it.
             if address.is_local_document(href) && !address.is_local_document(url) { href = "" }
             return .Hit { href, is_editable: js.is(v, "isEditable", true), tag: js.str(v, "tagName") }
         }

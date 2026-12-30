@@ -209,7 +209,7 @@ fn click(mut w: ui.Scene<face.Msg>, mut s: face.State, id: ui.Id) {
     w.input_with(mut s, .Up { x, y }, face.draw, face.on)
     screen_tests.frames(mut w, mut s)
 }
-fn panel() -> ui.Id { ui.Id.root().child("glub").child("control").child("middle").child("panel") }
+fn panel() -> ui.Id { ui.Id.root().child("hound").child("control").child("middle").child("panel") }
 fn mute() -> ui.Id { panel().child("header").child("in").child("player").child("buttons").child("mute") }
 fn rows() -> ui.Id { panel().child("list").child("rows").child("area") }
 fn row(area: str, page: str) -> ui.Id {

@@ -31,9 +31,9 @@ pub fn draw(mut v: ui.View<face.Msg>, s: face.State) {
 }
 fn none(mut v: ui.View<face.Msg>, l: theme.Look) {
     let box = v.style(ui.Style { bg: .Some(kit.over(l.canvas, l.panel, 0.52)), border: .Some(kit.border_strong(l)), border_w: 1.0,
-        radius: kit.RADIUS_LG })
-    let name = v.style(kit.words(l.text, 20.0, 28.0, ui.FACE_SEMIBOLD))
-    let quiet = v.style(kit.words(l.muted, kit.NORMAL, 19.5))
+        radius: l.round(kit.RADIUS_LG) })
+    let name = v.style(kit.words(l, l.text, 20.0, 28.0, ui.FACE_SEMIBOLD))
+    let quiet = v.style(kit.words(l, l.muted, kit.NORMAL, 19.5))
     v.col("none", ui.Box { h: .Fill, gap: 10.4, align: .Center, justify: .Center }) { mut v =>
         v.row("mark", ui.Box { w: .Fixed { pt: 76.0 }, h: .Fixed { pt: 76.0 }, align: .Center, justify: .Center, style: box }) { mut v =>
             kit.symbol(mut v, "icon", "icon:history", 24.0, l.accent)
@@ -50,11 +50,11 @@ fn path(mut v: ui.View<face.Msg>, s: face.State) {
     let m: view history_layout.Map = s.history.map
     let ground = theme.mix(kit.panel_top(l), l.deep, 0.7)
     let back = v.style(ui.Style { bg: .Some(kit.color(ground)), clip_children: true })
-    let quiet = kit.words(l.muted, kit.SMALL, 18.0)
-    let bold = kit.words(l.text, kit.SMALL, 18.0, ui.FACE_BOLD)
+    let quiet = kit.words(l, l.muted, kit.SMALL, 18.0)
+    let bold = kit.words(l, l.text, kit.SMALL, 18.0, ui.FACE_BOLD)
     let quiet_id = v.style(quiet)
     let bold_id = v.style(bold)
-    let between = v.style(kit.words(theme.mix(ground, l.accent, 0.46), kit.SMALL, 18.0))
+    let between = v.style(kit.words(l, theme.mix(ground, l.accent, 0.46), kit.SMALL, 18.0))
     let room = history_panel.panel_wide(s)
     v.row("path", ui.Box { h: .Fixed { pt: history_panel.PATH - 1.0 }, gap: 7.2, align: .Center, style: back,
         pad: ui.Insets { left: 19.2, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
@@ -299,7 +299,7 @@ fn point(p: [f32; 4], a: f32, b: f32, c: f32) -> f32 {
 fn times(mut v: ui.View<face.Msg>, l: theme.Look, id: str, count: u64, x: f32, base: f32, f: history_panel.Frame) {
     if x < -40.0 || x > f.wide + 40.0 || base < -20.0 || base > f.high + 20.0 { return }
     let text = "×$count"
-    let font = ui.Font.sized(10.0, kit.FACE_KEYS)
+    let font = kit.font(l, 10.0, kit.FACE_KEYS)
     let wide = v.measure_text(text, font) + 1.0
     let deep = kit.over(kit.floor(l), l.deep, 0.96)
     let g = open_at(mut v, id, x + wide / 2.0, base + 4.0, wide, 15.0)
@@ -369,12 +369,12 @@ fn body_wide(mut v: ui.View<face.Msg>, s: face.State, id: str) -> f32 {
     let is_area = history_layout.area_of(id) != ""
     if id == s.history.map.chosen && !is_area { return LARGE.w }
     let beside = if is_area { 0.0 } else { PICTURE.w + 10.0 }
-    std.f32.ceil(std.num.min(beside + label_wide(mut v, words_of(s, id)), MOST))
+    std.f32.ceil(std.num.min(beside + label_wide(mut v, s.look, words_of(s, id)), MOST))
 }
-fn label_wide(mut v: ui.View<face.Msg>, w: Words) -> f32 {
-    let title = v.measure_text(w.title, ui.Font.sized(TITLE, ui.FACE_SEMIBOLD))
-    let site = v.measure_text(w.site, ui.Font.sized(kit.TINY, ui.FACE_REGULAR))
-    let small = v.measure_text(w.small, ui.Font.sized(10.0, kit.FACE_CODE))
+fn label_wide(mut v: ui.View<face.Msg>, l: theme.Look, w: Words) -> f32 {
+    let title = v.measure_text(w.title, kit.font(l, TITLE, ui.FACE_SEMIBOLD))
+    let site = v.measure_text(w.site, kit.font(l, kit.TINY, ui.FACE_REGULAR))
+    let small = v.measure_text(w.small, kit.font(l, 10.0, kit.FACE_CODE))
     std.num.max(title, std.num.max(site, small))
 }
 
@@ -394,7 +394,7 @@ fn station(mut v: ui.View<face.Msg>, s: face.State, a: Lane, column: u64, n: u64
         is_near: v.hover_within(v.scope_id().child(name).child("in")) }
     let w = words_of(s, id)
     let most = if k.is_large { LARGE.w } else if is_area { MOST } else { MOST - PICTURE.w - 10.0 }
-    let label = std.num.min(std.f32.ceil(label_wide(mut v, w)) + 1.0, most)
+    let label = std.num.min(std.f32.ceil(label_wide(mut v, l, w)) + 1.0, most)
     let body = if k.is_large { LARGE.w } else if is_area { label } else { PICTURE.w + 10.0 + label }
     let high = if k.is_large { LARGE.h + 8.0 + WORDS } else { PICTURE.h }
     let wide = MARKER + BESIDE + body
@@ -486,7 +486,7 @@ fn picture(mut v: ui.View<face.Msg>, s: face.State, id: str, k: Look) {
     let l = s.look
     let ground = kit.floor(l)
     let size = if k.is_large { LARGE } else { PICTURE }
-    let radius: f32 = if k.is_large { 8.0 } else { 5.0 }
+    let radius = l.round(if k.is_large { 8.0 } else { 5.0 })
     let small: f32 = if k.is_large { 32.0 } else { 18.0 }
     let edge = if k.is_found { kit.color(l.mark) } else if k.is_large || k.is_near { kit.color(l.accent) }
         else if k.is_on_route { kit.over(ground, l.accent, 0.55) } else { kit.over(ground, l.second, 0.16) }
@@ -518,9 +518,9 @@ fn picture(mut v: ui.View<face.Msg>, s: face.State, id: str, k: Look) {
 
 fn label_of(mut v: ui.View<face.Msg>, l: theme.Look, w: Words, room: f32, k: Look) {
     let ink = if k.is_chosen { l.text } else if k.is_found { l.mark } else if k.is_near { l.text } else { l.second }
-    let title = kit.words(ink, TITLE, 16.0, ui.FACE_SEMIBOLD)
-    let site = kit.words(l.muted, kit.TINY, 16.0)
-    let small = kit.words(theme.mix(kit.floor(l), l.link, 0.68), 10.0, 16.4, kit.FACE_CODE)
+    let title = kit.words(l, ink, TITLE, 16.0, ui.FACE_SEMIBOLD)
+    let site = kit.words(l, l.muted, kit.TINY, 16.0)
+    let small = kit.words(l, theme.mix(kit.floor(l), l.link, 0.68), 10.0, 16.4, kit.FACE_CODE)
     let one = kit.cut(mut v, w.title, title.font, room)
     let two = kit.cut(mut v, w.site, site.font, room)
     let three = kit.cut(mut v, w.small, small.font, room)

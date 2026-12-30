@@ -286,7 +286,7 @@ pub struct Where {
     is_held: bool = false
     /// The key that opened a dialog also closes it.
     closing: Option<Command> = .None
-    /// The caret is in one of Glub's own fields.
+    /// The caret is in one of Bloodhound's own fields.
     is_typing: bool = false
     /// There is a page in use.
     has_page: bool = true
@@ -316,7 +316,7 @@ pub fn Keys.taken(mut s: Keys, k: Key, at: Where) -> Press {
     run(c, at.has_page)
 }
 
-/// A key that went to Glub's own interface, where nothing used it.
+/// A key that went to Bloodhound's own interface, where nothing used it.
 pub fn Keys.unused(mut s: Keys, k: Key, at: Where) -> Press {
     if at.is_held && k.name != "Escape" {
         s.waiting = ""
@@ -362,7 +362,7 @@ pub fn hud(c: Command) -> Option<Hud> {
         .OpenCenterSearch => ["Search pages", "Ctrl+K"]
         .OpenCenterNavigator => ["Open Page Control", "T"]
         .ToggleTileOverview => ["Change spatial view", "W"]
-        .OpenMonitorPicker => ["Move and resize Glub", "Ctrl+Shift+M"]
+        .OpenMonitorPicker => ["Move and resize Bloodhound", "Ctrl+Shift+M"]
         .OpenUrl => ["Open URL", "Ctrl+L"]
         .StartRootTile => ["New search tile", "t"]
         .ToggleHelp => ["Keyboard controls", "Ctrl+?"]

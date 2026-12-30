@@ -1,8 +1,8 @@
 /// `pictures`: the pictures of the public docs, taken from the real app with real keys and real sites.
 /// It needs the internet. Each `target/selftest/wiki-<name>.bmp` becomes `src/assets/<name>.webp` in
-/// `glub-browser-docs`. Look at them first: the sites are live, and change.
+/// the repository of the docs. Look at them first: the sites are live, and change.
 /// `memory` shows what sleep saves with real sites.
-namespace glub.selftest
+namespace hound.selftest
 
 /// Twice as many pixels as the interface needs, so the pictures stay sharp on any screen.
 const SCALE: f64 = 2.0
@@ -59,7 +59,7 @@ fn Test.beside(t: Test, direction: u32, url: str, part: str) -> view.View needs 
 }
 /// The label f gives to the link whose address ends with `href`.
 fn Test.label_of(t: Test, v: view.View, href: str) -> str needs { std.Unsafe, win.Win, Os } {
-    t.text(v, "(()=>{const a=[...document.querySelectorAll('a[href$$=\"$href\"]')].map(a=>a.getBoundingClientRect()).filter(r=>r.width&&r.top>=0&&r.top<innerHeight)[0];const far=m=>{const r=m.getBoundingClientRect();return Math.hypot(r.right-a.left,(r.top+r.bottom)/2-Math.min(a.top+9,(a.top+a.bottom)/2))};return a&&[...document.querySelectorAll('[data-glub-hint]')].sort((m,n)=>far(m)-far(n))[0]?.textContent})()")
+    t.text(v, "(()=>{const a=[...document.querySelectorAll('a[href$$=\"$href\"]')].map(a=>a.getBoundingClientRect()).filter(r=>r.width&&r.top>=0&&r.top<innerHeight)[0];const far=m=>{const r=m.getBoundingClientRect();return Math.hypot(r.right-a.left,(r.top+r.bottom)/2-Math.min(a.top+9,(a.top+a.bottom)/2))};return a&&[...document.querySelectorAll('[data-hound-hint]')].sort((m,n)=>far(m)-far(n))[0]?.textContent})()")
 }
 /// f and the label of a link. The direction is still to come.
 fn Test.pick(mut t: Test, from: view.View, href: str) needs { std.Unsafe, win.Win, Os } {
@@ -152,7 +152,7 @@ fn Test.a_trip(mut t: Test) -> view.View needs { std.Unsafe, win.Win, Os } {
     t.shot("wiki-link-direction")
     t.key(0x4C)
     let west = t.live("Kyoto/Arashiyama")
-    glub.focus(t.a, west.id)
+    hound.focus(t.a, west.id)
     t.key(0x52) // the small picture in Workspaces is taken when a page loads
     t.idle(4000)
     t.bring_up(guide, KYOTO_MAP, 10)
@@ -237,7 +237,7 @@ fn Test.panels(mut t: Test) needs { std.Unsafe, win.Win, Os } {
     let _ = t.until_on("Open themes")
     t.key(0x0D)
     t.idle(700)
-    t.shot_after([], 0x27, "wiki-themes") // the theme beside Glub's own, tried on
+    t.shot_after([], 0x27, "wiki-themes") // the theme beside Bloodhound's own, tried on
     t.key(0x1B)
     t.idle(500)
 }
@@ -303,7 +303,7 @@ fn Test.say_asleep(t: Test) needs { std.Unsafe, win.Win, Os } {
     let asleep: u64 = 0
     let all: u64 = 0
     for id in view.ids(t.a) {
-        if id == glub.SHELL { continue }
+        if id == hound.SHELL { continue }
         let .Some(v) = view.find(t.a, id) else { continue }
         all += 1
         if sleep.is_asleep(v) { asleep += 1 }
@@ -311,7 +311,7 @@ fn Test.say_asleep(t: Test) needs { std.Unsafe, win.Win, Os } {
     say("      ${all - asleep} pages awake, $asleep asleep")
 }
 fn Test.engine_memory(t: Test) -> Used needs { std.Unsafe, win.Win, Os } {
-    let env = com.query(glub.env(t.a), slot.ENV8_ID)
+    let env = com.query(hound.env(t.a), slot.ENV8_ID)
     let list = com.number(env, slot.ENV8_GET_PROCESS_INFOS)
     let used = Used { reserved: 0, in_ram: 0, processes: com.number(list, slot.PROCESSES_COUNT) & 0xFFFF_FFFF }
     for i in 0..used.processes {

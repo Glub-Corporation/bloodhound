@@ -1,10 +1,8 @@
-/// Updates of Glub itself (Windows updates the web engine). Looks for a newer release, asks through the
+/// Updates of Bloodhound itself (Windows updates the web engine). Looks for a newer release, asks through the
 /// interface, downloads it, checks it, and puts it in place of the running exe. The next start is the new version.
 /// Only the installed copy does this: a development build or a copy with its own data folder never does.
 namespace update
 
-/// Every release so far is a prerelease, which GitHub's "latest release" address leaves out.
-pub const RELEASES: str = "https://api.github.com/repos/Glub-Corporation/glub-browser-releases/releases?per_page=20"
 const FIRST_CHECK: u32 = 15_000
 const CHECK_EVERY: u32 = 4 * 60 * 60 * 1000
 pub const MAX_LIST: u64 = 5_000_000
@@ -19,7 +17,7 @@ pub struct Settings { places: install.Places, releases: str, first_check: u32 }
 pub fn for_installed(root: Option<str>) -> Option<Settings> needs { std.Unsafe, win.Win } {
     let .Some(places) = install.places(root) else { return .None }
     if !files.is_same(win.exe_path(), places.exe()) { return .None }
-    .Some(Settings { places, releases: RELEASES, first_check: FIRST_CHECK })
+    .Some(Settings { places, releases: brand.RELEASES, first_check: FIRST_CHECK })
 }
 
 @derive(Eq)
@@ -38,14 +36,14 @@ pub struct State {
     fetch: u64
 }
 pub fn new_state(settings: Option<Settings>) -> State { State { settings: settings.clone(), offer: .None, dismissed: .None, check: 0, fetch: 0 } }
-fn settings_of(a: glub.App) -> Option<Settings> { glub.peek(a) { c => c.updates.settings.clone() } }
-/// Where Glub is installed, when this is the installed copy.
-pub fn places(a: glub.App) -> Option<install.Places> {
+fn settings_of(a: hound.App) -> Option<Settings> { hound.peek(a) { c => c.updates.settings.clone() } }
+/// Where Bloodhound is installed, when this is the installed copy.
+pub fn places(a: hound.App) -> Option<install.Places> {
     let .Some(s) = settings_of(a) else { return .None }
     .Some(s.places)
 }
 
-pub fn start(a: glub.App) needs { win.Win } {
+pub fn start(a: hound.App) needs { win.Win } {
     if settings_of(a) is .Some(s) { let _ = win.Win.set_timer(a.hwnd, TIMER, s.first_check, 0) }
 }
 
@@ -73,7 +71,7 @@ fn take(job: u64) -> Job needs { win.Win } {
 }
 fn give_back(job: u64, move j: Job) { std.hot.box_put<Job>(job, move j) }
 
-fn begin(a: glub.App, url: str, limit: u64, is_test: bool, target: Option<Target>) -> u64 needs { win.Win } {
+fn begin(a: hound.App, url: str, limit: u64, is_test: bool, target: Option<Target>) -> u64 needs { win.Win } {
     let job = std.hot.box_new_shared(Job { url: url.clone(), limit, is_test, window: a.hwnd, target: target.clone(), got: 0, outcome: .None })
     let thread = win.Win.create_thread(0, 0, win.Win.on_update_work(), job, 0, 0)
     if thread == 0 {
@@ -83,7 +81,7 @@ fn begin(a: glub.App, url: str, limit: u64, is_test: bool, target: Option<Target
     let _ = win.Win.close_handle(thread)
     job
 }
-@c_fn("glub_update_work")
+@c_fn("hound_update_work")
 pub fn work(job: u64) -> u32 {
     provide { std.Unsafe, win.Win } {
         let j = take(job)
@@ -120,7 +118,7 @@ fn fetch(job: u64, j: Job, t: Target) -> Outcome needs { win.Win } {
     match got {
         .Err(e) => .Failed { why: e.why }
         .Ok(program) => {
-            if !is_published(program, t.size, t.sha256) { return .Failed { why: "The download is damaged or is not the published file, so it was thrown away. Glub is unchanged." } }
+            if !is_published(program, t.size, t.sha256) { return .Failed { why: "The download is damaged or is not the published file, so it was thrown away. Bloodhound is unchanged." } }
             let placed = try install.replace(t.exe, program)
             if placed is .Err(e) { return .Failed { why: "The update was downloaded but could not be put in place. ${win.explain(e.code)}" } }
             .Placed
@@ -149,25 +147,25 @@ fn is_under_way(o: Option<Offer>) -> bool {
     }
 }
 
-pub fn on_timer(a: glub.App) needs { std.Unsafe, win.Win } {
+pub fn on_timer(a: hound.App) needs { std.Unsafe, win.Win } {
     let .Some(s) = settings_of(a) else { return }
     let _ = win.Win.set_timer(a.hwnd, TIMER, CHECK_EVERY, 0)
     s.places.tidy_up()
-    let busy = glub.peek(a) { c => c.updates.check != 0 || is_under_way(c.updates.offer) }
+    let busy = hound.peek(a) { c => c.updates.check != 0 || is_under_way(c.updates.offer) }
     if busy { return }
     let job = begin(a, s.releases, MAX_LIST, s.places.is_test(), .None)
-    glub.edit(a) { mut c => c.updates.check = job }
+    hound.edit(a) { mut c => c.updates.check = job }
 }
 
-pub fn on_news(a: glub.App) needs { std.Unsafe, win.Win } {
-    let check = glub.peek(a) { c => c.updates.check }
+pub fn on_news(a: hound.App) needs { std.Unsafe, win.Win } {
+    let check = hound.peek(a) { c => c.updates.check }
     if check != 0 {
         if read(check).outcome is .Some(o) {
-            glub.edit(a) { mut c => c.updates.check = 0 }
-            if o is .List { text: .Some(list) } { if newest(list, install.VERSION) is .Some(r) { found(a, r) } }
+            hound.edit(a) { mut c => c.updates.check = 0 }
+            if o is .List { text: .Some(list) } { if newest(list, brand.VERSION) is .Some(r) { found(a, r) } }
         }
     }
-    let job = glub.peek(a) { c => c.updates.fetch }
+    let job = hound.peek(a) { c => c.updates.fetch }
     if job == 0 { return }
     let news = read(job)
     let stage: Stage = match news.outcome {
@@ -176,7 +174,7 @@ pub fn on_news(a: glub.App) needs { std.Unsafe, win.Win } {
         _ => .Downloading { got: news.got }
     }
     let ended = news.outcome.is_some()
-    glub.edit(a) { mut c =>
+    hound.edit(a) { mut c =>
         if ended { c.updates.fetch = 0 }
         if c.updates.offer is .Some(o) {
             let shown = o.visible || ended
@@ -185,8 +183,8 @@ pub fn on_news(a: glub.App) needs { std.Unsafe, win.Win } {
     }
     publish(a)
 }
-fn found(a: glub.App, r: Release) needs { std.Unsafe, win.Win } {
-    let is_new = glub.edit(a) { mut c =>
+fn found(a: hound.App, r: Release) needs { std.Unsafe, win.Win } {
+    let is_new = hound.edit(a) { mut c =>
         let known = if c.updates.offer is .Some(o) { o.visible && o.release == r } else { false }
         // The user may have started the download while the check was running.
         if is_under_way(c.updates.offer) || known || c.updates.dismissed == .Some(r.version.clone()) { false } else {
@@ -197,7 +195,7 @@ fn found(a: glub.App, r: Release) needs { std.Unsafe, win.Win } {
     if is_new { publish(a) }
 }
 
-fn publish(a: glub.App) needs { std.Unsafe, win.Win } { glub.tell(a, .Update(shown(glub.peek(a) { c => c.updates.offer.clone() }))) }
+fn publish(a: hound.App) needs { std.Unsafe, win.Win } { hound.tell(a, .Update(shown(hound.peek(a) { c => c.updates.offer.clone() }))) }
 /// None when there is nothing to show now.
 fn shown(o: Option<Offer>) -> Option<update_text.Update> {
     let .Some(o) = o else { return .None }
@@ -222,32 +220,32 @@ fn shown(o: Option<Offer>) -> Option<update_text.Update> {
     .Some(out)
 }
 
-pub fn act(a: glub.App, what: update_text.Action) needs { std.Unsafe, win.Win } {
+pub fn act(a: hound.App, what: update_text.Action) needs { std.Unsafe, win.Win } {
     let .Some(s) = settings_of(a) else { return }
-    let .Some(o) = glub.peek(a) { c => c.updates.offer.clone() } else { return }
+    let .Some(o) = hound.peek(a) { c => c.updates.offer.clone() } else { return }
     match what {
         .Download => {
             if o.stage != .Available { return }
             o.stage = .Downloading { got: 0 }
             let r = o.release.clone()
             let job = begin(a, r.url, r.size, s.places.is_test(), .Some(Target { exe: s.places.exe(), size: r.size, sha256: r.sha256 }))
-            glub.edit(a) { mut c => c.updates.fetch = job }
+            hound.edit(a) { mut c => c.updates.fetch = job }
         }
         // The new version is already in place, so all that is left is to start again.
         .Restart => {
             if o.stage != .Ready { return }
-            glub.edit(a) { mut c => c.restart = true }
+            hound.edit(a) { mut c => c.restart = true }
             let _ = win.Win.post(a.hwnd, 0x10, 0, 0)
         }
         .Later => {
             if o.stage != .Available { return }
             o.visible = false
             let version = o.release.version.clone()
-            glub.edit(a) { mut c => c.updates.dismissed = .Some(version.clone()) }
+            hound.edit(a) { mut c => c.updates.dismissed = .Some(version.clone()) }
         }
         .Background | .InstallOnQuit | .Dismiss => { o.visible = false }
     }
-    glub.edit(a) { mut c => c.updates.offer = .Some(o.clone()) }
+    hound.edit(a) { mut c => c.updates.offer = .Some(o.clone()) }
     publish(a)
 }
 
@@ -277,7 +275,7 @@ pub fn newest(list: str, current: str) -> Option<Release> {
         while version.starts_with("v") { version = version[1..version.len()].clone() }
         let .Some(number) = parse_version(version) else { continue }
         if number <= best || js.is(r, "draft", true) { continue }
-        let file = "Glub-Browser-Setup-$version-x64.exe"
+        let file = brand.setup_file(version)
         let assets = js.get(r, "assets")
         for k in 0..assets.len() {
             let asset = assets.at(k) ?? .Null

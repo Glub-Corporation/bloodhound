@@ -19,7 +19,7 @@ const FONT: u32 = 16
 const OTHER: u32 = 32
 const PING: u32 = 64
 const FRAME: u32 = 128
-/// Kinds a rule can name, and that Glub never asks about.
+/// Kinds a rule can name, and that Bloodhound never asks about.
 const FETCH: u32 = 256
 const OBJECT: u32 = 512
 const SOCKET: u32 = 1024
@@ -173,7 +173,7 @@ fn style_mark(s: str) -> u64 {
     0
 }
 
-/// What the part behind `$` says. None when Glub cannot do all of it.
+/// What the part behind `$` says. None when Bloodhound cannot do all of it.
 struct Options { kinds: u32, traits: u32, owners: Vec<u64>, others: Vec<u64>, cancels: bool }
 fn read_options(text: str, allows: bool) -> Option<Options> {
     let o = Options { kinds: 0, traits: 0, owners: [], others: [], cancels: false }
@@ -209,9 +209,9 @@ fn read_options(text: str, allows: bool) -> Option<Options> {
                 }
                 if o.owners.is_empty() && o.others.is_empty() { return .None }
             }
-            // Glub has nothing to send instead, so that such a request is only stopped.
+            // Bloodhound has nothing to send instead, so that such a request is only stopped.
             "redirect" | "rewrite" if !allows && !value.is_empty() => {}
-            // Every request Glub asks about is a GET.
+            // Every request Bloodhound asks about is a GET.
             "method" => {
                 let names = value.split("|")
                 let is_for = if value.starts_with("~") { !names.contains("~get") } else { names.contains("get") }
@@ -250,7 +250,7 @@ fn read_rule(mut e: Engine, line: str, mut cancelled: Vec<u64>) {
     let b = std.bytes.of_str(line)
     let mark = to
     for i in from..to {
-        // Addresses reach Glub without spaces and in plain letters.
+        // Addresses reach Bloodhound without spaces and in plain letters.
         if b[i] == 32 || b[i] >= 128 { return }
         if b[i] == 36 { mark = i }
     }

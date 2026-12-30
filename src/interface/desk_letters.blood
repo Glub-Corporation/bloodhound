@@ -18,7 +18,7 @@ fn ask_page(mut s: face.State, page: str, ask: page_scripts.Ask) {
 /// Whether letters were asked for that are not there yet. Then an answer about the ones before counts no more.
 fn is_drawing(s: face.State, page: str) -> bool {
     let .Some(p) = s.pages.get_view_str(page) else { return false }
-    p.turns.tasks.any({ t => t.ask is .ShowHints(_) })
+    p.turns.tasks.any({ t => t.ask is .ShowHints { .. } })
 }
 
 /// `before` is the kind of letters that was there. It comes back when the page has none of the other.
@@ -31,7 +31,7 @@ fn show_letters(mut s: face.State, target: commands.Target, before: Option<comma
         return
     }
     s.desk.lettered = page.clone()
-    ask_page(mut s, page, .ShowHints(kind_of(target)))
+    ask_page(mut s, page, .ShowHints { target: kind_of(target), look: s.look.letters(target != .Action) })
 }
 fn no_letters(mut s: face.State) {
     let does = if s.hints.target == .Action { "No buttons or fields here" } else { "No links here" }
@@ -75,7 +75,7 @@ fn on_said(mut s: face.State, page: str, said: Option<std.json.Value>) {
     let .Some(d) = done else { return }
     if s.context != .Hints || s.desk.lettered != page || is_drawing(s, page) { return }
     match d.ask {
-        .ShowHints(_) => match d.answer {
+        .ShowHints { .. } => match d.answer {
             .Hints { count, bar_on_top } => {
                 if count == 0 { no_letters(mut s) } else {
                     s.hints.bar = .Some(if bar_on_top { .Top } else { .Bottom })

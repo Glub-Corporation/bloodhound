@@ -40,9 +40,9 @@ fn click(mut w: ui.Scene<face.Msg>, mut s: face.State, id: ui.Id) {
     w.input_with(mut s, .Up { x, y }, face.draw, face.on)
     screen_tests.frames(mut w, mut s)
 }
-fn glub() -> ui.Id { ui.Id.root().child("glub") }
-fn card() -> ui.Id { glub().child("card").child("middle").child("in") }
-fn strip() -> ui.Id { glub().child("tour").child("strip") }
+fn hound() -> ui.Id { ui.Id.root().child("hound") }
+fn card() -> ui.Id { hound().child("card").child("middle").child("in") }
+fn strip() -> ui.Id { hound().child("tour").child("strip") }
 
 test "the welcome begins at the button for the tour, and its keys fill the sides of the toy" {
     let s = welcome()
@@ -81,7 +81,7 @@ test "a side of the toy can be clicked, and Tab goes only along the buttons" {
     assert first != second && second != third
     assert screen_tests.tab(mut w, mut s) == first
 }
-test "nothing lies outside the window at the sizes Glub can have" {
+test "nothing lies outside the window at the sizes Bloodhound can have" {
     for size in [[1280.0f32, 820.0], [920.0, 620.0], [2560.0, 1400.0]] {
         for is_end in [false, true] {
             let s = if is_end { touring(2) } else { welcome() }
@@ -117,7 +117,7 @@ test "Tab goes from the page into the strip, along its buttons and back" {
     assert tour_panel.strip_key(mut s, key("Escape"))
     assert focused(s) == [id]
 }
-test "keys that are not for the strip stay with Glub, and Tab too while something else needs it" {
+test "keys that are not for the strip stay with Bloodhound, and Tab too while something else needs it" {
     let s = touring(1)
     assert !tour_panel.strip_key(mut s, key("Escape"))
     assert !tour_panel.strip_key(mut s, key("j"))

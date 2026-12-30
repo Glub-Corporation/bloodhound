@@ -2,7 +2,7 @@
 /// done, in any order, and the tour can be removed without changing a command.
 namespace tour
 
-pub const PRACTICE: str = "https://practice.glub.invalid/"
+pub const PRACTICE: str = "https://practice.hound.invalid/"
 
 @derive(Copy, Eq)
 pub enum Step { Open, Move, Type, Overview }
@@ -306,7 +306,7 @@ pub fn Toy.pick(mut t: Toy, side: trail.Way) {
 }
 pub fn Toy.is_full(t: Toy) -> bool { t.filled.len() == 4 }
 pub fn Toy.says(t: Toy) -> str {
-    if t.is_full() { return "All four. These keys mean the same thing everywhere in Glub." }
+    if t.is_full() { return "All four. These keys mean the same thing everywhere in Bloodhound." }
     let .Some(side) = t.latest else { return "Try it: press H, J, K or L." }
     "${key_of(side)} puts a page ${side_name(side)}. Try the others."
 }
@@ -323,9 +323,9 @@ pub struct Card {
 /// Its buttons start the tour, leave it out, and show the list of keys.
 pub fn welcome() -> Card {
     Card {
-        label: "Welcome to Glub"
+        label: "Welcome to Bloodhound"
         title: "Pages sit side by side here"
-        text: "Glub has no tab strip. When you open a link, you choose where it lands, so the page you came from stays in view."
+        text: "Bloodhound has no tab strip. When you open a link, you choose where it lands, so the page you came from stays in view."
         buttons: [["Show me around", "Enter"], ["Skip", "Esc"], ["Just the key list", "?"]]
         small: "Four small tasks, about two minutes. You can leave at any point."
     }

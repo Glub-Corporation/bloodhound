@@ -1,4 +1,4 @@
-/// A Glub without a window, for the tests of `desk`: it gives keys and events to the right place, does what `desk` asks of
+/// A Bloodhound without a window, for the tests of `desk`: it gives keys and events to the right place, does what `desk` asks of
 /// the host, and writes it down.
 namespace desk
 
@@ -8,7 +8,7 @@ pub struct Play {
     page: str = ""
     /// The control of the interface that has it, by its name, or "" for none.
     field: str = ""
-    /// What was asked of the rest of Glub.
+    /// What was asked of the rest of Bloodhound.
     asked: Vec<ask.Ask> = []
     /// What else happened, as text: what pages were told, and which keys they got.
     did: Vec<str> = []
@@ -128,9 +128,9 @@ fn catch_up(mut p: Play) {
 }
 fn answer(mut p: Play, run: page_scripts.Run) -> Option<std.json.Value> {
     if p.fails { return .None }
-    let one = if run.code.contains("prepare('tile-spawn')") { "{\"count\":${p.links},\"id\":\"top\",\"isTop\":true}" }
-        else if run.code.contains("prepare('action')") { "{\"count\":${p.buttons},\"id\":\"top\",\"isTop\":true}" }
-        else if run.code.contains("GlubHints.pick(") {
+    let one = if run.code.contains("prepare('tile-spawn'") { "{\"count\":${p.links},\"id\":\"top\",\"isTop\":true}" }
+        else if run.code.contains("prepare('action'") { "{\"count\":${p.buttons},\"id\":\"top\",\"isTop\":true}" }
+        else if run.code.contains("BloodhoundHints.pick(") {
             if p.picks.is_empty() { "null" } else {
                 let next = p.picks[0].clone()
                 let _ = try p.picks.remove(0)
@@ -146,7 +146,7 @@ fn link(url: str) -> str { "{\"href\":\"$url\",\"tagName\":\"A\"}" }
 
 // ---------- what a person does ----------
 
-/// `Ctrl+Shift+T` and so on, wherever the keyboard is. False when Glub had no use for it.
+/// `Ctrl+Shift+T` and so on, wherever the keyboard is. False when Bloodhound had no use for it.
 fn press(mut p: Play, text: str) -> bool {
     let k = key_of(text)
     let used = false
@@ -216,7 +216,7 @@ fn hear(mut p: Play, move h: ask.Heard) { tell(mut p, .Heard(h)) }
 
 // ---------- what is there ----------
 
-/// Glub after its start, with these Workspaces. "" is the first start of all.
+/// Bloodhound after its start, with these Workspaces. "" is the first start of all.
 fn begin(saved: str, is_known: bool = true) -> Play {
     let p = Play { s: face.new_state() }
     p.s.now = 1_798_500_000_000

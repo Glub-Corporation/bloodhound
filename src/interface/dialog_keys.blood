@@ -27,6 +27,8 @@ enum Keys {
 fn keys_of(s: face.State) -> Keys {
     if is_request(s) { return .All }
     match s.top() {
+        // A text has nothing to choose.
+        .Licenses => if s.licenses.at.is_some() { .Tab } else { .All }
         .Downloads | .Import | .Name | .Question | .Settings | .Site | .StopDownloads | .Themes | .Update => .All
         // Nothing in it can have the keyboard: all keys move the window.
         .Placing => .None
@@ -201,7 +203,7 @@ fn kinds(all: Vec<Control>) -> Vec<labels.Control> { [labels.Control { kind: c.k
 
 // ---------- a key ----------
 
-/// One key while the interface has the keyboard. When it is not used, it is for the rest of Glub, or a letter for the text
+/// One key while the interface has the keyboard. When it is not used, it is for the rest of Bloodhound, or a letter for the text
 /// field that has the keyboard. The scene takes `then` only for what was in its last frame, so draw one first if it wants to.
 pub fn press(mut scene: ui.Scene<face.Msg>, mut s: face.State, k: commands.Key) -> Turn {
     // From the first key on it can be seen where the keyboard is.
@@ -387,6 +389,7 @@ pub fn panel_key(mut s: face.State, k: commands.Key) -> bool {
         .Help => help_panel.key(mut s, k)
         .History => history_panel.key(mut s, k)
         .Import => import_panel.key(mut s, k)
+        .Licenses => licenses_panel.key(mut s, k)
         .Monitors | .Placing => monitors_panel.key(mut s, k)
         .Name | .Question => board_panel.key(mut s, k)
         .Settings => settings_panel.key(mut s, k)

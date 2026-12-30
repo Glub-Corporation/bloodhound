@@ -1,10 +1,10 @@
 Package {
-    name: "glub"
-    version: "0.6.0"
-    entry: "glub.main"
+    name: "hound"
+    version: "0.1.0"
+    entry: "hound.main"
     ffi: Ffi {
         symbols: ["*", "@indirect"]
-        // Only for `blood build` and `blood test`. A release is linked by tools/glub.blood.
+        // Only for `blood build` and `blood test`. A release is linked by tools/hound.blood.
         windows: Link { libs: ["user32", "ole32", "gdi32", "shell32", "shlwapi", "dcomp", "dwmapi", "advapi32", "version", "shcore", "winhttp", "bcrypt", "WebView2LoaderStatic"], lib_dirs: ["target/sdk/x64"] }
     }
     deps: [Dep { name: "html", source: .Blood }, Dep { name: "image", source: .Blood }, Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }, Dep { name: "motion", source: .Blood }, Dep { name: "ui.tokens", source: .Blood }, Dep { name: "svg", source: .Blood }]

@@ -1,4 +1,4 @@
-/// A new version of Glub: what changed, how far its download is, and the answers. Shown while `s.updated` is something.
+/// A new version of Bloodhound: what changed, how far its download is, and the answers. Shown while `s.updated` is something.
 namespace update_panel
 
 pub struct State {
@@ -50,7 +50,7 @@ pub fn draw(mut v: ui.View<face.Msg>, s: face.State) {
     let l = s.look
     let wide = std.num.min(576.0, s.wide - 48.0)
     let look = kit.Panel { title: u.heading(), icon: u.icon(), w: .Fixed { pt: wide }
-        max_h: std.num.min(672.0, s.high - 48.0), radius: kit.RADIUS_LG, alarming: u.stage == .Failed }
+        max_h: std.num.min(672.0, s.high - 48.0), radius: l.round(kit.RADIUS_LG), alarming: u.stage == .Failed }
     let pad = ui.Insets { left: 20.0, top: 20.0, right: 20.0, bottom: 21.0 }
     let other = u.other()
     // Beside it is no answer.
@@ -69,14 +69,14 @@ pub fn draw(mut v: ui.View<face.Msg>, s: face.State) {
             }
             kit.key_hints(mut v, u.hints(), l)
         }
-        v.describe_label("Glub Browser update")
+        v.describe_label("Update of Bloodhound")
     }
 }
 fn about(mut v: ui.View<face.Msg>, u: update_text.Update, room: f32, l: theme.Look) {
-    let quiet = v.style(kit.words(l.muted, kit.SMALL, 18.0))
-    let number = v.style(kit.words(l.accent, kit.TINY, 16.0, kit.FACE_KEYS))
+    let quiet = v.style(kit.words(l, l.muted, kit.SMALL, 18.0))
+    let number = v.style(kit.words(l, l.accent, kit.TINY, 16.0, kit.FACE_KEYS))
     v.row("version", ui.Box { align: .Center, justify: .SpaceBetween }) { mut v =>
-        v.text("name", update_text.NAME, quiet)
+        v.text("name", brand.NAME, quiet)
         v.text("number", u.version_text(), number)
     }
     if u.stage == .Downloading {
@@ -86,7 +86,7 @@ fn about(mut v: ui.View<face.Msg>, u: update_text.Update, room: f32, l: theme.Lo
     }
     kit.gap(mut v, "above", 14.4)
     let ink = if u.stage == .Failed { l.danger } else { l.second }
-    kit.block(mut v, "summary", u.summary(), kit.words(ink, kit.NORMAL, 20.15), room)
+    kit.block(mut v, "summary", u.summary(), kit.words(l, ink, kit.NORMAL, 20.15), room)
     if u.stage == .Failed {
         v.describe_live_polite()
         return
@@ -94,26 +94,26 @@ fn about(mut v: ui.View<face.Msg>, u: update_text.Update, room: f32, l: theme.Lo
     kit.gap(mut v, "before", 18.4)
     kit.line(mut v, "line", l)
     kit.gap(mut v, "after", 16.0)
-    kit.block(mut v, "release", u.notes_title(), kit.words(l.text, kit.NORMAL, 19.5, ui.FACE_BOLD), room)
+    kit.block(mut v, "release", u.notes_title(), kit.words(l, l.text, kit.NORMAL, 19.5, ui.FACE_BOLD), room)
     v.describe_heading()
     let lines = u.note_lines()
     for i in 0..lines.len() {
         match lines[i] {
             .Heading(text) => {
                 kit.gap(mut v, "part$i", 14.4)
-                kit.block(mut v, "note$i", text, kit.words(l.accent, kit.SMALL, 18.0, ui.FACE_BOLD), room)
+                kit.block(mut v, "note$i", text, kit.words(l, l.accent, kit.SMALL, 18.0, ui.FACE_BOLD), room)
                 v.describe_heading()
             }
             .Bullet(text) => kit.bullet(mut v, "note$i", text, room, l)
             .Line(text) => {
                 kit.gap(mut v, "part$i", 8.8)
-                kit.block(mut v, "note$i", text, kit.words(l.muted, kit.SMALL, 18.6), room)
+                kit.block(mut v, "note$i", text, kit.words(l, l.muted, kit.SMALL, 18.6), room)
             }
         }
     }
 }
 fn progress(mut v: ui.View<face.Msg>, u: update_text.Update, l: theme.Look) {
-    let small = v.style(kit.words(l.muted, kit.SMALL, 18.0))
+    let small = v.style(kit.words(l, l.muted, kit.SMALL, 18.0))
     v.row("copy", ui.Box { gap: 16.0, justify: .SpaceBetween }) { mut v =>
         v.text("what", update_text.PROGRESS, small)
         v.text("far", u.progress_text(), small)
@@ -123,7 +123,7 @@ fn progress(mut v: ui.View<face.Msg>, u: update_text.Update, l: theme.Look) {
         kit.progress(mut v, "share", u.percent().to_f32() / 100.0, l.accent, l, 5.6)
         v.describe_label("Update download progress")
         v.row("percent", ui.Box { w: .Hug, min_w: 40.0, justify: .End }) { mut v =>
-            v.text("in", "${u.percent()}%", v.style(kit.words(l.text, kit.TINY, 16.0, kit.FACE_KEYS)))
+            v.text("in", "${u.percent()}%", v.style(kit.words(l, l.text, kit.TINY, 16.0, kit.FACE_KEYS)))
         }
     }
 }

@@ -1,6 +1,6 @@
 Mozilla Readability 0.6.0 finds the article for the reader view.
 https://github.com/mozilla/readability
-Glub includes it unchanged.
+Bloodhound includes it unchanged.
 
 Copyright (c) 2010 Arc90 Inc
 

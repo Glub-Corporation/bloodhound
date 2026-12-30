@@ -1,6 +1,6 @@
 /// `permissions`: what a site may use, asked, refused, remembered and private.
 /// Only questions that need no camera, microphone or location: those are for a hand test.
-namespace glub.selftest
+namespace hound.selftest
 
 /// What the question of a site says. "" while there is none.
 fn Test.asks(t: Test) -> str { on_one_line(t.words_of("Site permission request")) }

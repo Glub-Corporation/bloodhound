@@ -1,4 +1,4 @@
-/// The monitors, and moving Glub from one to another.
+/// The monitors, and moving Bloodhound from one to another.
 namespace monitors
 
 pub struct Monitor {
@@ -11,7 +11,7 @@ pub struct Monitor {
     device: str
 }
 
-@c_fn("glub_monitor")
+@c_fn("hound_monitor")
 pub fn each(monitor: u64, _dc: u64, _part: u64, to: u64) -> i32 {
     std.hot.with_box_mut<Vec<u64>, ()>(to) { mut found => found.push(monitor) }
     1

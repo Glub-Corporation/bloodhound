@@ -1,0 +1,196 @@
+/// What Bloodhound may be used for, and what it has from others: a list, and the text of each license as it was written.
+namespace licenses_panel
+
+pub struct State {
+    /// The one that is open, or none for the list.
+    at: Option<u64> = .None
+    /// "" until the answer is there.
+    text: str = ""
+    /// The text is not in the exe, as in `blood run`.
+    is_lost: bool = false
+}
+@derive(Copy, Eq)
+pub enum Msg { Open(u64), Back }
+
+/// `file` is its name in `assets/licenses`, and `hound.txt` is `LICENSE`.
+pub struct Item { name: str, about: str, license: str, file: str }
+pub fn items() -> Vec<Item> {
+    [
+        item("Bloodhound", "This browser", "GPL 3", "hound.txt")
+        item("Blood", "The language it is written in", "MIT", "blood.txt")
+        item("Parts of Blood", "What Blood has from others", "Several", "blood-third-party.txt")
+        item("Unicode", "Data about letters", "Unicode 3", "unicode.txt")
+        item("WebView2 loader", "Starts the web engine", "BSD", "webview2.txt")
+        item("Readability", "Finds the article for the reader view", "Apache 2", "readability.txt")
+        item("Lucide", "Icons", "ISC, MIT", "lucide.txt")
+        item("OpenMono Kinky, Anton", "Letters of the theme Blood", "OFL 1.1", "fonts.txt")
+        item("Themes", "Where their colors come from", "MIT", "themes.txt")
+    ]
+}
+fn item(name: str, about: str, license: str, file: str) -> Item {
+    Item { name: name.clone(), about: about.clone(), license: license.clone(), file: file.clone() }
+}
+pub const ABOUT: str = "Bloodhound is free software: you may use, share and change it under the GNU General Public License, version 3. It comes without any warranty."
+
+/// The list, for when it opens.
+pub fn open(mut s: face.State) {
+    s.licenses = State {}
+    s.focus("")
+}
+pub fn on(mut s: face.State, m: Msg) {
+    match m {
+        .Open(i) => {
+            let all = items()
+            if i >= all.len() { return }
+            s.licenses = State { at: .Some(i) }
+            // There is nothing to choose in a text, so the panel itself has the keyboard, and J and K scroll.
+            s.wanted = .None
+            s.ask(.License(all[i].file.clone()))
+        }
+        .Back => {
+            let was = s.licenses.at
+            open(mut s)
+            if was is .Some(i) { s.focus(items()[i].name) }
+        }
+    }
+}
+pub fn heard(mut s: face.State, move h: ask.Heard) {
+    let .License { file, text } = move h else { return }
+    if s.licenses.at is .Some(i) {
+        if items()[i].file != file { return }
+        s.licenses.is_lost = text == ""
+        s.licenses.text = text
+    }
+}
+
+/// How far a key scrolls a text. The most is more than any of them is high.
+fn way(k: commands.Key, page: f32) -> Option<f32> {
+    if k.ctrl || k.alt || k.meta { return .None }
+    match k.name {
+        "j" | "J" | "ArrowDown" => .Some(LINE * 4.0)
+        "k" | "K" | "ArrowUp" => .Some(LINE * -4.0)
+        " " => .Some(if k.shift { -page } else { page })
+        "PageDown" => .Some(page)
+        "PageUp" => .Some(-page)
+        "End" => .Some(100_000.0)
+        "Home" => .Some(-100_000.0)
+        _ => .None
+    }
+}
+/// The keys of its own. False when it has no use for this one.
+pub fn key(mut s: face.State, k: commands.Key) -> bool {
+    if s.licenses.at.is_none() { return false }
+    if way(k, high_of(s) - LINE * 3.0) is .Some(by) {
+        kit.scroll_by(mut s.look, by)
+        return true
+    }
+    if k.name != "Escape" && k.name != "Backspace" || k.ctrl || k.alt || k.meta { return false }
+    on(mut s, .Back)
+    true
+}
+
+// ---------- the picture ----------
+
+const PAD: f32 = 20.0
+const LINE: f32 = 17.0
+fn wide_of(s: face.State) -> f32 { std.num.min(640.0, s.wide - 48.0) }
+/// How high the text may be: what the title and the keys leave of the window.
+fn high_of(s: face.State) -> f32 { std.num.max(std.num.min(s.high * 0.9, 760.0) - 101.0, LINE * 4.0) }
+
+pub fn draw(mut v: ui.View<face.Msg>, s: face.State) {
+    let l = s.look
+    let title = if s.licenses.at is .Some(i) { items()[i].name.clone() } else { "Licenses" }
+    kit.backdrop(mut v, "licenses", l, .Close) { mut v =>
+        kit.panel(mut v, "panel", kit.Panel { title, icon: "icon:file-text", w: .Fixed { pt: wide_of(s) }, max_h: s.high * 0.9 }, l) { mut v =>
+            v.col("body", ui.Box { style: v.style(kit.body_style(l)) }) { mut v => if s.licenses.at is .Some(i) { draw_text(mut v, s, i) } else { draw_list(mut v, s) } }
+            let keys: Vec<[str; 2]> = if s.licenses.at.is_some() { [["J K", "Scroll"], ["Space", "Next page"], ["Esc", "Back"]] } else {
+                [["J K | Tab", "Move"], ["Enter", "Read"], ["F", "Letters"], ["Esc", "Close"]]
+            }
+            kit.key_hints(mut v, keys, l)
+        }
+        v.describe_label("Licenses")
+    }
+}
+fn draw_list(mut v: ui.View<face.Msg>, s: face.State) {
+    let l = s.look
+    let room = wide_of(s) - 2.0 - PAD * 2.0 - kit.BAR_ROOM
+    let all = items()
+    let about = kit.words(l, l.second, kit.MEDIUM, 21.0)
+    let tall = kit.lines_of(mut v, ABOUT, about.font, room).len().to_f32() * 21.0 + 17.6 * 2.0 + 14.4 + all.len().to_f32() * (ROW + GAP) - GAP
+    kit.scroll(mut v, "list", l, ui.Insets.xy(PAD, 17.6), 14.4, .Fixed { pt: std.num.min(tall, high_of(s)) }) { mut v =>
+        kit.block(mut v, "about", ABOUT, about, room)
+        v.col("all", ui.Box { gap: GAP }) { mut v => for i in 0..all.len() { draw_item(mut v, i, all[i], room, l) } }
+    }
+}
+const ROW: f32 = 48.0
+const GAP: f32 = 6.4
+fn draw_item(mut v: ui.View<face.Msg>, i: u64, it: Item, room: f32, l: theme.Look) {
+    let ground = kit.floor(l)
+    let is_on = l.seen.focus == v.scope_id().index(i)
+    let bg = if is_on { kit.over(ground, l.accent, 0.12) } else { kit.over(ground, l.panel, 0.42) }
+    let edge = if is_on { kit.color(l.accent) } else { kit.over(ground, l.second, 0.14) }
+    let lit = if is_on { edge } else { kit.over(ground, l.second, 0.28) }
+    let box = v.style(ui.Style { bg: .Some(bg), pressed_bg: .Some(bg), hover_bg: .Some(bg), border: .Some(edge), hover_border: .Some(lit),
+        pressed_border: .Some(lit), border_w: 1.0, radius: l.round(kit.RADIUS_MD) })
+    let bold = kit.words(l, l.text, kit.MEDIUM, 20.0, ui.FACE_SEMIBOLD)
+    let quiet = kit.words(l, l.muted, kit.SMALL, 18.0)
+    let left = room - 30.8 - 12.8 - v.measure_text(it.license, quiet.font)
+    v.row_ix(i, ui.Box { h: .Fixed { pt: ROW }, gap: 12.8, align: .Center, justify: .SpaceBetween, pad: ui.Insets.xy(15.4, 0.0), style: box }) { mut v =>
+        kit.ring(mut v, l, kit.RADIUS_MD, 1.0)
+        v.col("words", ui.Box { w: .Hug }) { mut v =>
+            v.text("name", kit.cut(mut v, it.name, bold.font, left), v.style(bold))
+            v.text("about", kit.cut(mut v, it.about, quiet.font, left), v.style(quiet))
+        }
+        v.text("license", it.license, v.style(quiet))
+    }
+    v.on_click(.Licenses(.Open(i)))
+    v.describe_label(it.name)
+    v.describe(0, "${it.about}, ${it.license}")
+}
+/// In letters of one width, as these texts were laid out for. Only the lines in sight are drawn: some have hundreds.
+fn draw_text(mut v: ui.View<face.Msg>, s: face.State, i: u64) {
+    let l = s.look
+    let high = high_of(s)
+    let ink = kit.words(l, l.second, kit.SMALL, LINE, kit.FACE_CODE)
+    let one = std.num.max(v.measure_text("nnnnnnnnnn", ink.font) / 10.0, 1.0)
+    let room = wide_of(s) - 2.0 - PAD * 2.0 - kit.BAR_ROOM
+    let all = wrapped(if s.licenses.is_lost { "This text is missing. It is in the folder assets/licenses of the source." } else { s.licenses.text.clone() }, (room / one).to_u64())
+    let style = v.style(ink)
+    // Its own name for each text, so that every one starts at its top.
+    let id = "text$i"
+    let at = kit.area_of(l.seen, v.scope_id().child(id).child("area")).at
+    let first = std.num.min((std.num.max(at - 17.6, 0.0) / LINE).to_u64(), all.len())
+    first = if first > AROUND { first - AROUND } else { 0 }
+    let end = std.num.min(first + (high / LINE).to_u64() + AROUND * 2 + 2, all.len())
+    kit.scroll(mut v, id, l, ui.Insets.xy(PAD, 17.6), 0.0, .Fixed { pt: high }) { mut v =>
+        kit.gap(mut v, "above", first.to_f32() * LINE)
+        for n in first..end { v.row("line$n", ui.Box { h: .Fixed { pt: LINE } }) { mut v => v.text("in", all[n], style) } }
+        kit.gap(mut v, "below", (all.len() - end).to_f32() * LINE)
+    }
+}
+const AROUND: u64 = 8
+
+/// The lines of a text, none longer than `most` letters. What is left of one goes below it, as far in as it was.
+pub fn wrapped(text: str, most: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    for whole in text.lines() {
+        let line = whole.trim_end()
+        if std.text.char_count(line) <= most {
+            out.push(line.clone())
+            continue
+        }
+        let inside = line.trim_start()
+        let left = line[0..line.len() - inside.len()].clone()
+        if left.len() + 8 > most { left = "" }
+        let now = left.clone()
+        for word in inside.split(" ") {
+            let has_words = now.len() > left.len()
+            if has_words && std.text.char_count(now) + 1 + std.text.char_count(word) > most {
+                out.push(now)
+                now = "$left$word"
+            } else { now = if has_words { "$now $word" } else { "$left$word" } }
+        }
+        out.push(now)
+    }
+    out
+}

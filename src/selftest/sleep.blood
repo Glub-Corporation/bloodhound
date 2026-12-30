@@ -1,6 +1,6 @@
 /// Pages out of sight fall asleep and wake up as they were; pages that are needed stay awake.
 /// `sleeping` is part of the plain run.
-namespace glub.selftest
+namespace hound.selftest
 
 const AFTER: u64 = 1500
 const SOUND: str = "(async()=>{window.c=new AudioContext();const o=c.createOscillator();o.connect(c.destination);o.start();await c.resume()})()"

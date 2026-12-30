@@ -100,10 +100,10 @@ test "an open group shows only what is near the selected bookmark" {
     assert r.h > 0.0 && r.y > 60.0 && r.y + r.h < l.s.high
 }
 test "an address is shown without what they all begin with" {
-    assert short_address("https://www.glub.test/a") == "glub.test/a"
-    assert short_address("http://glub.test/") == "glub.test/"
-    assert short_address("www.glub.test") == "www.glub.test"
-    assert short_address("ftp://glub.test") == "ftp://glub.test"
+    assert short_address("https://www.hound.test/a") == "hound.test/a"
+    assert short_address("http://hound.test/") == "hound.test/"
+    assert short_address("www.hound.test") == "www.hound.test"
+    assert short_address("ftp://hound.test") == "ftp://hound.test"
 }
 fn at_hour(h: i64) -> str { written_time(std.time.at_offset(std.time.Timestamp { ns: (1796774700 + h * 3600) * 1_000_000_000 }, 0)) }
 test "times are written as before" {
@@ -174,7 +174,7 @@ test "the only Workspace cannot be deleted, and the question says why" {
     let _ = l.s.trail.delete_area(l.s.trail.area_ids[1].clone())
     l.s.board.deleting = "area-1"
     let q = asks(mut l)
-    assert q.title == "Home is your only Workspace" && q.text[0].text.starts_with("Glub needs at least one Workspace.")
+    assert q.title == "Home is your only Workspace" && q.text[0].text.starts_with("Bloodhound needs at least one Workspace.")
     assert q.yes == "" && l.s.wanted == .Some("Close")
     assert l.has("Delete Home?") && l.has("Close") && !l.has("Delete Workspace")
 }

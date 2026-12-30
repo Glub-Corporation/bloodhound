@@ -1,4 +1,4 @@
-/// What Glub asks of Windows itself. Handles and COM objects are plain numbers here.
+/// What Bloodhound asks of Windows itself. Handles and COM objects are plain numbers here.
 namespace win
 
 @repr(C)
@@ -119,9 +119,6 @@ pub extern service Win {
     fn solid_brush(color: u32) -> u64 = "CreateSolidBrush"
     fn delete_object(o: u64) -> i32 = "DeleteObject"
     fn message_box(hwnd: u64, @ptr text: [u16], @ptr title: [u16], how: u32) -> i32 = "MessageBoxW"
-    fn load_library(@ptr name: [u16]) -> u64 = "LoadLibraryW"
-    fn find_function(library: u64, @ptr name: [u8]) -> u64 = "GetProcAddress"
-    @indirect fn call_dialog(f: u64, config: u64, mut chosen: i32, radio: u64, mut checked: i32) -> i32
     fn extend_frame(hwnd: u64, m: Margins) -> i32 = "DwmExtendFrameIntoClientArea"
     fn window_attribute(hwnd: u64, what: u32, @ptr value: [u32], size: u32) -> i32 = "DwmSetWindowAttribute"
 
@@ -257,33 +254,33 @@ pub extern service Win {
     @indirect fn call_query(f: u64, this: u64, id: com.Id, mut out: u64) -> i32
 
     // ours: see layer.blood
-    fn layer_open(hwnd: u64, dcomp: u64, root: u64, is_test: u32) -> u64 = "glub_layer_open"
-    fn layer_feed(layer: u64, dcomp: u64) = "glub_layer_feed"
-    fn layer_draw(layer: u64, dcomp: u64) -> u32 = "glub_layer_draw"
-    fn layer_close(layer: u64, root: u64) = "glub_layer_close"
+    fn layer_open(hwnd: u64, dcomp: u64, root: u64, fonts: u64, is_test: u32) -> u64 = "hound_layer_open"
+    fn layer_feed(layer: u64, dcomp: u64) = "hound_layer_feed"
+    fn layer_draw(layer: u64, dcomp: u64) -> u32 = "hound_layer_draw"
+    fn layer_close(layer: u64, root: u64) = "hound_layer_close"
 
     // ours, for others to call
-    @c_symbol("glub_monitor") fn on_monitor() -> std.ffi.CFn<fn(u64, u64, u64, u64) -> i32>
-    @c_symbol("glub_window") fn window_proc() -> std.ffi.CFn<fn(u64, u32, u64, u64) -> i64>
-    @c_symbol("glub_open_file") fn on_open_file() -> std.ffi.CFn<fn(u64) -> u32>
-    @c_symbol("glub_show_file") fn on_show_file() -> std.ffi.CFn<fn(u64) -> u32>
-    @c_symbol("glub_update_work") fn on_update_work() -> std.ffi.CFn<fn(u64) -> u32>
-    @c_symbol("glub_blocking_work") fn on_blocking_work() -> std.ffi.CFn<fn(u64) -> u32>
-    @c_symbol("glub_drag_enter") fn on_drag_enter() -> std.ffi.CFn<fn(u64, u64, u32, u64, u64) -> i32>
-    @c_symbol("glub_drag_over") fn on_drag_over() -> std.ffi.CFn<fn(u64, u32, u64, u64) -> i32>
-    @c_symbol("glub_drag_leave") fn on_drag_leave() -> std.ffi.CFn<fn(u64) -> i32>
-    @c_symbol("glub_drop") fn on_drop() -> std.ffi.CFn<fn(u64, u64, u32, u64, u64) -> i32>
-    @c_symbol("glub_query") fn on_query() -> std.ffi.CFn<fn(u64, u64, u64) -> i32>
-    @c_symbol("glub_add_ref") fn on_add_ref() -> std.ffi.CFn<fn(u64) -> u32>
-    @c_symbol("glub_release") fn on_release() -> std.ffi.CFn<fn(u64) -> u32>
-    @c_symbol("glub_invoke") fn on_invoke() -> std.ffi.CFn<fn(u64, u64, u64) -> i32>
-    @c_symbol("glub_options_query") fn on_options_query() -> std.ffi.CFn<fn(u64, u64, u64) -> i32>
-    @c_symbol("glub_forever") fn on_forever() -> std.ffi.CFn<fn(u64) -> u32>
-    @c_symbol("glub_option_text") fn on_option_text() -> std.ffi.CFn<fn(u64, u64) -> i32>
-    @c_symbol("glub_option_version") fn on_option_version() -> std.ffi.CFn<fn(u64, u64) -> i32>
-    @c_symbol("glub_option_no") fn on_option_no() -> std.ffi.CFn<fn(u64, u64) -> i32>
-    @c_symbol("glub_option_yes") fn on_option_yes() -> std.ffi.CFn<fn(u64, u64) -> i32>
-    @c_symbol("glub_option_set") fn on_option_set() -> std.ffi.CFn<fn(u64, u64) -> i32>
+    @c_symbol("hound_monitor") fn on_monitor() -> std.ffi.CFn<fn(u64, u64, u64, u64) -> i32>
+    @c_symbol("hound_window") fn window_proc() -> std.ffi.CFn<fn(u64, u32, u64, u64) -> i64>
+    @c_symbol("hound_open_file") fn on_open_file() -> std.ffi.CFn<fn(u64) -> u32>
+    @c_symbol("hound_show_file") fn on_show_file() -> std.ffi.CFn<fn(u64) -> u32>
+    @c_symbol("hound_update_work") fn on_update_work() -> std.ffi.CFn<fn(u64) -> u32>
+    @c_symbol("hound_blocking_work") fn on_blocking_work() -> std.ffi.CFn<fn(u64) -> u32>
+    @c_symbol("hound_drag_enter") fn on_drag_enter() -> std.ffi.CFn<fn(u64, u64, u32, u64, u64) -> i32>
+    @c_symbol("hound_drag_over") fn on_drag_over() -> std.ffi.CFn<fn(u64, u32, u64, u64) -> i32>
+    @c_symbol("hound_drag_leave") fn on_drag_leave() -> std.ffi.CFn<fn(u64) -> i32>
+    @c_symbol("hound_drop") fn on_drop() -> std.ffi.CFn<fn(u64, u64, u32, u64, u64) -> i32>
+    @c_symbol("hound_query") fn on_query() -> std.ffi.CFn<fn(u64, u64, u64) -> i32>
+    @c_symbol("hound_add_ref") fn on_add_ref() -> std.ffi.CFn<fn(u64) -> u32>
+    @c_symbol("hound_release") fn on_release() -> std.ffi.CFn<fn(u64) -> u32>
+    @c_symbol("hound_invoke") fn on_invoke() -> std.ffi.CFn<fn(u64, u64, u64) -> i32>
+    @c_symbol("hound_options_query") fn on_options_query() -> std.ffi.CFn<fn(u64, u64, u64) -> i32>
+    @c_symbol("hound_forever") fn on_forever() -> std.ffi.CFn<fn(u64) -> u32>
+    @c_symbol("hound_option_text") fn on_option_text() -> std.ffi.CFn<fn(u64, u64) -> i32>
+    @c_symbol("hound_option_version") fn on_option_version() -> std.ffi.CFn<fn(u64, u64) -> i32>
+    @c_symbol("hound_option_no") fn on_option_no() -> std.ffi.CFn<fn(u64, u64) -> i32>
+    @c_symbol("hound_option_yes") fn on_option_yes() -> std.ffi.CFn<fn(u64, u64) -> i32>
+    @c_symbol("hound_option_set") fn on_option_set() -> std.ffi.CFn<fn(u64, u64) -> i32>
 }
 
 /// Windows counts in tenths of a microsecond, from 1601.
@@ -360,7 +357,7 @@ pub fn explain(code: u32) -> str needs { Win } {
     let said = text_of(to.view_of()[0..n])
     "${std.text.trim(said)} (os error $code)"
 }
-/// For whoever started Glub from a script.
+/// For whoever started Bloodhound from a script.
 pub fn complain(why: str) needs { Win } {
     let done: u32 = 0
     let bytes = std.bytes.of_str("$why\n")

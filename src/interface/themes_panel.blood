@@ -1,6 +1,6 @@
 /// Themes: choosing one, making one, and adding one that somebody shared.
 ///
-/// While Themes is open, Glub itself looks like the theme the keyboard is on, or like the one being made. That changes only
+/// While Themes is open, Bloodhound itself looks like the theme the keyboard is on, or like the one being made. That changes only
 /// `s.look`. What is kept is `s.settings.theme`, and `leave` goes back to it.
 namespace themes_panel
 
@@ -17,7 +17,7 @@ pub struct State {
     typed: Option<Typed> = .None
     picker: Option<Picker> = .None
 }
-/// A color as it is being typed. Glub follows as soon as it is a whole one.
+/// A color as it is being typed. Bloodhound follows as soon as it is a whole one.
 pub struct Typed { at: u64, text: str }
 /// The open picker of color number `at`, and what that color was before.
 @derive(Copy)
@@ -46,7 +46,7 @@ pub fn open(mut s: face.State) {
     s.themes = State { selected: s.settings.theme.chosen_theme().id }
     focus_card(mut s)
 }
-/// Call this whenever Themes closes, however it does: Glub looks like the theme in use again.
+/// Call this whenever Themes closes, however it does: Bloodhound looks like the theme in use again.
 pub fn leave(mut s: face.State) {
     s.themes = State {}
     wear(mut s, s.settings.theme.chosen_theme().colors)
@@ -105,7 +105,7 @@ fn groups(s: face.State) -> Vec<Group> {
     out
 }
 
-/// Glub shows these colors, and nothing is saved.
+/// Bloodhound shows these colors, and nothing is saved.
 fn wear(mut s: face.State, colors: theme.Colors) {
     // Where the keyboard is and how far things are scrolled did not change with them.
     s.look = theme.Look { seen: s.look.seen, ..theme.look(colors) }
@@ -148,12 +148,12 @@ fn delete(mut s: face.State) {
         return
     }
     let chosen = s.settings.theme.chosen_theme().id
-    if chosen == t.id { chosen = "glub" }
+    if chosen == t.id { chosen = theme.DEFAULT }
     save(mut s, chosen.clone(), [x.clone() for x in s.settings.theme.own if x.id != t.id])
     select(mut s, chosen)
     s.themes.message = "Deleted ${t.name}."
 }
-/// True when the text held a theme. It is added, but only choosing it makes Glub use it.
+/// True when the text held a theme. It is added, but only choosing it makes Bloodhound use it.
 fn add(mut s: face.State, text: str) -> bool {
     let .Some(shared) = theme.read_code(text) else { return false }
     let code = theme.write_code(shared.name, shared.colors)
@@ -174,7 +174,7 @@ fn add(mut s: face.State, text: str) -> bool {
 }
 fn is_full(mut s: face.State) -> bool {
     if s.settings.theme.own.len() < theme.MAX_OWN { return false }
-    s.themes.message = "Glub keeps ${theme.MAX_OWN} themes of your own. Delete one first."
+    s.themes.message = "Bloodhound keeps ${theme.MAX_OWN} themes of your own. Delete one first."
     true
 }
 fn new_id(s: face.State) -> str {
@@ -234,7 +234,7 @@ fn keep(mut s: face.State) {
     s.themes.selected = kept.id.clone()
     save(mut s, kept.id.clone(), own)
     stop_making(mut s)
-    s.themes.message = "${kept.name} is saved, and Glub now uses it."
+    s.themes.message = "${kept.name} is saved, and Bloodhound now uses it."
 }
 fn set_color(mut s: face.State, at: u64, c: u32) {
     let .Some(d) = s.themes.draft.clone() else { return }
@@ -274,7 +274,7 @@ fn pick(mut s: face.State, shade: kit.Shade, on_hues: bool) {
 
 // ---------- the picture ----------
 
-fn panel_id() -> ui.Id { ui.Id.root().child("glub").child("themes").child("middle").child("panel") }
+fn panel_id() -> ui.Id { ui.Id.root().child("hound").child("themes").child("middle").child("panel") }
 fn picker_id() -> ui.Id { panel_id().child("ground").child("body").child("area").child("picker") }
 fn is_on_tool(s: face.State) -> bool {
     let row = panel_id().child("tools").child("row")
@@ -309,7 +309,7 @@ const BODY: ui.Insets = ui.Insets { left: 20.0, top: 16.0, right: 20.0, bottom: 
 fn draw_library(mut v: ui.View<face.Msg>, s: face.State) {
     let l = s.look
     let ground = v.style(kit.body_style(l))
-    let quiet = v.style(kit.words(l.muted, kit.SMALL, 18.0, ui.FACE_BOLD))
+    let quiet = v.style(kit.words(l, l.muted, kit.SMALL, 18.0, ui.FACE_BOLD))
     let wide = columns(s)
     let card = (room_of(s) - kit.BAR_ROOM - CARD_GAP * (wide - 1).to_f32()) / wide.to_f32()
     v.col("ground", ui.Box { h: .Fill, style: ground }) { mut v =>
@@ -345,13 +345,13 @@ fn draw_card(mut v: ui.View<face.Msg>, s: face.State, t: theme.Theme, w: f32) {
     let edge = if is_selected { kit.color(l.accent) } else { kit.border(l) }
     let hover = if is_selected { edge } else { kit.border_hover(l) }
     let box = v.style(ui.Style { bg: .Some(bg), hover_bg: .Some(bg), pressed_bg: .Some(bg), border: .Some(edge),
-        hover_border: .Some(hover), pressed_border: .Some(hover), border_w: 1.0, radius: kit.RADIUS_SM })
-    let name = v.style(kit.words(l.text, kit.NORMAL, 19.5))
-    let quiet = v.style(kit.words(l.muted, kit.TINY, 16.5))
+        hover_border: .Some(hover), pressed_border: .Some(hover), border_w: 1.0, radius: l.round(kit.RADIUS_SM) })
+    let name = v.style(kit.words(l, l.text, kit.NORMAL, 19.5))
+    let quiet = v.style(kit.words(l, l.muted, kit.TINY, 16.5))
     // Its border and what it keeps free at the sides.
     let inside = w - 14.8
-    let used = if is_used { v.measure_text("In use", ui.Font.sized(kit.TINY, ui.FACE_REGULAR)) + 14.4 } else { 0.0 }
-    let short = kit.cut(mut v, t.name, ui.Font.sized(kit.NORMAL, ui.FACE_REGULAR), inside - 3.2 - used)
+    let used = if is_used { v.measure_text("In use", kit.font(l, kit.TINY, ui.FACE_REGULAR)) + 14.4 } else { 0.0 }
+    let short = kit.cut(mut v, t.name, kit.font(l, kit.NORMAL, ui.FACE_REGULAR), inside - 3.2 - used)
     v.col(t.id, ui.Box { w: .Fixed { pt: w }, gap: 7.2, style: box,
         pad: ui.Insets { left: 7.4, top: 7.4, right: 7.4, bottom: 9.0 } }) { mut v =>
         kit.ring(mut v, l, kit.RADIUS_SM)
@@ -367,10 +367,10 @@ fn draw_card(mut v: ui.View<face.Msg>, s: face.State, t: theme.Theme, w: f32) {
     // One stop for all cards, as for any group of which one is chosen.
     if is_selected { v.describe(ui.SELECTABLE | ui.SELECTED, "") } else { kit.no_stop(mut v) }
 }
-/// Glub as it looks with these colors: two pages side by side, the left one selected.
+/// Bloodhound as it looks with these colors: two pages side by side, the left one selected.
 fn draw_picture(mut v: ui.View<face.Msg>, colors: theme.Colors, w: f32) {
     let c = theme.settle(colors)
-    let ground = v.style(ui.Style { bg: .Some(kit.color(c.canvas)), radius: 6.0 })
+    let ground = v.style(ui.Style { bg: .Some(kit.color(c.canvas)), radius: c.round(6.0) })
     v.stack("picture", ui.Box { h: .Fixed { pt: 80.0 }, style: ground }) { mut v =>
         v.row("pages", ui.Box { gap: 5.6, pad: ui.Insets.all(7.2) }) { mut v =>
             for i in 0..2u64 { draw_page(mut v, c, i, (w - 20.0) / 2.0) }
@@ -390,10 +390,10 @@ fn draw_picture(mut v: ui.View<face.Msg>, colors: theme.Colors, w: f32) {
 fn draw_page(mut v: ui.View<face.Msg>, c: theme.Colors, i: u64, w: f32) {
     // A panel can have the color of the background, so the other page has an edge too.
     let page = v.style(ui.Style { bg: .Some(kit.color(c.panel)), border: .Some(kit.over(c.panel, c.text, 0.16)),
-        border_w: if i == 0 { 0.0 } else { 1.0 }, radius: 4.0 })
+        border_w: if i == 0 { 0.0 } else { 1.0 }, radius: c.round(4.0) })
     v.row_ix(i, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: 52.8 }, style: page }) { mut v =>
         if i == 0 {
-            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(-2.0, -2.0, w + 4.0, 56.8), fill: ui.Color.clear(), radius: 6.0,
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(-2.0, -2.0, w + 4.0, 56.8), fill: ui.Color.clear(), radius: c.round(6.0),
                 border_w: 2.0, border_color: kit.color(c.accent) })
         }
         v.col("lines", ui.Box { gap: 4.0, pad: ui.Insets.all(7.2) }) { mut v =>
@@ -411,10 +411,10 @@ fn draw_tools(mut v: ui.View<face.Msg>, s: face.State) {
     let labels: Vec<str> = [edit_label(s), "Copy to share"]
     if is_own(selected(s)) { labels.push(if s.themes.is_asking { "Press again to delete" } else { "Delete" }) }
     let taken: f32 = 0.0
-    for t in labels { taken += v.measure_text(t, ui.Font.sized(kit.MEDIUM, ui.FACE_SEMIBOLD)) + 43.6 }
+    for t in labels { taken += v.measure_text(t, kit.font(l, kit.MEDIUM, ui.FACE_SEMIBOLD)) + 43.6 }
     // The field is under the buttons when there is no room beside them.
     let is_beside = room - taken >= 224.0
-    let text = if s.themes.code.trim().is_empty() { s.themes.message.clone() } else { "This is not a whole theme. It starts with glub-theme/." }
+    let text = if s.themes.code.trim().is_empty() { s.themes.message.clone() } else { "This is not a whole theme. It starts with bloodhound-theme/." }
     kit.line(mut v, "over-tools", l)
     v.col("tools", ui.Box { gap: 9.6, pad: ui.Insets.xy(20.0, 12.0) }) { mut v =>
         v.row("row", ui.Box { gap: 9.6 }) { mut v =>
@@ -424,7 +424,7 @@ fn draw_tools(mut v: ui.View<face.Msg>, s: face.State) {
             if is_beside { draw_code(mut v, s) }
         }
         if !is_beside { draw_code(mut v, s) }
-        v.col("said", ui.Box { min_h: 20.0 }) { mut v => kit.block(mut v, "text", text, kit.words(l.text, kit.NORMAL, 19.5), room) }
+        v.col("said", ui.Box { min_h: 20.0 }) { mut v => kit.block(mut v, "text", text, kit.words(l, l.text, kit.NORMAL, 19.5), room) }
         v.describe_live_polite()
     }
 }
@@ -436,10 +436,10 @@ fn draw_code(mut v: ui.View<face.Msg>, s: face.State) {
 fn draw_editor(mut v: ui.View<face.Msg>, s: face.State, d: theme.Theme) {
     let l = s.look
     let ground = v.style(kit.body_style(l))
-    let label = v.style(kit.words(l.second, kit.NORMAL, 19.5))
+    let label = v.style(kit.words(l, l.second, kit.NORMAL, 19.5))
     let unclear = [theme.LABELS[i].clone() for i in theme.moved(d.colors)]
-    let note = if unclear.is_empty() { "All of Glub shows your colors while you change them." } else {
-        "Hard to tell apart like this, so Glub shows a clearer shade of: ${std.text.join(unclear, ", ")}."
+    let note = if unclear.is_empty() { "All of Bloodhound shows your colors while you change them." } else {
+        "Hard to tell apart like this, so Bloodhound shows a clearer shade of: ${std.text.join(unclear, ", ")}."
     }
     v.col("ground", ui.Box { h: .Fill, style: ground }) { mut v =>
         kit.scroll(mut v, "body", l, BODY, 0.0, .Fill) { mut v =>
@@ -463,7 +463,7 @@ fn draw_editor(mut v: ui.View<face.Msg>, s: face.State, d: theme.Theme) {
                 kit.picker(mut v, "picker", theme.LABELS[p.at], p.shade, room, l) { shade, on_hues => .Themes(.Pick { shade, on_hues }) }
             }
             kit.gap(mut v, "g4", 17.6)
-            v.col("note", ui.Box { min_h: 22.4 }) { mut v => kit.block(mut v, "text", note, kit.words(l.muted, kit.NORMAL, 19.5), room) }
+            v.col("note", ui.Box { min_h: 22.4 }) { mut v => kit.block(mut v, "text", note, kit.words(l, l.muted, kit.NORMAL, 19.5), room) }
             v.describe_live_polite()
         }
     }
@@ -482,8 +482,8 @@ fn draw_color(mut v: ui.View<face.Msg>, s: face.State, d: theme.Theme, i: u64, w
     let is_open = if s.themes.picker is .Some(p) { p.at == i } else { false }
     let edge = if is_open { kit.color(l.accent) } else { kit.border_strong(l) }
     let swatch = v.style(ui.Style { bg: .Some(kit.color(c)), hover_bg: .Some(kit.color(c)), pressed_bg: .Some(kit.color(c)),
-        border: .Some(edge), hover_border: .Some(edge), pressed_border: .Some(edge), border_w: 1.0, radius: kit.RADIUS_XS })
-    let label = v.style(kit.words(l.second, kit.NORMAL, 19.5))
+        border: .Some(edge), hover_border: .Some(edge), pressed_border: .Some(edge), border_w: 1.0, radius: l.round(kit.RADIUS_XS) })
+    let label = v.style(kit.words(l, l.second, kit.NORMAL, 19.5))
     v.row("color-$i", ui.Box { w: .Fixed { pt: w }, gap: 9.6, align: .End }) { mut v =>
         v.row("swatch", ui.Box { w: .Fixed { pt: 38.4 }, h: .Fixed { pt: 38.4 }, style: swatch }) { mut v => kit.ring(mut v, l, kit.RADIUS_XS) }
         v.on_click(.Themes(.Picker(i)))

@@ -1,6 +1,6 @@
 /// `bookmarks`: bringing them over, by keyboard and with a restart, as a new user in a data folder of its own.
 /// The other browsers are made up here, inside that folder: a test never looks at the real ones.
-namespace glub.selftest
+namespace hound.selftest
 
 /// The names of the things that satisfy `is_like`, from `from` to `end` in the picture.
 fn names_in(scene: ui.Scene<face.Msg>, from: u64, end: u64, is_like: (u64, str) -> bool from { is_like }) -> Vec<str> {
@@ -105,7 +105,7 @@ pub fn Test.bookmarks(mut t: Test) needs { std.Unsafe, win.Win, Os } {
 }
 
 /// Sees the Windows dialog and cancels it. The dialog runs inside the thread of the test, so this is another one.
-@c_fn("glub_selftest_cancel")
+@c_fn("hound_selftest_cancel")
 pub fn cancel_dialog(_with: u64) -> u32 {
     provide { std.Unsafe, win.Win } { cancel_when_shown() }
 }
@@ -144,10 +144,10 @@ fn Test.pick_source(mut t: Test) needs { std.Unsafe, win.Win, Os } {
     t.idle(500)
     t.check("a bookmarks file is picked in the usual Windows dialog", code == 1, show_windows(t.a.hwnd))
     let focus = t.on()
-    t.check("cancelling it leaves the keyboard where it was", focus.starts_with("A bookmarks file") && focused(t) == glub.SHELL, focus)
+    t.check("cancelling it leaves the keyboard where it was", focus.starts_with("A bookmarks file") && focused(t) == hound.SHELL, focus)
     // The file itself is handed over here, because the Windows dialog would remember it.
     let file = t.write_marks("firefox.html", "<DL><p><DT><H3>Fox</H3><DL><p><DT><A HREF=\"https://fox.test/\">Fox</A><DT><A HREF=\"place:x\">Tags</A></DL><p></DL>", 0)
-    glub.tell(t.a, .BookmarkFile(bookmarks.read_file(file, bookmarks.MAX_BYTES)))
+    hound.tell(t.a, .BookmarkFile(bookmarks.read_file(file, bookmarks.MAX_BYTES)))
     let is_read = t.is_choosing()
     t.check("a bookmarks file is read", is_read && t.picked_row() == "Fox, 1 bookmark" && t.dialog_has("1 skipped"), "${t.picked_row()} / ${t.dialog_words()}")
     t.key(0x08)

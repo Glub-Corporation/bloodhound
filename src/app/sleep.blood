@@ -8,9 +8,9 @@ namespace sleep
 pub const TIMER: u64 = 40
 const AFTER: u64 = 600_000
 /// Names what the questions below leave in the page's memory, so it can be let go again.
-const GROUP: str = "glub-sleep"
+const GROUP: str = "hound-sleep"
 
-/// Asked in Glub's own world of every frame. Someone waits for a page that may send notifications. A camera
+/// Asked in Bloodhound's own world of every frame. Someone waits for a page that may send notifications. A camera
 /// shown in the page can be out of reach of the questions below. A page that holds a lock can stop other
 /// pages of its site, also ones on screen.
 const WAITED_FOR: str = "(async()=>globalThis.Notification?.permission==='granted'||[...document.querySelectorAll('audio,video')].some(e=>e.srcObject?.active)||(await navigator.locks?.query())?.held.length>0)()"
@@ -38,31 +38,31 @@ pub struct Nap {
 /// A page starts out of sight, until the interface has given it a place.
 pub fn new_nap(now: u64) -> Nap { Nap { idle_since: .Some(now), loading: .None, frames: [], asking: false } }
 
-pub fn add_frame(a: glub.App, id: u32, session: str, event: std.json.Value) {
+pub fn add_frame(a: hound.App, id: u32, session: str, event: std.json.Value) {
     let context = js.get(event, "context")
     if !js.is(js.get(context, "auxData"), "isDefault", true) { return }
     let world = page.World { session: session.clone(), context: js.int(context, "id") }
     view.edit(a, id) { mut s => s.nap.frames.push(world.clone()) }
 }
 
-pub fn set_on(a: glub.App, on: bool) needs { std.Unsafe, win.Win } {
-    glub.edit(a) { mut c => c.sleeper.on = on }
+pub fn set_on(a: hound.App, on: bool) needs { std.Unsafe, win.Win } {
+    hound.edit(a) { mut c => c.sleeper.on = on }
     if !on { for id in view.ids(a) { if view.find(a, id) is .Some(v) { wake(a, v) } } }
     schedule(a)
 }
 /// Only the self-test is in a hurry.
-pub fn set_after(a: glub.App, after: u64) needs { std.Unsafe, win.Win } {
-    glub.edit(a) { mut c => c.sleeper.after = after }
+pub fn set_after(a: hound.App, after: u64) needs { std.Unsafe, win.Win } {
+    hound.edit(a) { mut c => c.sleeper.after = after }
     schedule(a)
 }
 
 /// Look at every page whose time has come, and set the timer for the next one.
-pub fn schedule(a: glub.App) needs { std.Unsafe, win.Win } {
-    let on = glub.peek(a) { c => c.sleeper.on }
-    let after = glub.peek(a) { c => c.sleeper.after }
+pub fn schedule(a: hound.App) needs { std.Unsafe, win.Win } {
+    let on = hound.peek(a) { c => c.sleeper.on }
+    let after = hound.peek(a) { c => c.sleeper.after }
     let next: Option<u64> = .None
     for id in view.ids(a) {
-        if id == glub.SHELL || !on { continue }
+        if id == hound.SHELL || !on { continue }
         let .Some(v) = view.find(a, id) else { continue }
         let .Some(since) = idle_since(a, id) else { continue }
         if is_asleep(v) { continue }
@@ -81,10 +81,10 @@ pub fn schedule(a: glub.App) needs { std.Unsafe, win.Win } {
     }
     if next is .Some(wait) { let _ = win.Win.set_timer(a.hwnd, TIMER, std.num.max(wait, 100).to_u32(), 0) } else { let _ = win.Win.kill_timer(a.hwnd, TIMER) }
 }
-fn idle_since(a: glub.App, id: u32) -> Option<u64> { view.peek(a, id, Option<u64>.None) { s => s.nap.idle_since } }
+fn idle_since(a: hound.App, id: u32) -> Option<u64> { view.peek(a, id, Option<u64>.None) { s => s.nap.idle_since } }
 
 pub fn is_asleep(v: view.View) -> bool needs { std.Unsafe, win.Win } { page.newer_flag(v.wv, slot.WV3_ID, slot.WV3_IS_SUSPENDED) }
-pub fn wake(a: glub.App, v: view.View) needs { std.Unsafe, win.Win } {
+pub fn wake(a: hound.App, v: view.View) needs { std.Unsafe, win.Win } {
     if !is_asleep(v) { return }
     let wv3 = com.query(v.wv, slot.WV3_ID)
     let _ = com.call(wv3, slot.WV3_RESUME)
@@ -93,22 +93,22 @@ pub fn wake(a: glub.App, v: view.View) needs { std.Unsafe, win.Win } {
 }
 
 /// The page was just shown or hidden. Showing it is also what wakes it.
-pub fn note_shown(a: glub.App, id: u32, on: bool) needs { std.Unsafe, win.Win } {
+pub fn note_shown(a: hound.App, id: u32, on: bool) needs { std.Unsafe, win.Win } {
     let since = if on { Option<u64>.None } else { Option<u64>.Some(win.Win.now()) }
     view.edit(a, id) { mut s => s.nap.idle_since = since }
     if !on { schedule(a) }
 }
 /// Something happened in the page. If nobody sees it, the wait starts again.
-pub fn restart_wait(a: glub.App, id: u32) needs { std.Unsafe, win.Win } { if idle_since(a, id).is_some() { note_shown(a, id, false) } }
+pub fn restart_wait(a: hound.App, id: u32) needs { std.Unsafe, win.Win } { if idle_since(a, id).is_some() { note_shown(a, id, false) } }
 
-fn is_busy(a: glub.App, v: view.View) -> bool needs { std.Unsafe, win.Win } {
+fn is_busy(a: hound.App, v: view.View) -> bool needs { std.Unsafe, win.Win } {
     if page.newer_flag(v.wv, slot.WV8_ID, slot.WV8_IS_DOCUMENT_PLAYING_AUDIO) { return true }
     let loading = view.peek(a, v.id, false) { s => s.nap.loading.is_some() }
     loading || downloads.is_fetching(a, v.id)
 }
 
-pub fn on_loading(a: glub.App, id: u32, navigation: u64) { view.edit(a, id) { mut s => s.nap.loading = .Some(navigation) } }
-pub fn on_loaded(a: glub.App, id: u32, navigation: u64) needs { std.Unsafe, win.Win } {
+pub fn on_loading(a: hound.App, id: u32, navigation: u64) { view.edit(a, id) { mut s => s.nap.loading = .Some(navigation) } }
+pub fn on_loaded(a: hound.App, id: u32, navigation: u64) needs { std.Unsafe, win.Win } {
     // A newer one may have replaced it already.
     view.edit(a, id) { mut s => if s.nap.loading == .Some(navigation) { s.nap.loading = .None } }
     restart_wait(a, id)
@@ -123,7 +123,7 @@ pub struct Round { view: u32, asked: u64, left: Vec<Question>, now: Question }
 pub enum Step { Asked, Kind, All, Tested }
 
 /// The first yes keeps the page awake.
-fn sleep_unless_needed(a: glub.App, v: view.View, asked: u64) needs { std.Unsafe, win.Win } {
+fn sleep_unless_needed(a: hound.App, v: view.View, asked: u64) needs { std.Unsafe, win.Win } {
     let left: Vec<Question> = []
     for w in page.worlds(a, v.id) { left.push(Question { world: w.clone(), find: 0 }) }
     let frames = view.peek(a, v.id, Vec.new<page.World>()) { s => s.nap.frames.clone() }
@@ -132,7 +132,7 @@ fn sleep_unless_needed(a: glub.App, v: view.View, asked: u64) needs { std.Unsafe
     let round = std.hot.box_new(Round { view: v.id, asked, left, now: Question { world: page.World { session: "", context: 0 }, find: 0 } })
     ask(a, round)
 }
-fn ask(a: glub.App, round: u64) needs { std.Unsafe, win.Win } {
+fn ask(a: hound.App, round: u64) needs { std.Unsafe, win.Win } {
     let next = std.hot.with_box_mut<Round, bool>(round) { mut r =>
         let last = try r.left.pop()
         if last.ok() is .Some(q) {
@@ -156,7 +156,7 @@ fn ask(a: glub.App, round: u64) needs { std.Unsafe, win.Win } {
     }
     send(a, round, "Runtime.evaluate", js.object().str("expression", what).int("contextId", q.world.context).str("objectGroup", GROUP).end(), .Kind)
 }
-fn send(a: glub.App, round: u64, method: str, params: str, step: Step) needs { std.Unsafe, win.Win } {
+fn send(a: hound.App, round: u64, method: str, params: str, step: Step) needs { std.Unsafe, win.Win } {
     let id = std.hot.with_box<Round, u32>(round) { r => r.view }
     let session = std.hot.with_box<Round, str>(round) { r => r.now.world.session.clone() }
     // A page that was closed in the meantime needs no sleep.
@@ -166,7 +166,7 @@ fn send(a: glub.App, round: u64, method: str, params: str, step: Step) needs { s
     }
     page.cdp(a, v.wv, session, method, params, .Sleep { round, step })
 }
-pub fn on_answer(a: glub.App, round: u64, step: Step, hr: i32, said: str) needs { std.Unsafe, win.Win } {
+pub fn on_answer(a: hound.App, round: u64, step: Step, hr: i32, said: str) needs { std.Unsafe, win.Win } {
     let r = if hr < 0 { std.json.Value.Null } else { js.parse(said) }
     let yes = js.is(js.get(r, "result"), "value", true)
     match step {
@@ -195,17 +195,17 @@ pub fn on_answer(a: glub.App, round: u64, step: Step, hr: i32, said: str) needs 
     }
 }
 /// One question has its answer.
-fn settle(a: glub.App, round: u64, yes: bool) needs { std.Unsafe, win.Win } {
+fn settle(a: hound.App, round: u64, yes: bool) needs { std.Unsafe, win.Win } {
     let id = std.hot.with_box<Round, u32>(round) { r => r.view }
     let session = std.hot.with_box<Round, str>(round) { r => r.now.world.session.clone() }
     if view.find(a, id) is .Some(v) { page.cdp(a, v.wv, session, "Runtime.releaseObjectGroup", js.object().str("objectGroup", GROUP).end(), .Nothing) }
     if yes { decide(a, round, true) } else { ask(a, round) }
 }
-fn decide(a: glub.App, round: u64, needed: bool) needs { std.Unsafe, win.Win } {
+fn decide(a: hound.App, round: u64, needed: bool) needs { std.Unsafe, win.Win } {
     let r = std.hot.box_into_inner<Round>(round)
     let .Some(v) = view.find(a, r.view) else { return }
     view.edit(a, v.id) { mut s => s.nap.asking = false }
-    let on = glub.peek(a) { c => c.sleeper.on }
+    let on = hound.peek(a) { c => c.sleeper.on }
     // Anything that happened in the meantime has started the wait again.
     if needed || idle_since(a, v.id) != .Some(r.asked) || !on || is_busy(a, v) { return }
     // An engine too old for this leaves the page awake. It also lowers the page's memory target, and waking

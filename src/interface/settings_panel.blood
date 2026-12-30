@@ -66,6 +66,7 @@ pub enum Msg {
     Saving
     AgreePasswords
     DeletePasswords
+    Licenses
 }
 
 const CHECK_AGAIN_MS: i64 = 2000
@@ -89,7 +90,7 @@ pub fn open(mut s: face.State) {
         s.ask(.Remembered)
     }
 }
-/// The choice is made in the settings of Windows, which do not tell Glub.
+/// The choice is made in the settings of Windows, which do not tell Bloodhound.
 fn check_default(mut s: face.State) {
     s.ask(.IsDefault)
     s.after(CHECK_AGAIN_MS, .Settings(.CheckDefault(s.options.opened)))
@@ -100,6 +101,7 @@ pub fn on(mut s: face.State, move m: Msg) {
     let was_removing = std.mem.replace(mut s.options.removing, "")
     match move m {
         .Themes => desk.open(mut s, .Themes)
+        .Licenses => desk.open(mut s, .Licenses)
         .MakeDefault => if s.options.is_default != .Some(true) { s.ask(.DefaultApps) }
         .CheckDefault(n) => {
             // This is no press of anybody.
@@ -217,7 +219,7 @@ pub fn heard(mut s: face.State, move h: ask.Heard) {
     match move h {
         .IsDefault(is) => s.options.is_default = is
         .DefaultApps(ok) => {
-            s.options.default_text = if ok { "Windows Settings is open. Choose Glub Browser there." }
+            s.options.default_text = if ok { "Windows Settings is open. Choose ${brand.NAME} there." }
                 else { "Windows Settings did not open. Look for “Default apps” there." }
         }
         .BlockingChanged => if is_open { ask_blocking(mut s) }
@@ -270,7 +272,7 @@ fn on_forgotten(mut s: face.State, origin: str, permission: site.Permission, ok:
         s.options.remembered_text = "That answer could not be removed."
         return
     }
-    s.options.remembered_text = "Glub asks again when ${site.name(origin)} wants this."
+    s.options.remembered_text = "Bloodhound asks again when ${site.name(origin)} wants this."
     let .Some(all) = std.mem.replace(mut s.options.remembered, .None) else { return }
     let at = all.find_index({ r => r.origin == origin && r.permission == permission }) ?? all.len()
     if at < all.len() {
@@ -288,7 +290,7 @@ fn blocking_status(s: face.State) -> str {
     let .Some(b) = s.options.blocking else { return "Getting the block lists…" }
     match b.status {
         .Off => "Ads and trackers are not blocked."
-        .Failed => "Nothing is blocked right now. ${b.message} Glub keeps trying."
+        .Failed => "Nothing is blocked right now. ${b.message} Bloodhound keeps trying."
         .Ready => if b.updated_at is .Some(at) { "Blocking works. Lists from ${day_of(at, s.ahead_of_utc)}." } else { "Blocking works." }
         .Loading => "Getting the block lists…"
     }

@@ -99,7 +99,7 @@ fn is_control(scene: ui.Scene<face.Msg>, i: u64) -> bool {
     }
     true
 }
-/// What it asked of the rest of Glub since the last time.
+/// What it asked of the rest of Bloodhound since the last time.
 pub fn asked(mut s: face.State) -> Vec<ask.Ask> {
     let out: Vec<ask.Ask> = []
     for d in s.todo { if d is .Ask(q) { out.push(q.clone()) } }

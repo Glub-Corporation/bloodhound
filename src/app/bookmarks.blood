@@ -45,53 +45,21 @@ fn day(ms: u64) -> str needs { win.Win } {
     "${months[(here[1] - 1).to_u64()]} ${here[3]}, ${here[0]}"
 }
 
-const PICKER: com.Id = com.Id { lo: 0x4DDE_E88A_DC1C_5A9C, hi: 0xF7AE_202A_F860_A1A5 }
-/// Only what is in a folder, so that it can be read.
-const REAL_FILES: u64 = 0x40
-const AS_PATH: u64 = 0x80058000
 /// Asks for a bookmarks file with the dialog of Windows, and reads it. None when no file was picked. While the dialog is
-/// open it handles the messages of Glub's own window, so nothing of Glub may be borrowed.
+/// open it handles the messages of Bloodhound's own window, so nothing of Bloodhound may be borrowed.
 pub fn pick_file(hwnd: u64) -> Option<import_model.File> needs { std.Unsafe, win.Win } {
-    let .Some(path) = ask_for_file(hwnd) else { return .None }
+    let .Some(path) = picker.file(hwnd, "Bookmarks (*.html, *.htm)", "*.html;*.htm") else { return .None }
     .Some(read_file(path, MAX_BYTES))
 }
 pub fn read_file(path: str, limit: u64) -> import_model.File needs { std.Unsafe, win.Win } {
     let from = path.len()
     while from > 0 && path.byte(from - 1) != '\\' { from -= 1 }
     let out = import_model.File { name: path[from..].clone() }
-    if (files.size_of(path) ?? 0) > limit { out.problem = "This file is too large for Glub to read." }
+    if (files.size_of(path) ?? 0) > limit { out.problem = "This file is too large for Bloodhound to read." }
     else if files.read(path) is .Some(bytes) { out.text = std.text.from_utf8_lossy(bytes) }
-    else { out.problem = "Glub could not read these bookmarks." }
+    else { out.problem = "Bloodhound could not read these bookmarks." }
     out
 }
-fn ask_for_file(hwnd: u64) -> Option<str> needs { std.Unsafe, win.Win } {
-    let d: u64 = 0
-    if win.Win.com_create(PICKER, 0, 1, slot.PICKFILE_ID, mut d) < 0 { return .None }
-    defer com.release(d)
-    // Two texts for each kind of file: its name, and what its files are called.
-    let name = com.lend("Bookmarks (*.html, *.htm)")
-    let pattern = com.lend("*.html;*.htm")
-    let kinds = win.Win.alloc(16)
-    win.store(kinds, 0, name)
-    win.store(kinds, 1, pattern)
-    let _ = com.call2(d, slot.PICKFILE_SET_FILE_TYPES, 1, kinds)
-    let _ = com.call1(d, slot.PICKFILE_SET_OPTIONS, (com.number(d, slot.PICKFILE_GET_OPTIONS) & 0xffff_ffff) | REAL_FILES)
-    // A failure too when it was closed without a choice.
-    let shown = com.call1(d, slot.PICKFILE_SHOW, hwnd)
-    for p in [kinds, name, pattern] { win.Win.free(p) }
-    if shown < 0 { return .None }
-    let item = com.object(d, slot.PICKFILE_GET_RESULT)
-    defer com.release(item)
-    let to = win.Win.alloc(8)
-    win.store(to, 0, 0)
-    let got = com.call2(item, slot.ITEM_GET_DISPLAY_NAME, AS_PATH, to)
-    let p = win.load(to, 0)
-    win.Win.free(to)
-    let path = win.text_at(p)
-    if p != 0 { win.Win.free(p) }
-    if got < 0 || path == "" { .None } else { .Some(path) }
-}
-
 fn sorry(text: str) -> import_model.Found { import_model.Found { problem: text.clone() } }
 const GONE: str = "These bookmarks are no longer there."
 
@@ -126,8 +94,8 @@ pub fn read(local: Option<str>, id: str) -> import_model.Found needs { std.Unsaf
         }
     }
     if !read_any {
-        if problem is .Some(.TooLarge) { return sorry("This bookmarks file is too large for Glub to read.") }
-        if problem is .Some(.Unreadable) { return sorry("Glub could not read this bookmarks file. It may be damaged. ${source.browser} can export its bookmarks to an .html file, which Glub can read too.") }
+        if problem is .Some(.TooLarge) { return sorry("This bookmarks file is too large for Bloodhound to read.") }
+        if problem is .Some(.Unreadable) { return sorry("Bloodhound could not read this bookmarks file. It may be damaged. ${source.browser} can export its bookmarks to an .html file, which Bloodhound can read too.") }
         return sorry(GONE)
     }
     import_model.Found { folders, is_backup: from_backup, is_partial: problem.is_some() }

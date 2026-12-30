@@ -42,6 +42,8 @@ pub struct State {
     /// Links from other apps that were not opened so far.
     links: Vec<str> = []
     links_waited: bool = false
+    /// What came over from another browser, to say after the welcome.
+    brought: str = ""
     /// The user said that the downloads of private mode may stop.
     may_stop: bool = false
     /// So that two private modes in the same moment are still two.
@@ -150,7 +152,7 @@ pub fn where_of(s: face.State) -> commands.Where {
         has_page: s.page() != ""
     }
 }
-/// A key that no control and no dialog used. True when Glub used it, so that nothing else may.
+/// A key that no control and no dialog used. True when Bloodhound used it, so that nothing else may.
 pub fn keyed(mut s: face.State, k: commands.Key, is_from_page: bool) -> bool {
     if !s.requests.is_empty() && keys.permission_shortcut(k) {
         site_panel.take_keyboard(mut s)
@@ -225,6 +227,7 @@ pub fn open(mut s: face.State, p: face.Panel) {
         .Help => help_panel.open(mut s)
         .History => history_panel.open(mut s)
         .Import => import_panel.open(mut s)
+        .Licenses => licenses_panel.open(mut s)
         .Monitors | .Placing => monitors_panel.open(mut s)
         .Settings => settings_panel.open(mut s)
         .Site => site_panel.open(mut s)
@@ -385,6 +388,8 @@ fn heard(mut s: face.State, move h: ask.Heard) {
         }
         .Monitors(_) | .OnMonitor(_) | .Placed { .. } => monitors_panel.heard(mut s, h)
         .BookmarkSources(_) | .Bookmarks { .. } | .BookmarkFile(_) => import_panel.heard(mut s, h)
+        .AskedBookmarks { from, found } => on_asked_bookmarks(mut s, from, found)
+        .License { .. } => licenses_panel.heard(mut s, h)
         .Copied { .. } => themes_panel.heard(mut s, h)
         .PermissionsChanged | .BlockingChanged | .Remembered(_) => {
             site_panel.heard(mut s, h.clone())

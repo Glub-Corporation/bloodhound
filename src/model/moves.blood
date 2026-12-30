@@ -70,7 +70,7 @@ pub fn all_below(s: trail.State, ids: Vec<str>) -> Vec<str> {
 // Links clicked in other apps. The host has already refused everything that is not a web address or a document on this
 // PC; an empty one stands for something it refused.
 
-pub const REFUSED_LINK: str = "Glub did not open that. It opens web addresses, and HTML and PDF files on this PC."
+pub const REFUSED_LINK: str = "Bloodhound did not open that. It opens web addresses, and HTML and PDF files on this PC."
 pub const HELD_LINK: str = "A link from another app is waiting. It opens when you close this card."
 /// Without the address: private mode shows nothing from outside it.
 pub const PRIVATE_LINK: str = "A link from another app is waiting in your Workspace. Ctrl+Shift+N leaves private mode."

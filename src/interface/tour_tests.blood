@@ -76,7 +76,7 @@ test "the practice pages lie beside each other" {
     assert neighbor(s.tiles) == .Some(.Left)
     assert page_panes(s) == ["tile-pane-1", "tile-pane-2"]
     let .Some(first) = s.page("trail-1") else { return }
-    assert first.url == PRACTICE && first.title == "practice.glub.invalid" && !first.is_active
+    assert first.url == PRACTICE && first.title == "practice.hound.invalid" && !first.is_active
     let one = practice(1)
     assert neighbor(one.tiles).is_none()
     assert page_panes(one) == ["tile-pane-1"]
@@ -137,7 +137,7 @@ test "the toy and the keys of a card" {
     t.pick(.Down)
     assert t.filled.len() == 1
     for side in SIDES { t.pick(side) }
-    assert t.says() == "All four. These keys mean the same thing everywhere in Glub."
+    assert t.says() == "All four. These keys mean the same thing everywhere in Bloodhound."
     assert card_act(key("h"), true) == .Pick(.Left)
     assert card_act(key("ArrowUp"), true) == .Pick(.Up)
     assert card_act(key("?"), true) == .ShowKeys

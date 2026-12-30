@@ -256,7 +256,7 @@ fn draw_short(s: App, mut v: ui.View<Msg>) {
 }
 test "text is cut and broken where it has to be" {
     let v = ui.View.new<Msg>(64, 800.0, HIGH)
-    let font = ui.Font.sized(12.0, ui.FACE_REGULAR)
+    let font = kit.font(theme.default_look(), 12.0, ui.FACE_REGULAR)
     let whole = "The quick brown fox jumps over the lazy dog"
     let wide = v.measure_text(whole, font)
     assert kit.cut(mut v, whole, font, wide + 1.0) == whole

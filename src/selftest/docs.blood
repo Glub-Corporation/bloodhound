@@ -1,5 +1,5 @@
 /// `docs`: press every documented shortcut with a page focused and report what happened.
-namespace glub.selftest
+namespace hound.selftest
 
 /// What lies over the page, and how it starts. "" while nothing does.
 fn Test.surface(t: Test) -> str { if t.panel() == .None { "" } else { "${t.panel()}: ${short(t.panel_words(), 40)}" } }
@@ -198,7 +198,7 @@ fn Test.landmarks(t: Test) -> u64 {
     layer.peek(t.a) { l =>
         let n: u64 = 0
         for x in l.state.tiles {
-            let sign = ui.Id.root().child("glub").child("windows").child("tile-${x.pane}").child("in").child("frame").child("in").child("landmark")
+            let sign = ui.Id.root().child("hound").child("windows").child("tile-${x.pane}").child("in").child("frame").child("in").child("landmark")
             if l.scene.slab.v.decl.find(sign).is_some() { n += 1 }
         }
         n
@@ -288,7 +288,7 @@ fn Test.private_keys(mut t: Test) needs { std.Unsafe, win.Win, Os } {
     t.shot("docs-private-page")
     let is_private = if t.page("/keys?secret") is .Some(p) { view.private_of(t.a, p.id).is_some() } else { false }
     t.check("a private page uses a private profile", is_private, "")
-    glub.focus(t.a, glub.SHELL)
+    hound.focus(t.a, hound.SHELL)
     t.idle(300)
     t.hold([VK_CONTROL, VK_SHIFT], 0x4E)
     t.idle(2500)
@@ -316,7 +316,7 @@ fn Test.kept(t: Test) -> Kept needs { std.Unsafe, win.Win } {
     Kept { pages, pictures, visits }
 }
 fn Test.clear_history(mut t: Test) needs { std.Unsafe, win.Win, Os } {
-    glub.focus(t.a, glub.SHELL)
+    hound.focus(t.a, hound.SHELL)
     t.idle(300)
     t.hold([VK_CONTROL], 0xBC)
     t.idle(700)

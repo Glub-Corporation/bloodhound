@@ -1,4 +1,4 @@
-/// COM without a compiler that knows it: calls through the method tables, and the objects Glub hands out itself.
+/// COM without a compiler that knows it: calls through the method tables, and the objects Bloodhound hands out itself.
 /// An object of 0 answers every call with a failure, so a part that an older engine lacks needs no check.
 namespace com
 
@@ -90,7 +90,7 @@ pub fn handler_table() -> u64 needs { win.Win, std.Unsafe } {
 }
 
 /// Something for the engine to call later. Release it once it has been handed over.
-pub fn handler(a: glub.App, id: Id, move then: glub.Then) -> u64 needs { std.Unsafe, win.Win } {
+pub fn handler(a: hound.App, id: Id, move then: hound.Then) -> u64 needs { std.Unsafe, win.Win } {
     let o = win.Win.alloc(56)
     win.store(o, 0, a.table)
     win.store(o, 1, 1)
@@ -102,7 +102,7 @@ pub fn handler(a: glub.App, id: Id, move then: glub.Then) -> u64 needs { std.Uns
     o
 }
 /// Listen to an event for the life of the object that has it.
-pub fn on(a: glub.App, o: u64, slot: u64, id: Id, move then: glub.Then) -> i32 needs { std.Unsafe, win.Win } {
+pub fn on(a: hound.App, o: u64, slot: u64, id: Id, move then: hound.Then) -> i32 needs { std.Unsafe, win.Win } {
     let h = handler(a, id, move then)
     let token = win.Win.alloc(8)
     let hr = call2(o, slot, h, token)
@@ -113,7 +113,7 @@ pub fn on(a: glub.App, o: u64, slot: u64, id: Id, move then: glub.Then) -> i32 n
 
 fn is_id(p: u64, id: Id) -> bool needs { std.Unsafe } { win.load(p, 0) == id.lo && win.load(p, 1) == id.hi }
 
-@c_fn("glub_query")
+@c_fn("hound_query")
 pub fn on_query(this: u64, id: u64, to: u64) -> i32 {
     provide { std.Unsafe } {
         if is_id(id, slot.UNKNOWN_ID) || is_id(id, Id { lo: win.load(this, 4), hi: win.load(this, 5) }) {
@@ -126,7 +126,7 @@ pub fn on_query(this: u64, id: u64, to: u64) -> i32 {
         }
     }
 }
-@c_fn("glub_add_ref")
+@c_fn("hound_add_ref")
 pub fn on_add_ref(this: u64) -> u32 {
     provide { std.Unsafe } {
         let n = win.load(this, 1) + 1
@@ -134,30 +134,30 @@ pub fn on_add_ref(this: u64) -> u32 {
         n.to_u32()
     }
 }
-@c_fn("glub_release")
+@c_fn("hound_release")
 pub fn on_release(this: u64) -> u32 {
     provide { std.Unsafe } {
         let n = win.load(this, 1) - 1
         win.store(this, 1, n)
         if n == 0 {
-            let a = glub.at(win.load(this, 2))
+            let a = hound.at(win.load(this, 2))
             let never_called = win.load(this, 6) == 0
-            let then = std.hot.box_into_inner<glub.Then>(win.load(this, 3))
+            let then = std.hot.box_into_inner<hound.Then>(win.load(this, 3))
             provide { win.Win } {
                 win.Win.free(this)
-                if never_called { glub.forgotten(a, then) }
+                if never_called { hound.forgotten(a, then) }
             }
         }
         n.to_u32()
     }
 }
-@c_fn("glub_invoke")
+@c_fn("hound_invoke")
 pub fn on_invoke(this: u64, x: u64, y: u64) -> i32 {
     provide { std.Unsafe } {
         win.store(this, 6, win.load(this, 6) + 1)
-        let a = glub.at(win.load(this, 2))
-        let then = std.hot.with_box<glub.Then, glub.Then>(win.load(this, 3)) { t => t.clone() }
-        provide { win.Win } { glub.dispatch(a, then, x, y) }
+        let a = hound.at(win.load(this, 2))
+        let then = std.hot.with_box<hound.Then, hound.Then>(win.load(this, 3)) { t => t.clone() }
+        provide { win.Win } { hound.dispatch(a, then, x, y) }
     }
 }
 
@@ -191,7 +191,7 @@ pub fn engine_options() -> u64 needs { std.Unsafe, win.Win } {
     win.store(o, 3, o)
     o
 }
-@c_fn("glub_options_query")
+@c_fn("hound_options_query")
 pub fn on_options_query(this: u64, id: u64, to: u64) -> i32 {
     provide { std.Unsafe } {
         let first = win.load(this, 1)
@@ -201,23 +201,23 @@ pub fn on_options_query(this: u64, id: u64, to: u64) -> i32 {
     }
 }
 /// There is one, and it is there until the program ends.
-@c_fn("glub_forever")
+@c_fn("hound_forever")
 pub fn on_forever(_this: u64) -> u32 { 1 }
-@c_fn("glub_option_text")
+@c_fn("hound_option_text")
 pub fn on_option_text(_this: u64, to: u64) -> i32 { provide { std.Unsafe, win.Win } { give_text(to, "") } }
-@c_fn("glub_option_version")
+@c_fn("hound_option_version")
 pub fn on_option_version(_this: u64, to: u64) -> i32 { provide { std.Unsafe, win.Win } { give_text(to, TARGET) } }
 fn give_text(to: u64, s: str) -> i32 needs { std.Unsafe, win.Win } {
     win.store(to, 0, lend(s))
     0
 }
-@c_fn("glub_option_no")
+@c_fn("hound_option_no")
 pub fn on_option_no(_this: u64, to: u64) -> i32 { provide { std.Unsafe } { give_flag(to, 0) } }
-@c_fn("glub_option_yes")
+@c_fn("hound_option_yes")
 pub fn on_option_yes(_this: u64, to: u64) -> i32 { provide { std.Unsafe } { give_flag(to, 1) } }
 fn give_flag(to: u64, on: i32) -> i32 needs { std.Unsafe } {
     std.ffi.MutPtr.from_raw<i32>(to).write(on)
     0
 }
-@c_fn("glub_option_set")
+@c_fn("hound_option_set")
 pub fn on_option_set(_this: u64, _value: u64) -> i32 { NOT_IMPLEMENTED }

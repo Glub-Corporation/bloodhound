@@ -23,6 +23,11 @@ pub enum Button {
 struct Shape { high: f32, side: f32, radius: f32, size: f32, bg: ui.Color, border: ui.Color, ink: u32, hover_bg: ui.Color,
     hover_border: ui.Color }
 fn shape_of(kind: Button, l: theme.Look) -> Shape {
+    let s = plain_shape(kind, l)
+    s.radius = l.round(s.radius)
+    s
+}
+fn plain_shape(kind: Button, l: theme.Look) -> Shape {
     let clear = ui.Color.clear()
     let plain = Shape { high: 40.0, side: 17.0, radius: RADIUS_MD, size: MEDIUM, bg: clear, border: border_strong(l),
         ink: l.text, hover_bg: over(l.canvas, l.second, 0.07), hover_border: border_strong(l) }
@@ -33,6 +38,8 @@ fn shape_of(kind: Button, l: theme.Look) -> Shape {
         .Danger => Shape { bg: over(floor(l), l.danger, 0.1), border: over(floor(l), l.danger, 0.31),
             hover_bg: over(floor(l), l.danger, 0.18), hover_border: over(floor(l), l.danger, 0.31), ..soft }
         .Answer => plain
+        .Main if l.is_ink => Shape { bg: color(l.accent), border: color(l.accent), ink: l.on_accent, hover_bg: color(l.bright),
+            hover_border: color(l.bright), ..plain }
         .Main => Shape { bg: over(l.canvas, l.accent, 0.12), border: color(l.accent), hover_border: color(l.accent), ..plain }
         .Light | .Reply => Shape { high: 34.4, side: 11.4, radius: RADIUS_SM, size: SMALL, bg: over(l.canvas, l.panel2, 0.72),
             border: border_on(theme.mix(l.canvas, l.panel2, 0.72), l), ink: l.second, hover_bg: over(l.canvas, l.accent, 0.12), hover_border: color(l.accent), ..plain }
@@ -67,7 +74,7 @@ pub fn button<Msg>(mut v: ui.View<Msg>, id: str, label: str, kind: Button, l: th
         radius: s.radius
     })
     let ink = v.style(ui.Style { hover_color: .Some(color(if kind is .Quiet { l.text } else { s.ink })), inherit_hover: true,
-        ..words(s.ink, s.size, s.high.min(20.0), if kind is .Quiet | .Light | .Reply { ui.FACE_REGULAR } else { ui.FACE_SEMIBOLD }) })
+        ..words(l, s.ink, s.size, s.high.min(20.0), if kind is .Quiet | .Light | .Reply { ui.FACE_REGULAR } else { ui.FACE_SEMIBOLD }) })
     v.row(id, ui.Box { w, min_h: s.high, gap: if kind is .Light { 6.4 } else { 8.0 }, align: .Center, justify: .Center, style: box,
         pad: ui.Insets.xy(s.side, 0.0) }) { mut v =>
         if kind is .Reply { underline(mut v, s, ringed, l) } else { ring(mut v, l, s.radius) }
@@ -100,7 +107,7 @@ pub fn icon_button<Msg>(mut v: ui.View<Msg>, id: str, name: str, icon: str, l: t
     let box = v.style(ui.Style {
         bg: .Some(ui.Color.clear()), hover_bg: .Some(wash), pressed_bg: .Some(wash)
         border: .Some(ui.Color.clear()), hover_border: .Some(color(l.accent)), pressed_border: .Some(color(l.accent)), border_w: 1.0
-        radius: RADIUS_XS, opacity: if enabled { 1.0 } else { 0.4 }
+        radius: l.round(RADIUS_XS), opacity: if enabled { 1.0 } else { 0.4 }
     })
     v.row(id, ui.Box { w: .Fixed { pt: size }, h: .Fixed { pt: size }, align: .Center, justify: .Center, style: box }) { mut v =>
         ring(mut v, l, RADIUS_XS)
@@ -142,13 +149,13 @@ pub fn check<Msg>(mut v: ui.View<Msg>, id: str, on: bool, label: str, about: str
     let row = v.style(ui.Style { bg: .Some(if ringed { wash } else { ui.Color.clear() }), hover_bg: .Some(wash),
         pressed_bg: .Some(wash), opacity: if enabled { 1.0 } else { 0.45 } })
     // A remark of several lines presses the box a little smaller.
-    let size: f32 = if v.measure_text(about, ui.Font.sized(SMALL, ui.FACE_REGULAR)) > wide - 53.0 { 13.0 } else { 16.0 }
+    let size: f32 = if v.measure_text(about, font(l, SMALL, ui.FACE_REGULAR)) > wide - 53.0 { 13.0 } else { 16.0 }
     v.col(id, ui.Box { style: row }) { mut v =>
         v.row("in", ui.Box { gap: 12.0, pad: ui.Insets.all(12.0) }) { mut v =>
             v.col("box", ui.Box { w: .Hug, pad: ui.Insets { left: 1.0, top: 4.0 + (16.0 - size) / 2.0, right: 0.0,
                 bottom: 0.0 } }) { mut v => check_box(mut v, "check", on, l, size, ringed) }
             v.col("words", ui.Box { gap: 2.0 }) { mut v =>
-                let name = v.style(words(l.text, MEDIUM, 20.0, ui.FACE_SEMIBOLD))
+                let name = v.style(words(l, l.text, MEDIUM, 20.0, ui.FACE_SEMIBOLD))
                 v.text("label", label, name)
                 if !about.is_empty() { note(mut v, "about", about, wide - 37.0 - size, l) }
             }
@@ -162,8 +169,8 @@ pub fn check<Msg>(mut v: ui.View<Msg>, id: str, on: bool, label: str, about: str
 pub fn check_line<Msg>(mut v: ui.View<Msg>, id: str, on: bool, label: str, l: theme.Look, move msg: Msg, enabled: bool = true,
     name: str = "", size: f32 = 16.0) {
     let ringed = l.seen.focus == v.scope_id().child(id)
-    let row = v.style(ui.Style { opacity: if enabled { 1.0 } else { 0.45 }, radius: RADIUS_XS })
-    let ink = v.style(words(l.second, SMALL, 18.0))
+    let row = v.style(ui.Style { opacity: if enabled { 1.0 } else { 0.45 }, radius: l.round(RADIUS_XS) })
+    let ink = v.style(words(l, l.second, SMALL, 18.0))
     v.row(id, ui.Box { gap: 12.0, align: .Center, style: row, w: .Hug }) { mut v =>
         check_box(mut v, "check", on, l, size, ringed)
         v.text("label", label, ink)
@@ -177,9 +184,9 @@ pub fn select<Msg>(mut v: ui.View<Msg>, id: str, name: str, value: str, l: theme
     enabled: bool = true, w: ui.Sizing = .Fill, small: bool = false) {
     let box = v.style(ui.Style {
         bg: .Some(color(l.panel2)), border: .Some(if open { color(l.accent) } else { border_strong(l) }), hover_border: .Some(border_hover(l)), pressed_border: .Some(color(l.accent)), border_w: 1.0
-        radius: RADIUS_XS, opacity: if enabled { 1.0 } else { 0.45 }
+        radius: l.round(RADIUS_XS), opacity: if enabled { 1.0 } else { 0.45 }
     })
-    let ink = v.style(words(if small { l.second } else { l.text }, if small { SMALL } else { NORMAL }, 18.0))
+    let ink = v.style(words(l, if small { l.second } else { l.text }, if small { SMALL } else { NORMAL }, 18.0))
     v.row(id, ui.Box { w, min_h: if small { 20.0 } else { 38.4 }, gap: 8.0, align: .Center, style: box,
         pad: ui.Insets { left: if small { 5.0 } else { 16.2 }, top: 0.0, right: if small { 2.0 } else { 9.0 }, bottom: 0.0 } }) { mut v =>
         ring(mut v, l, RADIUS_XS)
@@ -203,8 +210,8 @@ pub fn options<Msg>(mut v: ui.View<Msg>, id: str, names: [str], at: u64, chosen:
             let wash = over(l.panel, l.accent, 0.12)
             let ringed = l.seen.focus == v.scope_id().index(i)
             let row = v.style(ui.Style { border: .Some(color(l.accent)), border_w: if ringed { 2.0 } else { 0.0 },
-                bg: .Some(if i == at { wash } else { ui.Color.clear() }), hover_bg: .Some(if i == at { wash } else { over(l.panel, l.panel3, 0.3) }), radius: RADIUS_XS })
-            let ink = v.style(words(l.text, NORMAL, 18.0))
+                bg: .Some(if i == at { wash } else { ui.Color.clear() }), hover_bg: .Some(if i == at { wash } else { over(l.panel, l.panel3, 0.3) }), radius: l.round(RADIUS_XS) })
+            let ink = v.style(words(l, l.text, NORMAL, 18.0))
             v.row_ix(i, ui.Box { min_h: 32.0, gap: 9.6, align: .Center, style: row, pad: ui.Insets.xy(9.6, 0.0) }) { mut v =>
                 v.row("mark", ui.Box { w: .Fixed { pt: 14.0 } }) { mut v => if i == chosen { symbol(mut v, "check",
                     "icon:check", 14.0, l.accent) } }
@@ -218,7 +225,7 @@ pub fn options<Msg>(mut v: ui.View<Msg>, id: str, names: [str], at: u64, chosen:
 /// What lists over other parts lie on.
 pub fn popup(l: theme.Look) -> ui.Style {
     ui.Style {
-        bg: .Some(color(l.panel)), border: .Some(border_strong(l)), border_w: 1.0, radius: RADIUS_SM
+        bg: .Some(color(l.panel)), border: .Some(border_strong(l)), border_w: 1.0, radius: l.round(RADIUS_SM)
         shadow_blur: 44.0, shadow_dy: 18.0, shadow_alpha: 0.46 * l.depth, overlay: true, blocks_input: false
     }
 }
@@ -243,19 +250,19 @@ pub fn field<Msg>(mut v: ui.View<Msg>, id: str, hint: str, value: str, kind: Fie
     let on = !l.seen.focus.is_none() && l.seen.focus == inside
     let large = kind is .Large
     let box = v.style(match kind {
-        .Boxed => ui.Style { bg: .Some(color(l.panel2)), border: .Some(border_strong(l)), border_w: 1.0, radius: RADIUS_XS }
+        .Boxed => ui.Style { bg: .Some(color(l.panel2)), border: .Some(border_strong(l)), border_w: 1.0, radius: l.round(RADIUS_XS) }
         .Line => ui.Style {}
         .Alone => ui.Style { bg: .Some(color(l.canvas)), border: .Some(if on { color(l.accent) } else { over(l.canvas, l.accent, 0.2) }),
-            border_w: 1.0, radius: 12.0 }
+            border_w: 1.0, radius: l.round(12.0) }
         .Large => ui.Style { bg: .Some(over(panel_top(l), l.canvas, 0.72)), border: .Some(if on { color(l.accent) } else { border_strong(l) }),
-            border_w: 1.0, radius: RADIUS_SM }
+            border_w: 1.0, radius: l.round(RADIUS_SM) }
     })
     let size = if large { 20.4 } else if kind is .Alone { MEDIUM } else { NORMAL }
     let tall: f32 = if high > 0.0 { high } else { match kind { .Boxed => 38.4, .Line => 40.0, .Large => 68.4, .Alone => 44.0 } }
     let side: f32 = match kind { .Boxed => 12.2, .Line => 0.0, .Large => 14.6, .Alone => 13.0 }
     let face = if code { FACE_CODE } else if large { ui.FACE_SEMIBOLD } else if kind is .Alone { ui.FACE_MEDIUM } else { ui.FACE_REGULAR }
     let ink = v.style(ui.Style { color: .Some(color(if value.is_empty() { l.muted } else { l.text })), bg: .Some(ui.Color.clear()),
-        font: ui.Font.sized(size, face), caret_ink: .Some(color(if large { l.accent } else { l.text })), pad: ui.Insets.xy(0.0, 2.0) })
+        font: font(l, size, face), caret_ink: .Some(color(if large { l.accent } else { l.text })), pad: ui.Insets.xy(0.0, 2.0) })
     let col = v.open_col(id, ui.Box { style: box })
     defer v.end(move col)
     // The keyboard is on the line inside, and the ring goes around all of it.
@@ -263,7 +270,7 @@ pub fn field<Msg>(mut v: ui.View<Msg>, id: str, hint: str, value: str, kind: Fie
     if on && kind is .Boxed { ring_at(mut v, l, RADIUS_XS, 2.0, wide, tall) }
     if on && large {
         let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(-3.0, -3.0, wide + 6.0, tall + 6.0), fill: ui.Color.clear(),
-            radius: RADIUS_SM + 3.0, border_w: 3.0, border_color: over(l.panel, l.accent, 0.14) })
+            radius: l.round(RADIUS_SM) + 3.0, border_w: 3.0, border_color: over(l.panel, l.accent, 0.14) })
     }
     let row = v.open_row("in", ui.Box { min_h: tall, gap: if large { 12.0 } else { 10.4 }, align: .Center, pad: ui.Insets.xy(side, 0.0) })
     if !icon.is_empty() {
@@ -273,7 +280,7 @@ pub fn field<Msg>(mut v: ui.View<Msg>, id: str, hint: str, value: str, kind: Fie
     v.field("text", hint, value, ui.FieldSpec { w: .Fill, h: .Fixed { pt: size * 1.8 }, style: ink }, send)
     if !name.is_empty() { v.describe_label(name) }
     if !end.is_empty() {
-        let quiet = v.style(words(l.muted, SMALL, 18.0))
+        let quiet = v.style(words(l, l.muted, SMALL, 18.0))
         v.text("end", end, quiet)
         v.describe_live_polite()
     }
@@ -288,7 +295,7 @@ pub fn field<Msg>(mut v: ui.View<Msg>, id: str, hint: str, value: str, kind: Fie
 pub fn typing<Msg>(mut v: ui.View<Msg>, id: str, name: str, hint: str, value: str, size: f32, l: theme.Look,
     send: |move str| -> Msg, faint: bool = true) {
     let ink = v.style(ui.Style { color: .Some(color(if value.is_empty() && faint { l.muted } else { l.text })),
-        bg: .Some(ui.Color.clear()), font: ui.Font.sized(size, ui.FACE_REGULAR), caret_ink: .Some(color(l.text)),
+        bg: .Some(ui.Color.clear()), font: font(l, size, ui.FACE_REGULAR), caret_ink: .Some(color(l.text)),
         pad: ui.Insets { left: 0.0, top: 1.0, right: 0.0, bottom: 3.0 } })
     v.field(id, hint, value, ui.FieldSpec { w: .Fill, h: .Fixed { pt: size * 1.8 }, style: ink }, send)
     if name != hint { v.describe_label(name) }
@@ -304,10 +311,10 @@ pub fn search_line<Msg>(mut v: ui.View<Msg>, id: str, name: str, hint: str, valu
     pad: [f32; 2] = [8.0, 8.0]) {
     let on = !l.seen.focus.is_none() && l.seen.focus == v.scope_id().child(id).child("in").child("text")
     let letters = v.style(ui.Style { color: .Some(color(if value.is_empty() { l.muted } else { l.text })),
-        bg: .Some(ui.Color.clear()), font: ui.Font.sized(size, ui.FACE_REGULAR), caret_ink: .Some(color(l.text)), pad: ui.Insets.xy(0.0, 2.0) })
+        bg: .Some(ui.Color.clear()), font: font(l, size, ui.FACE_REGULAR), caret_ink: .Some(color(l.text)), pad: ui.Insets.xy(0.0, 2.0) })
     let under = v.style(ui.Style { bg: .Some(if on { color(l.accent) } else { over(bar_ground(l), l.accent, 0.2) }) })
-    let quiet = v.style(words(l.muted, TINY, 16.0, FACE_CODE))
-    let faint = v.style(words(theme.mix(bar_ground(l), l.muted, 0.72), 10.0, 15.0, FACE_CODE))
+    let quiet = v.style(words(l, l.muted, TINY, 16.0, FACE_CODE))
+    let faint = v.style(words(l, theme.mix(bar_ground(l), l.muted, 0.72), 10.0, 15.0, FACE_CODE))
     v.col(id, ui.Box {}) { mut v =>
         v.row("in", ui.Box { gap, align: .Center, pad: ui.Insets { left: 4.0, top: pad[0] - 3.0, right: 4.0, bottom: pad[1] - 3.0 } }) { mut v =>
             v.canvas("icon", ui.Size { w: 16.0, h: 16.0 }) { mut c, _ => icons.draw(mut c, "icon:search", 16.0,

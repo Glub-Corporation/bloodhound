@@ -2,7 +2,7 @@
 ///
 /// The engine can call back in the middle of a call to it. So state is only touched inside `peek` and `edit`,
 /// and nothing is ever called from in there.
-namespace glub
+namespace hound
 
 pub const SHELL: u32 = 0
 pub const FIRST_POPUP: u32 = 1_000_000
@@ -53,7 +53,7 @@ pub struct Core {
     /// The last shortcut, and when it came.
     last_shortcut: Option<commands.Key>
     last_shortcut_at: u64
-    /// Keys whose press Glub took, so their release is not for the page either.
+    /// Keys whose press Bloodhound took, so their release is not for the page either.
     swallowed: Vec<u32>
     /// Ctrl+left button is down here and has not moved far enough to become a window drag.
     ctrl_press: Option<Press>
@@ -126,8 +126,6 @@ pub enum On {
     GotFocus
     CursorChanged
     ProcessFailed
-    OldAsked
-    OldSaid
     PracticeAsset
     // A page.
     Navigating
@@ -163,8 +161,6 @@ pub enum On {
 }
 /// What to do with a view once it is there.
 pub enum Ready {
-    /// The interface of older versions was a web page. This only reads what it kept.
-    Old
     Page { url: str }
     /// `args` and `deferral` are ours to let go.
     Popup { from: u32, opener: str, url: str, document: bool, args: u64, deferral: u64 }
@@ -226,7 +222,7 @@ pub fn dispatch(a: App, move then: Then, x: u64, y: u64) -> i32 needs { std.Unsa
             0
         }
         .Controller { id, private, ready } => {
-            // Nobody waits for it any more when Glub is ending.
+            // Nobody waits for it any more when Bloodhound is ending.
             let is_late = a.layer == 0 && y != 0
             if is_late || ready is .Warm {
                 let ctrl = com.query(y, slot.CTRL_ID)
@@ -373,11 +369,6 @@ pub fn has_engine(a: App) -> bool {
 
 /// The view is set up. Show it where it belongs and do what was asked of it in the meantime.
 pub fn view_ready(a: App, v: view.View, ready: Ready) needs { std.Unsafe, win.Win } {
-    if ready is .Old {
-        let _ = edit(a) { mut c => c.pending.remove(v.id) }
-        let _ = com.put_text(v.wv, slot.WV_NAVIGATE, view.OLD_ORIGIN)
-        return
-    }
     // With no reference visual, 1 puts the new visual below all others.
     let _ = com.call3(a.root, slot.VISUAL_ADD_VISUAL, v.visual, 1, 0)
     let r = win.EMPTY
@@ -387,7 +378,7 @@ pub fn view_ready(a: App, v: view.View, ready: Ready) needs { std.Unsafe, win.Wi
     let _ = com.set(v.ctrl, slot.CTRL_SET_IS_VISIBLE, false)
     commit(a)
     match ready {
-        .Old | .Warm => {}
+        .Warm => {}
         .Page { url } => page.first_page(a, v, url)
         .Popup { from, opener, url, document, args, deferral } => page.hand_popup(a, v, from, opener, url, document, args, deferral)
         .Reader => reader.first_page(a, v)
@@ -437,7 +428,7 @@ pub fn order(a: App, id: u32, what: face.Order) needs { std.Unsafe, win.Win } {
 }
 
 pub fn is_closing(a: App) -> bool { peek(a) { c => c.closing.is_some() } }
-/// An address from another program. False when Glub is closing: the sender then waits and starts a new one.
+/// An address from another program. False when Bloodhound is closing: the sender then waits and starts a new one.
 pub fn take_link(a: App, address: str) -> bool needs { win.Win } {
     if is_closing(a) { return false }
     edit(a) { mut c => if c.links.len() < open.MAX_WAITING { c.links.push(address.clone()) } }
@@ -539,7 +530,7 @@ const SYSKEYDOWN: u32 = 0x104
 const SYSKEYUP: u32 = 0x105
 pub fn is_key(message: u32) -> bool { message == KEYDOWN || message == KEYUP || message == SYSKEYDOWN || message == SYSKEYUP }
 
-/// Whether the press of this key was Glub's. Its release is then Glub's too.
+/// Whether the press of this key was Bloodhound's. Its release is then Bloodhound's too.
 pub fn is_swallowed(a: App, vk: u32) -> bool {
     edit(a) { mut c =>
         let ours = c.swallowed.contains(vk)
@@ -564,7 +555,7 @@ fn key_state() -> Vec<u8> needs { win.Win } {
     let _ = win.Win.key_state(mut state)
     state
 }
-/// A key that is not Glub's goes to whatever has the keyboard.
+/// A key that is not Bloodhound's goes to whatever has the keyboard.
 pub fn deliver(a: App, from: win.Msg, state: Vec<u8>) needs { std.Unsafe, win.Win } {
     // The key itself can have moved the focus.
     let focus = win.Win.focus()

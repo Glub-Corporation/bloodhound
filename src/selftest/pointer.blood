@@ -1,7 +1,7 @@
 /// Touch and pen. Injecting real ones would land on the desktop of whoever is using the computer, so the window
-/// procedure gets the messages Windows would send, and this stands in for Windows when Glub asks about the finger
+/// procedure gets the messages Windows would send, and this stands in for Windows when Bloodhound asks about the finger
 /// behind them. Everything after that question is the real thing, up to what the page sees.
-namespace glub.selftest
+namespace hound.selftest
 
 const PT_TOUCH: u32 = 2
 const PT_PEN: u32 = 3
@@ -17,7 +17,7 @@ const TOUCHING: u32 = 0x16
 
 /// One message about a finger or the pen, at a point in the window.
 fn Test.pointer(t: Test, kind: u32, id: u32, message: u32, to: win.Point) needs { std.Unsafe, win.Win, Os } {
-    let before = glub.peek(t.a) { c => c.pointers.pretended.lookup(id) }
+    let before = hound.peek(t.a) { c => c.pointers.pretended.lookup(id) }
     let was_down = if before is .Some(b) { b.words[3] & IN_CONTACT != 0 } else { false }
     let at = to
     let _ = win.Win.to_screen(t.a.hwnd, mut at)
@@ -70,7 +70,7 @@ fn Test.pointer(t: Test, kind: u32, id: u32, message: u32, to: win.Point) needs 
     }
     let display = win.Rect { left: 0, top: 0, right: win.Win.metric(0, 96), bottom: win.Win.metric(1, 96) }
     let device = win.Rect { left: 0, top: 0, right: display.right * 2540 / 96, bottom: display.bottom * 2540 / 96 }
-    glub.edit(t.a) { mut c => c.pointers.pretended.insert(id, pointer.Contact { words: words.clone(), device, display }) }
+    hound.edit(t.a) { mut c => c.pointers.pretended.insert(id, pointer.Contact { words: words.clone(), device, display }) }
     // Windows refuses to post or send these from a program, so go straight to our window procedure.
     let l = (at.y.to_u32().to_u64() << 16) | (at.x.to_u32() & 0xffff).to_u64()
     let _ = Os.call_proc(win.Win.get_window_long(t.a.hwnd, -4), t.a.hwnd, message, id.to_u64() | ((flags & 0xffff).to_u64() << 16), l)
@@ -229,7 +229,7 @@ fn Test.lost_touches(mut t: Test, left: view.View) needs { std.Unsafe, win.Win, 
     t.slide(t.inside(left, 200.0, 600.0), t.inside(left, 200.0, 400.0))
     let y = t.number(left, "scrollY")
     let scale = t.eval(left, "visualViewport.scale")
-    let held = glub.peek(t.a) { c => c.pointers.held.len() }
+    let held = hound.peek(t.a) { c => c.pointers.held.len() }
     t.check("a touch that is taken away ends, and the next one is a plain scroll", ends.any({ k => k.starts_with("pointerup") || k.starts_with("pointercancel") }) && y > 100.0 && scale == "1" && held == 0, "${std.text.join(ends, " ")} $y $scale $held")
     let _ = t.eval(left, "scrollTo(0,0);__clicks=0")
     let _ = t.page_log(left)
@@ -259,7 +259,7 @@ fn Test.turns_of_box(t: Test, at: win.Point) -> u64 needs { std.Unsafe, win.Win,
     turns
 }
 fn Test.touch_the_interface(mut t: Test, left: view.View, right: view.View) needs { std.Unsafe, win.Win, Os } {
-    glub.focus(t.a, glub.SHELL)
+    hound.focus(t.a, hound.SHELL)
     t.idle(300)
     t.hold([VK_CONTROL], 0xBC) // Ctrl+,
     let _ = t.until_has(SLEEP_BOX)
@@ -275,7 +275,7 @@ fn Test.touch_the_interface(mut t: Test, left: view.View, right: view.View) need
     let behind = kinds_of(t.page_log(left))
     for k in kinds_of(t.page_log(right)) { behind.push(k.clone()) }
     let is_calm = !behind.any({ k => k.contains("down") || k.contains("touch") })
-    t.check("a tap works in Glub's own interface, once, and not behind it", n == 1 && on != was && is_calm, "$n $was $on ${std.text.join(behind, " ")}")
+    t.check("a tap works in Bloodhound's own interface, once, and not behind it", n == 1 && on != was && is_calm, "$n $was $on ${std.text.join(behind, " ")}")
     t.tap(at)
     t.pinch(at, 30, 61)
     let then = t.place(SLEEP_BOX)

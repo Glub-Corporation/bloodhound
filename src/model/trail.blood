@@ -2,7 +2,7 @@
 /// and what was closed. An id or a text that is not there is "".
 namespace trail
 
-/// A page, or a folder from the first versions of Glub, which can still be in somebody's Workspaces.
+/// A page, or a folder from the first versions of Bloodhound, which can still be in somebody's Workspaces.
 @derive(Eq)
 pub struct Node {
     id: str

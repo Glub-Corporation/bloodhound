@@ -1,5 +1,5 @@
 /// What the test does with the app: keys, the mouse, and looking at pages.
-namespace glub.selftest
+namespace hound.selftest
 
 pub const VK_SHIFT: u64 = 0x10
 pub const VK_CONTROL: u64 = 0x11
@@ -74,7 +74,7 @@ pub fn Test.url(t: Test, path: str) -> str {
 }
 pub fn Test.pages(t: Test) -> Vec<view.View> {
     let out: Vec<view.View> = []
-    for id in view.ids(t.a) { if id != glub.SHELL && view.is_visible(t.a, id) { if view.find(t.a, id) is .Some(v) { out.push(v) } } }
+    for id in view.ids(t.a) { if id != hound.SHELL && view.is_visible(t.a, id) { if view.find(t.a, id) is .Some(v) { out.push(v) } } }
     out
 }
 /// The visible page whose address contains `part`.
@@ -108,7 +108,7 @@ pub fn Test.expect_page(t: Test, part: str) -> view.View needs { std.Unsafe, win
         if view.find(t.a, id) is .Some(v) { say("      view $id ${show_rect(t.rect(v))} visible ${view.is_visible(t.a, id)} ${page.url(v)}") }
     }
     t.shot("missing-page")
-    say("      ${t.scene_line()}, last shortcut ${glub.peek(t.a) { c => if c.last_shortcut is .Some(k) { k.name.clone() } else { "none" } }}")
+    say("      ${t.scene_line()}, last shortcut ${hound.peek(t.a) { c => if c.last_shortcut is .Some(k) { k.name.clone() } else { "none" } }}")
     say("FAIL | page $part never became visible")
     win.Win.exit(2)
     view.View { id: 0, ctrl: 0, comp: 0, wv: 0, visual: 0 }

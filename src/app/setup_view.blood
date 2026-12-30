@@ -1,0 +1,340 @@
+/// What the window of setup looks like: ink on black, as the site of Blood. The keys are Enter for the red button, Esc to
+/// close, Tab to go through the rest, and the arrows between browsers.
+namespace setup_view
+
+const SIDE: f32 = 52.0
+const LABELS: f32 = 128.0
+const ROOM: f32 = setup.WIDE - SIDE * 2.0
+/// Beside the labels.
+const INSIDE: f32 = ROOM - LABELS
+const SIZE: f32 = 15.0
+const LINE: f32 = 25.0
+
+/// Microsoft requires every app that leaves SmartScreen on to tell its users.
+const SMARTSCREEN: str = "Bloodhound's web engine includes Microsoft Defender SmartScreen. It checks sites and downloads, and collects and sends information about them to Microsoft, under Microsoft's privacy statement."
+
+pub fn draw(s: setup.State, mut v: ui.View<setup.Msg>) {
+    let l = s.look
+    v.key(.Enter, ui.Mods {}, .Main)
+    v.key(.Escape, ui.Mods {}, .Close)
+    let ground = v.style(ui.Style { bg: .Some(kit.color(l.canvas)) })
+    v.stack("setup", ui.Box { w: .Fill, h: .Fill, style: ground }) { mut v =>
+        paper(mut v, s)
+        v.col("page", ui.Box { w: .Fixed { pt: setup.WIDE }, h: .Fixed { pt: setup.HIGH }, pad: ui.Insets { left: SIDE, top: 44.0, right: SIDE, bottom: 34.0 } }) { mut v =>
+            name(mut v, s)
+            kit.gap(mut v, "below-name", 20.0)
+            v.col("text", ui.Box { h: .Fill }) { mut v =>
+                match s.page {
+                    .Start => if s.removing { ask_to_remove(mut v, s) } else { ask_to_install(mut v, s) }
+                    .Working => working(mut v, s)
+                    .Open => is_open(mut v, s)
+                    .Done => done(mut v, s)
+                    .Failed => failed(mut v, s)
+                }
+            }
+            answers(mut v, s)
+        }
+    }
+}
+
+// ---------- the parts of the page ----------
+
+pub const GRAIN: u64 = 256
+/// Coarse specks, hardly to be seen, for the whole ground.
+pub fn grain() -> Vec<u8> {
+    let out: Vec<u8> = Vec.filled(GRAIN * GRAIN * 4, 64)
+    let seed: u64 = 9973
+    let half = GRAIN / 2
+    let specks: Vec<u8> = []
+    for _ in 0..half * half {
+        seed = (seed * 48271) % 2147483647
+        specks.push((seed % 9).to_u8())
+    }
+    for y in 0..GRAIN { for x in 0..GRAIN { out[(y * GRAIN + x) * 4 + 3] = specks[y / 2 * half + x / 2] } }
+    out
+}
+fn paper(mut v: ui.View<setup.Msg>, s: setup.State) {
+    if s.grain.is_none() { return }
+    let size = GRAIN.to_f32()
+    v.col("paper", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        for y in 0..3u64 { v.row_ix(y, ui.Box { w: .Hug, h: .Fixed { pt: size } }) { mut v =>
+            for x in 0..4u64 { v.image("speck$x", ui.Size { w: size, h: size }, s.grain) }
+        } }
+    }
+    v.decorative()
+}
+fn name(mut v: ui.View<setup.Msg>, s: setup.State) {
+    let l = s.look
+    let large = v.style(kit.words(l, l.accent, 62.0, 74.0, kit.INK_NAME))
+    let quiet = v.style(kit.words(l, l.muted, SIZE, 20.0))
+    v.row("name", ui.Box { h: .Fixed { pt: 84.0 }, gap: 16.0, align: .Center }) { mut v =>
+        if !s.dog.is_none() { v.image("dog", ui.Size { w: 92.0, h: 92.0 }, s.dog) }
+        v.text("bloodhound", brand.NAME.upper(), large)
+        v.col("version", ui.Box { w: .Hug, h: .Fill, justify: .End, pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 15.0 } }) { mut v =>
+            v.text("number", brand.VERSION, quiet)
+        }
+    }
+    v.describe_heading()
+}
+/// A line of text. What stands between two `*` is on ink, and has room beside it where the text has a space.
+fn prose(mut v: ui.View<setup.Msg>, id: str, l: theme.Look, text: str, rgb: u32) {
+    let plain = kit.words(l, rgb, SIZE, LINE)
+    let words = v.style(plain)
+    let inked = kit.font(l, SIZE, ui.FACE_SEMIBOLD)
+    v.row(id, ui.Box { w: .Hug, h: .Fixed { pt: LINE + 1.0 }, align: .Center }) { mut v =>
+        let parts = text.split("*")
+        for i in 0..parts.len() {
+            if parts[i].trim().is_empty() { continue }
+            let is_apart = if i % 2 == 1 { i > 0 && parts[i - 1].ends_with(" ") } else { parts[i].starts_with(" ") }
+            // The letters of a line are a little below its middle.
+            v.row_ix(i, ui.Box { w: .Hug, align: .Center, pad: ui.Insets { left: if is_apart { 8.0 } else if i > 1 { 2.0 } else { 0.0 }, top: if i % 2 == 1 { 5.0 } else { 0.0 }, right: 0.0, bottom: 0.0 } }) { mut v =>
+                if i % 2 == 1 { kit.tag(mut v, l, "ink", parts[i].upper(), inked, 21.0) } else { v.text("words", parts[i].trim(), words) }
+            }
+        }
+    }
+}
+fn small(mut v: ui.View<setup.Msg>, id: str, l: theme.Look, text: str, rgb: u32, room: f32) { kit.block(mut v, id, text, kit.words(l, rgb, 12.5, 18.0), room) }
+
+/// Something with its name beside it.
+@inline
+fn part(mut v: ui.View<setup.Msg>, id: str, label: str, l: theme.Look, body: |mut ui.View<setup.Msg>| -> ()) {
+    let title = v.style(kit.words(l, l.text, SIZE, 24.0, ui.FACE_SEMIBOLD))
+    let row = v.open_row(id, ui.Box { w: .Fixed { pt: ROOM } })
+    defer v.end(move row)
+    v.row("label", ui.Box { w: .Fixed { pt: LABELS } }) { mut v => v.text("t", label.upper(), title) }
+    let inside = v.open_col("in", ui.Box { w: .Fixed { pt: INSIDE } })
+    defer v.end(move inside)
+    body(mut v)
+}
+
+// ---------- the pages ----------
+
+fn ask_to_install(mut v: ui.View<setup.Msg>, s: setup.State) {
+    let l = s.look
+    if s.have == "" {
+        prose(mut v, "one", l, "a *keyboard-first* browser that keeps your place.", l.text)
+    } else {
+        prose(mut v, "one", l, if s.have == brand.VERSION { "version ${s.have} is here already. this installs it *again*." } else { "version ${s.have} is here. this puts *${brand.VERSION}* in its place." }, l.text)
+        prose(mut v, "two", l, "your Workspaces, history and sign-ins *stay*.", l.text)
+    }
+    kit.gap(mut v, "a", 24.0)
+    part(mut v, "folder", "folder", l) { mut v =>
+        folder(mut v, s)
+        if s.trouble != "" { small(mut v, "trouble", l, s.trouble, l.bright, INSIDE) }
+    }
+    kit.gap(mut v, "b", 22.0)
+    part(mut v, "bookmarks", "bookmarks", l) { mut v =>
+        browsers(mut v, s)
+        kit.gap(mut v, "g", 9.0)
+        small(mut v, "about", l, if s.sources.is_empty() { "no other browser has bookmarks here. Bloodhound reads a file of them too, any time." }
+            else if s.from == 0 { "bring them over from another browser. Bloodhound can do that later too." }
+            else { "they wait in the Stash, beside your Workspaces, when Bloodhound starts." }, l.muted, INSIDE)
+    }
+    kit.gap(mut v, "c", 22.0)
+    part(mut v, "shortcuts", "shortcut", l) { mut v => tick(mut v, "desktop", "on the desktop, beside the one in the Start menu", s.desktop, l, .Desktop) }
+    v.spacer("rest", .Fill, .Fill)
+    let note = if s.has_engine { SMARTSCREEN } else { "This PC does not have Microsoft Edge WebView2, the web engine Bloodhound uses. Setup downloads it from Microsoft first. $SMARTSCREEN" }
+    kit.block(mut v, "note", note, kit.words(l, l.muted, 11.5, 16.0), ROOM)
+    kit.gap(mut v, "d", 20.0)
+}
+fn ask_to_remove(mut v: ui.View<setup.Msg>, s: setup.State) {
+    let l = s.look
+    prose(mut v, "one", l, "this *removes* Bloodhound from this PC.", l.text)
+    prose(mut v, "two", l, "files you downloaded stay in your Downloads folder.", l.muted)
+    kit.gap(mut v, "a", 26.0)
+    part(mut v, "data", "your data", l) { mut v =>
+        tick(mut v, "with-data", "also delete my Workspaces, history and website sign-ins", s.with_data, l, .WithData)
+        kit.gap(mut v, "g", 6.0)
+        small(mut v, "about", l, if s.with_data { "this cannot be taken back." } else { "it stays here, for when you install Bloodhound again." }, if s.with_data { l.bright } else { l.muted }, INSIDE)
+    }
+    v.spacer("rest", .Fill, .Fill)
+}
+fn working(mut v: ui.View<setup.Msg>, s: setup.State) {
+    let l = s.look
+    prose(mut v, "one", l, "*${if s.removing { "removing" } else { "installing" }}*", l.text)
+    kit.gap(mut v, "a", 14.0)
+    hatched(mut v, "bar", ROOM, s.ticks, l)
+    kit.gap(mut v, "b", 12.0)
+    small(mut v, "step", l, s.step, l.muted, ROOM)
+    v.spacer("rest", .Fill, .Fill)
+}
+fn is_open(mut v: ui.View<setup.Msg>, s: setup.State) {
+    let l = s.look
+    prose(mut v, "one", l, "Bloodhound is *open*. close it, and setup goes on by itself.", l.text)
+    prose(mut v, "two", l, "it saves your Workspaces when it closes.", l.muted)
+    kit.gap(mut v, "a", 22.0)
+    hatched(mut v, "bar", ROOM, s.ticks * 6, l)
+    v.spacer("rest", .Fill, .Fill)
+}
+fn done(mut v: ui.View<setup.Msg>, s: setup.State) {
+    let l = s.look
+    if s.removing {
+        prose(mut v, "one", l, "Bloodhound is *gone*.", l.text)
+        prose(mut v, "two", l, if s.with_data { "so is everything it kept." } else { "your Workspaces are still here, for the next time." }, l.muted)
+    } else {
+        prose(mut v, "one", l, "Bloodhound is *installed*.", l.text)
+        prose(mut v, "two", l, if s.from > 0 { "your bookmarks from ${s.sources[s.from - 1].name()} come along when it starts." } else { "it is in the Start menu too." }, l.muted)
+        kit.gap(mut v, "a", 24.0)
+        part(mut v, "default", "default", l) { mut v =>
+            link(mut v, "make", "make it the browser that opens links", l, .Default)
+            kit.gap(mut v, "g", 4.0)
+            small(mut v, "about", l, "Windows asks you in its own settings.", l.muted, INSIDE)
+        }
+    }
+    v.spacer("rest", .Fill, .Fill)
+}
+fn failed(mut v: ui.View<setup.Msg>, s: setup.State) {
+    let l = s.look
+    prose(mut v, "one", l, "that *did not work*.", l.text)
+    kit.gap(mut v, "a", 10.0)
+    kit.block(mut v, "why", s.why, kit.words(l, l.muted, SIZE, LINE), ROOM)
+    v.spacer("rest", .Fill, .Fill)
+}
+fn answers(mut v: ui.View<setup.Msg>, s: setup.State) {
+    let l = s.look
+    let main = match s.page {
+        .Start => if s.removing { "remove" } else if s.have == "" { "install" } else if s.have == brand.VERSION { "install again" } else { "replace" }
+        .Done => if s.removing { "close" } else { "start Bloodhound" }
+        .Failed => "try again"
+        .Working | .Open => ""
+    }
+    let other = match s.page { .Start | .Open => "cancel", .Working => "", .Done => if s.removing { "" } else { "close" }, .Failed => "close" }
+    v.row("answers", ui.Box { h: .Fixed { pt: 44.0 }, gap: 28.0, align: .Center }) { mut v =>
+        if main != "" { inked(mut v, "main", main, l) }
+        if other != "" { link(mut v, "other", other, l, .Close, true) }
+    }
+}
+
+// ---------- what can be pressed ----------
+
+/// Enter is for the red button, unless the keyboard is on something else.
+fn press(mut v: ui.View<setup.Msg>, name: str, move m: setup.Msg, again: setup.Msg) {
+    v.on_click(move m)
+    v.on_key(.Enter, ui.Mods {}, again.clone())
+    v.describe_label(name)
+}
+fn inked(mut v: ui.View<setup.Msg>, id: str, text: str, l: theme.Look) {
+    let font = kit.font(l, 19.0, ui.FACE_BOLD)
+    let wide = v.measure_text(text.upper(), font) + 44.0
+    let is_under = v.is_hovered(v.scope_id().child(id))
+    let words = v.style(kit.words(l, l.deep, 19.0, 26.0, ui.FACE_BOLD))
+    v.stack(id, ui.Box { w: .Fixed { pt: wide }, h: .Fixed { pt: 44.0 } }) { mut v =>
+        kit.ring(mut v, l, 2.0)
+        kit.stroke(mut v, "ink", wide, 44.0, kit.color(if is_under { l.bright } else { l.accent }))
+        v.row("words", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v => v.text("t", text.upper(), words) }
+    }
+    press(mut v, text, .Main, .Main)
+}
+fn link(mut v: ui.View<setup.Msg>, id: str, text: str, l: theme.Look, m: setup.Msg, is_quiet: bool = false) {
+    let at = v.scope_id().child(id)
+    let is_under = v.is_hovered(at)
+    let words = v.style(kit.words(l, if is_under { l.text } else if is_quiet { l.muted } else { l.bright }, SIZE, 24.0))
+    v.row(id, ui.Box { w: .Hug, h: .Fixed { pt: 28.0 }, gap: 9.0, align: .Center }) { mut v =>
+        ring(mut v, l)
+        if !is_quiet { arrow(mut v, "arrow", l) }
+        v.text("t", text, words)
+    }
+    press(mut v, text, m.clone(), m)
+}
+/// Around words, which have no edge of their own.
+fn ring(mut v: ui.View<setup.Msg>, l: theme.Look) { kit.ring(mut v, l, 2.0, 5.0) }
+fn arrow(mut v: ui.View<setup.Msg>, id: str, l: theme.Look) {
+    let ink = kit.color(l.accent)
+    v.stack(id, ui.Box { w: .Fixed { pt: 7.0 }, h: .Fixed { pt: 9.0 } }) { mut v => v.tris([ui.engine.tri_inst(0.0, 0.0, 7.0, 4.5, 0.0, 9.0, ink, ink, ink, 1.0, ui.engine.NO_CLIP, 0)]) }
+    v.decorative()
+}
+fn tick(mut v: ui.View<setup.Msg>, id: str, text: str, on: bool, l: theme.Look, m: setup.Msg) {
+    let is_under = v.is_hovered(v.scope_id().child(id))
+    let words = v.style(kit.words(l, if on || is_under { l.text } else { l.muted }, SIZE, 24.0))
+    let empty = v.style(ui.Style { bg: .Some(kit.color(l.panel)), border: .Some(kit.over(l.canvas, l.text, if is_under { 0.7 } else { 0.42 })), border_w: 1.0, radius: 2.0 })
+    v.row(id, ui.Box { w: .Hug, h: .Fixed { pt: 26.0 }, gap: 11.0, align: .Center }) { mut v =>
+        ring(mut v, l)
+        v.stack("box", ui.Box { w: .Fixed { pt: 15.0 }, h: .Fixed { pt: 15.0 }, style: if on { ui.StyleId.none() } else { empty } }) { mut v => if on { kit.stroke(mut v, "ink", 15.0, 15.0, kit.color(l.accent)) } }
+        v.text("t", text, words)
+    }
+    press(mut v, text, m.clone(), m)
+    v.describe_switch(on)
+}
+fn folder(mut v: ui.View<setup.Msg>, s: setup.State) {
+    let l = s.look
+    let is_under = v.is_hovered(v.scope_id().child("place"))
+    let box = v.style(ui.Style { bg: .Some(kit.color(l.panel)), radius: 2.0 })
+    let path = kit.words(l, l.text, 14.0, 20.0)
+    let quiet = v.style(kit.words(l, if is_under { l.text } else { l.muted }, 14.0, 20.0))
+    let shown = v.style(path)
+    v.row("place", ui.Box { w: .Fixed { pt: INSIDE }, h: .Fixed { pt: 44.0 }, style: box, align: .Center, justify: .SpaceBetween, pad: ui.Insets.xy(15.0, 0.0) }) { mut v =>
+        kit.ring(mut v, l, 2.0)
+        v.text("path", end_of(mut v, s.places.dir, path.font, INSIDE - 104.0), shown)
+        v.text("change", "change", quiet)
+    }
+    press(mut v, "Change the folder ${s.places.dir}", .Folder, .Folder)
+}
+/// The end of a path says more than its beginning.
+fn end_of(mut v: ui.View<setup.Msg>, path: str, font: ui.Font, room: f32) -> str {
+    let parts = path.split("\\")
+    let from: u64 = 0
+    while true {
+        let rest = std.text.join([p.clone() for p in parts.view_of()[from..parts.len()]], "\\")
+        let shown = if from == 0 { rest } else { "…\\$rest" }
+        if from + 1 >= parts.len() || v.measure_text(shown, font) <= room { return kit.cut(mut v, shown, font, room) }
+        from += 1
+    }
+    ""
+}
+pub fn tab_id(i: u64) -> ui.Id { ui.Id.root().child("setup").child("page").child("text").child("bookmarks").child("in").child("from").index(i) }
+/// The ones that fit, the last used first. Bloodhound itself lists all of them.
+fn browsers(mut v: ui.View<setup.Msg>, s: setup.State) {
+    let l = s.look
+    let font = kit.font(l, 14.0, ui.FACE_REGULAR)
+    v.row("from", ui.Box { w: .Fixed { pt: INSIDE }, h: .Fixed { pt: 31.0 }, gap: 22.0 }) { mut v =>
+        let tabs: Vec<(str, f32)> = []
+        let x: f32 = 0.0
+        for i in 0..s.sources.len() + 1 {
+            let label = (if i == 0 { "nothing" } else { s.sources[i - 1].name() }).upper()
+            let wide = v.measure_text(label, font)
+            if i > 0 && x + wide > INSIDE { break }
+            x += wide + 22.0
+            tabs.push((label, wide))
+        }
+        for i in 0..tabs.len() { tab(mut v, i, tabs[i].0, tabs[i].1, i + 1 == tabs.len(), s) }
+    }
+}
+fn tab(mut v: ui.View<setup.Msg>, i: u64, label: str, wide: f32, is_last: bool, s: setup.State) {
+    let l = s.look
+    let on = s.from == i
+    let is_under = v.is_hovered(v.scope_id().index(i))
+    let words = v.style(kit.words(l, if on || is_under { l.text } else { l.muted }, 14.0, 24.0))
+    let thin = v.style(ui.Style { bg: .Some(kit.over(l.canvas, l.text, 0.4)) })
+    v.col_ix(i, ui.Box { w: .Fixed { pt: wide }, h: .Fill }) { mut v =>
+        ring(mut v, l)
+        v.text("t", label, words)
+        kit.gap(mut v, "g", 2.0)
+        if on { kit.stroke(mut v, "line", wide, 4.0, kit.color(l.accent)) } else { v.rect("line", ui.Box { w: .Fixed { pt: wide }, h: .Fixed { pt: 1.0 }, style: thin }) }
+    }
+    press(mut v, label, .From(i), .From(i))
+    // One stop for all of them.
+    if !on { kit.no_stop(mut v) }
+    if i > 0 { v.on_key(.Left, ui.Mods {}, .From(i - 1)) }
+    if !is_last { v.on_key(.Right, ui.Mods {}, .From(i + 1)) }
+    v.describe_radio(on)
+}
+
+/// Lines from one end to the other, and some of them in ink, which wander on. Nobody knows how long it takes.
+fn hatched(mut v: ui.View<setup.Msg>, id: str, wide: f32, ticks: u64, l: theme.Look) {
+    let high: f32 = 16.0
+    let step: f32 = 5.0
+    let count = ((wide - high) / step).to_u64()
+    let reach = count / 3
+    let at = ticks * 2 % (count + reach)
+    let quiet = kit.over(l.canvas, l.text, 0.22)
+    let ink = kit.color(l.accent)
+    let marks: Vec<ui.engine.TriInst> = []
+    for i in 0..count {
+        let is_inked = i + reach >= at && i < at
+        let (x, c, w): (f32, ui.Color, f32) = (i.to_f32() * step, if is_inked { ink } else { quiet }, if is_inked { 4.2 } else { 1.2 })
+        marks.push(ui.engine.tri_inst(x + high, 0.0, x + high + w, 0.0, x + w, high, c, c, c, 1.0, ui.engine.NO_CLIP, 0))
+        marks.push(ui.engine.tri_inst(x + high, 0.0, x + w, high, x, high, c, c, c, 1.0, ui.engine.NO_CLIP, 0))
+    }
+    v.stack(id, ui.Box { w: .Fixed { pt: wide }, h: .Fixed { pt: high } }) { mut v => v.tris(marks) }
+    v.describe_label("Working")
+}

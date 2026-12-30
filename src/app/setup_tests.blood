@@ -1,0 +1,41 @@
+/// What the window of setup says and does, without a window. `selftest update` has the real one.
+namespace setup
+
+fn state() -> State {
+    let p = install.Places { dir: r"C:\Users\somebody\AppData\Local\Programs\Bloodhound", menu: "", desktop: "", data: "", registry_file: .Some("") }
+    State { look: theme.default_look(), places: p, sources: [
+        import_panel.Source { id: "Chrome/Default", browser: "Chrome", profile: "Default" }
+        import_panel.Source { id: "Edge/Profile 1", browser: "Edge", profile: "Profile 1" }
+    ] }
+}
+fn words(s: State) -> str {
+    let w = ui.Scene.open<Msg>(512, WIDE, HIGH)
+    let shell = ui.FakeShell {}
+    let _ = w.step_with(s, mut shell, ui.OutlineText {}, setup_view.draw)
+    std.text.from_utf8_lossy(w.slab.v.decl.bytes.view_of())
+}
+
+test "every page says what it is for" {
+    let s = state()
+    for part in ["KEYBOARD-FIRST", r"Programs\Bloodhound", "NOTHING", "EDGE · PROFILE 1", "on the desktop", "SmartScreen", "INSTALL", "cancel"] { assert words(s).contains(part) }
+    s.have = brand.VERSION
+    assert words(s).contains("INSTALL AGAIN") && words(s).contains("STAY")
+    s.have = "0.0.9"
+    assert words(s).contains("REPLACE") && words(s).contains("version 0.0.9 is here")
+    s.has_engine = false
+    assert words(s).contains("WebView2")
+    s.from = 2
+    s.page = .Done
+    assert words(s).contains("your bookmarks from Edge · Profile 1 come along") && words(s).contains("START BLOODHOUND")
+    s.page = .Open
+    assert words(s).contains("OPEN") && !words(s).contains("INSTALL")
+    s.page = .Failed
+    s.why = "The disk is full."
+    assert words(s).contains("The disk is full.") && words(s).contains("TRY AGAIN")
+}
+test "removing is asked first, and says what stays" {
+    let s = State { removing: true, ..state() }
+    assert words(s).contains("REMOVE") && words(s).contains("it stays here")
+    s.with_data = true
+    assert words(s).contains("this cannot be taken back")
+}

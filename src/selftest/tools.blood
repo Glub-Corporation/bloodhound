@@ -1,5 +1,5 @@
 /// Shorter ways to say what the parts of the test ask again and again.
-namespace glub.selftest
+namespace hound.selftest
 
 /// Wait until something is so. False when it is not within this many milliseconds.
 pub fn Test.wait(t: Test, ms: u64, is_so: () -> bool from { is_so }) -> bool needs { std.Unsafe, win.Win, Os } {
@@ -32,8 +32,8 @@ pub fn Test.open_right(t: Test, path: str) -> view.View needs { std.Unsafe, win.
 /// A file of this run, as text.
 pub fn Test.saved(t: Test, name: str) -> str needs { std.Unsafe, win.Win } { std.text.from_utf8_lossy((files.read(files.join(t.dir, name)) ?? []).view_of()) }
 /// What the app has noted since the start, or since `forget_notes`.
-pub fn Test.notes(t: Test) -> Vec<glub.Note> { std.hot.with_box<Vec<glub.Note>, Vec<glub.Note>>(t.a.log) { l => l.clone() } }
-pub fn Test.forget_notes(t: Test) { std.hot.with_box_mut<Vec<glub.Note>, ()>(t.a.log) { mut l => l.clear() } }
+pub fn Test.notes(t: Test) -> Vec<hound.Note> { std.hot.with_box<Vec<hound.Note>, Vec<hound.Note>>(t.a.log) { l => l.clone() } }
+pub fn Test.forget_notes(t: Test) { std.hot.with_box_mut<Vec<hound.Note>, ()>(t.a.log) { mut l => l.clear() } }
 /// The first thing like this that the interface was told since `forget_notes`.
 pub fn Test.told(t: Test, ms: u64, is_it: ask.Heard -> bool from { is_it }) -> Option<ask.Heard> needs { std.Unsafe, win.Win, Os } {
     let found: Option<ask.Heard> = .None
@@ -43,7 +43,7 @@ pub fn Test.told(t: Test, ms: u64, is_it: ask.Heard -> bool from { is_it }) -> O
     }
     found
 }
-pub fn focused(t: Test) -> u32 { glub.peek(t.a) { c => c.focused } }
+pub fn focused(t: Test) -> u32 { hound.peek(t.a) { c => c.focused } }
 pub fn Test.start_page(t: Test, path: str) -> view.View needs { std.Unsafe, win.Win, Os } {
     let _ = t.until_shell()
     let _ = t.skip_welcome()
@@ -76,15 +76,15 @@ pub fn title_of(w: u64) -> str needs { Os } {
     win.text_of(name.view_of()[0..n])
 }
 pub fn show_windows(ours: u64) -> str needs { win.Win, Os } { std.text.join([ "${class_of(w)} '${title_of(w)}' ${show_rect(window.rect_of(w))}" for w in other_windows(ours) ], "; ") }
-/// For what a script answers that Glub runs as its own: `glub.Use.Test` puts it here, and `answer_in` waits for it.
-pub fn new_slot() -> u64 { std.hot.box_new<Option<glub.Said>>(.None) }
-pub fn Test.answer_in(t: Test, slot: u64) -> glub.Said needs { std.Unsafe, win.Win, Os } {
-    let answer: Option<glub.Said> = .None
+/// For what a script answers that Bloodhound runs as its own: `hound.Use.Test` puts it here, and `answer_in` waits for it.
+pub fn new_slot() -> u64 { std.hot.box_new<Option<hound.Said>>(.None) }
+pub fn Test.answer_in(t: Test, slot: u64) -> hound.Said needs { std.Unsafe, win.Win, Os } {
+    let answer: Option<hound.Said> = .None
     let _ = t.wait(5000) { =>
-        answer = std.hot.with_box<Option<glub.Said>, Option<glub.Said>>(slot) { s => s.clone() }
+        answer = std.hot.with_box<Option<hound.Said>, Option<hound.Said>>(slot) { s => s.clone() }
         answer.is_some()
     }
     // One that is still to come would write into it, so only then is it kept.
-    if answer.is_some() { std.hot.box_drop<Option<glub.Said>>(slot) }
+    if answer.is_some() { std.hot.box_drop<Option<hound.Said>>(slot) }
     answer ?? .Failed("no answer")
 }

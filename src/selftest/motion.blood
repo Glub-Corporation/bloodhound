@@ -1,6 +1,6 @@
 /// `motion`: how tiles move. A page is laid out again only when its tile really has another size, and
 /// then once; in between only its picture moves. Also which edge Alt+Shift+HJKL moves, and the search field of `o`.
-namespace glub.selftest
+namespace hound.selftest
 
 /// The search field of a tile and what is around it, over its page or without one.
 const SEARCH: str = "New window search"
@@ -132,7 +132,7 @@ fn Test.search_in_tile(mut t: Test, left: view.View, right: view.View) needs { s
     t.key(0x4A)
     t.idle(400)
     t.check("which has the keyboard again", focused(t) == left.id, "${focused(t)}")
-    // After a dialog Glub has the keyboard itself, not a page.
+    // After a dialog Bloodhound has the keyboard itself, not a page.
     t.hold([VK_SHIFT], 0x44)
     t.idle(300)
     t.key(0x1B)

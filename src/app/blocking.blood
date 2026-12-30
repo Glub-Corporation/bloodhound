@@ -1,9 +1,9 @@
-/// Ad and tracker blocking. Glub asks its filter engine about each request a page makes and answers the listed
-/// ones itself. The lists are not part of Glub: they are text files in the data folder, fetched from their
+/// Ad and tracker blocking. Bloodhound asks its filter engine about each request a page makes and answers the listed
+/// ones itself. The lists are not part of Bloodhound: they are text files in the data folder, fetched from their
 /// authors, so every `.txt` put there by hand counts too.
 ///
 /// Two things are left alone on purpose:
-/// - The page's own navigation. Glub looks at the frames inside a page, never at the page itself, so no list
+/// - The page's own navigation. Bloodhound looks at the frames inside a page, never at the page itself, so no list
 ///   can cancel it.
 /// - `fetch` and XHR. To show us such a request the engine copies its whole body into this process, and a
 ///   300 MB upload took 2.5 GB here. The scripts that make these requests are blocked before they can. For the
@@ -78,10 +78,10 @@ pub struct Shield {
 }
 pub fn new_shield() -> Shield { Shield { count: 0, is_on: false, sees_documents: false, coming: 0 } }
 
-pub fn start(a: glub.App) needs { std.Unsafe, win.Win } { if is_on(a) { load(a) } }
-pub fn on_timer(a: glub.App) needs { std.Unsafe, win.Win } { if is_on(a) { load(a) } }
-fn is_on(a: glub.App) -> bool { glub.peek(a) { c => c.blocking.on } }
-fn engine_of(a: glub.App) -> u64 { glub.peek(a) { c => c.blocking.engine } }
+pub fn start(a: hound.App) needs { std.Unsafe, win.Win } { if is_on(a) { load(a) } }
+pub fn on_timer(a: hound.App) needs { std.Unsafe, win.Win } { if is_on(a) { load(a) } }
+fn is_on(a: hound.App) -> bool { hound.peek(a) { c => c.blocking.on } }
+fn engine_of(a: hound.App) -> u64 { hound.peek(a) { c => c.blocking.engine } }
 
 // ---------- work on another thread ----------
 
@@ -119,12 +119,12 @@ fn tell(job: u64, window: u64, engine: u64, failure: Option<str>, is_done: bool)
 
 /// On another thread: read the lists that are here, unless an engine is already running on them, then fetch
 /// those that are missing or old.
-fn load(a: glub.App) needs { std.Unsafe, win.Win } {
+fn load(a: hound.App) needs { std.Unsafe, win.Win } {
     let reads = engine_of(a) == 0
     let _ = win.Win.set_timer(a.hwnd, TIMER, if reads { RETRY } else { CHECK_EVERY }, 0)
-    if glub.peek(a, { c => c.blocking.job != 0 }) { return }
-    let folder = glub.peek(a) { c => c.blocking.folder.clone() }
-    let lists = glub.peek(a) { c => c.blocking.lists.clone() }
+    if hound.peek(a, { c => c.blocking.job != 0 }) { return }
+    let folder = hound.peek(a) { c => c.blocking.folder.clone() }
+    let lists = hound.peek(a) { c => c.blocking.lists.clone() }
     let job = std.hot.box_new_shared(Job { folder, lists, window: a.hwnd, reads, engine: 0, failure: .None, is_done: false })
     let thread = win.Win.create_thread(0, 0, win.Win.on_blocking_work(), job, 0, 0)
     if thread == 0 {
@@ -132,12 +132,12 @@ fn load(a: glub.App) needs { std.Unsafe, win.Win } {
         return
     }
     let _ = win.Win.close_handle(thread)
-    glub.edit(a) { mut c =>
+    hound.edit(a) { mut c =>
         c.blocking.job = job
         c.blocking.reading = reads
     }
 }
-@c_fn("glub_blocking_work")
+@c_fn("hound_blocking_work")
 pub fn work(job: u64) -> u32 {
     provide { std.Unsafe, win.Win } {
         let j = take(job)
@@ -171,8 +171,8 @@ pub fn work(job: u64) -> u32 {
     }
 }
 
-pub fn on_news(a: glub.App) needs { std.Unsafe, win.Win } {
-    let job = glub.peek(a) { c => c.blocking.job }
+pub fn on_news(a: hound.App) needs { std.Unsafe, win.Win } {
+    let job = hound.peek(a) { c => c.blocking.job }
     // Two messages can be about news that was taken out together.
     if job == 0 { return }
     let j = take(job)
@@ -184,32 +184,32 @@ pub fn on_news(a: glub.App) needs { std.Unsafe, win.Win } {
     std.hot.box_put<Job>(job, move j)
     if is_done {
         std.hot.box_drop<Job>(job)
-        glub.edit(a) { mut c => c.blocking.job = 0 }
+        hound.edit(a) { mut c => c.blocking.job = 0 }
     }
     if !is_on(a) {
         if engine != 0 { std.hot.box_drop<filters.Engine>(engine) }
     } else if engine != 0 || failure.is_some() {
         use_engine(a, engine)
-        glub.edit(a) { mut c =>
+        hound.edit(a) { mut c =>
             c.blocking.failure = failure.clone()
             c.blocking.reading = false
         }
-        let reload = glub.edit(a) { mut c => std.mem.replace(mut c.blocking.reload_when_ready, false) }
+        let reload = hound.edit(a) { mut c => std.mem.replace(mut c.blocking.reload_when_ready, false) }
         apply(a, reload)
     }
     // Switched off and on again while the thread was working: its answer was thrown away.
-    let is_waiting = glub.peek(a) { c => c.blocking.on && c.blocking.engine == 0 && c.blocking.failure.is_none() }
+    let is_waiting = hound.peek(a) { c => c.blocking.on && c.blocking.engine == 0 && c.blocking.failure.is_none() }
     if is_done && is_waiting { load(a) }
 }
-fn use_engine(a: glub.App, engine: u64) {
-    let old = glub.edit(a) { mut c => std.mem.replace(mut c.blocking.engine, engine) }
+fn use_engine(a: hound.App, engine: u64) {
+    let old = hound.edit(a) { mut c => std.mem.replace(mut c.blocking.engine, engine) }
     if old != 0 { std.hot.box_drop<filters.Engine>(old) }
 }
-/// Pages that open while Glub starts wait for the lists on this PC, but never for a download.
-fn finish_reading(a: glub.App) needs { std.Unsafe, win.Win } {
+/// Pages that open while Bloodhound starts wait for the lists on this PC, but never for a download.
+fn finish_reading(a: hound.App) needs { std.Unsafe, win.Win } {
     let start = win.Win.now()
-    while glub.peek(a, { c => c.blocking.reading }) && win.Win.now() - start < 1000 {
-        let job = glub.peek(a) { c => c.blocking.job }
+    while hound.peek(a, { c => c.blocking.reading }) && win.Win.now() - start < 1000 {
+        let job = hound.peek(a) { c => c.blocking.job }
         let j = take(job)
         let is_there = j.engine != 0 || j.failure.is_some() || j.is_done
         std.hot.box_put<Job>(job, move j)
@@ -219,26 +219,26 @@ fn finish_reading(a: glub.App) needs { std.Unsafe, win.Win } {
         }
         win.Win.sleep(1)
     }
-    glub.edit(a) { mut c => c.blocking.reading = false }
+    hound.edit(a) { mut c => c.blocking.reading = false }
 }
 /// The thread may still be at a download. It ends with the process.
-pub fn let_go(a: glub.App) { use_engine(a, 0) }
+pub fn let_go(a: hound.App) { use_engine(a, 0) }
 
 /// Make every page and the interface follow a change.
-fn apply(a: glub.App, reload: bool) needs { std.Unsafe, win.Win } {
+fn apply(a: hound.App, reload: bool) needs { std.Unsafe, win.Win } {
     for id in view.ids(a) {
-        if id == glub.SHELL { continue }
+        if id == hound.SHELL { continue }
         let .Some(v) = view.find(a, id) else { continue }
         intercept(a, v)
         if reload && view.is_visible(a, id) && host(page.url(v)).is_some() { let _ = com.call(v.wv, slot.WV_RELOAD) }
     }
-    glub.tell(a, .BlockingChanged)
+    hound.tell(a, .BlockingChanged)
 }
 
 // ---------- pages ----------
 
 /// Called once for every page. Without blocking a page still has to open, so nothing here is an error.
-pub fn watch(a: glub.App, v: view.View) needs { std.Unsafe, win.Win } {
+pub fn watch(a: hound.App, v: view.View) needs { std.Unsafe, win.Win } {
     finish_reading(a)
     let _ = com.on(a, v.wv, slot.WV_ADD_WEB_RESOURCE_REQUESTED, slot.ID_WEB_RESOURCE_REQUESTED_EVENT_HANDLER, .Event { on: .Requested, id: v.id })
     // Only frames inside a page. The page's own navigation is a different event.
@@ -246,7 +246,7 @@ pub fn watch(a: glub.App, v: view.View) needs { std.Unsafe, win.Win } {
     intercept(a, v)
 }
 /// Requests take a detour through this process only while there is something to check them against.
-fn intercept(a: glub.App, v: view.View) needs { std.Unsafe, win.Win } {
+fn intercept(a: hound.App, v: view.View) needs { std.Unsafe, win.Win } {
     let on = is_on(a) && engine_of(a) != 0
     let was = view.peek(a, v.id, on) { s => s.shield.is_on }
     if on == was { return }
@@ -254,7 +254,7 @@ fn intercept(a: glub.App, v: view.View) needs { std.Unsafe, win.Win } {
     for kind in KINDS { let _ = filter(v, "*", kind, on) }
     see_documents(a, v, on)
 }
-fn see_documents(a: glub.App, v: view.View, on: bool) needs { std.Unsafe, win.Win } {
+fn see_documents(a: hound.App, v: view.View, on: bool) needs { std.Unsafe, win.Win } {
     let was = view.peek(a, v.id, on) { s => s.shield.sees_documents }
     if on == was { return }
     view.edit(a, v.id) { mut s => s.shield.sees_documents = on }
@@ -277,7 +277,7 @@ fn filter(v: view.View, url: str, kind: u64, on: bool) -> bool needs { std.Unsaf
 }
 
 /// A page asks for something.
-pub fn on_request(a: glub.App, id: u32, args: u64) -> i32 needs { std.Unsafe, win.Win } {
+pub fn on_request(a: hound.App, id: u32, args: u64) -> i32 needs { std.Unsafe, win.Win } {
     let .Some(v) = view.find(a, id) else { return 0 }
     let kind = com.number(args, slot.RESARGS_RESOURCE_CONTEXT) & 0xFFFF_FFFF
     let name = kind_name(kind)
@@ -294,7 +294,7 @@ pub fn on_request(a: glub.App, id: u32, args: u64) -> i32 needs { std.Unsafe, wi
     let from = if kind == SCRIPT { referer(request) } else { "" }
     if blocks(a, v, url, from, name) { refuse(a, args) } else { 0 }
 }
-fn refuse(a: glub.App, args: u64) -> i32 needs { std.Unsafe, win.Win } { view.respond(a, args, 0, 403, "Blocked by Glub", "") }
+fn refuse(a: hound.App, args: u64) -> i32 needs { std.Unsafe, win.Win } { view.respond(a, args, 0, 403, "Blocked by Bloodhound", "") }
 fn referer(request: u64) -> str needs { std.Unsafe, win.Win } {
     let headers = com.object(request, slot.REQ_HEADERS)
     let text = header(headers, "Referer")
@@ -315,14 +315,14 @@ fn header(headers: u64, name: str) -> str needs { std.Unsafe, win.Win } {
 }
 /// A frame inside a page is about to open an address. The engine does not wait for what is said here, and often shows
 /// the frame although it was cancelled. So `on_request` answers its request too, which the engine does wait for.
-pub fn on_frame(a: glub.App, id: u32, args: u64) -> i32 needs { std.Unsafe, win.Win } {
+pub fn on_frame(a: hound.App, id: u32, args: u64) -> i32 needs { std.Unsafe, win.Win } {
     let .Some(v) = view.find(a, id) else { return 0 }
     let url = com.text(args, slot.NAVARGS_URI)
     if !blocks(a, v, url, "", "subdocument") { return 0 }
     com.set(args, slot.NAVARGS_SET_CANCEL, true)
 }
 /// The page itself goes somewhere. The user may be opening the very address that a frame may not show.
-pub fn on_navigating(a: glub.App, id: u32, args: u64) needs { std.Unsafe, win.Win } {
+pub fn on_navigating(a: hound.App, id: u32, args: u64) needs { std.Unsafe, win.Win } {
     let .Some(v) = view.find(a, id) else { return }
     let n = com.number(args, slot.NAVARGS_NAVIGATION_ID)
     view.edit(a, id) { mut s => s.shield.coming = n }
@@ -331,9 +331,9 @@ pub fn on_navigating(a: glub.App, id: u32, args: u64) needs { std.Unsafe, win.Wi
     com.release(headers)
     see_documents(a, v, !is_form && is_on_page(a, id))
 }
-fn is_on_page(a: glub.App, id: u32) -> bool { view.peek(a, id, false) { s => s.shield.is_on } }
+fn is_on_page(a: hound.App, id: u32) -> bool { view.peek(a, id, false) { s => s.shield.is_on } }
 /// Another page has other requests. From now on every document is one of a frame in it.
-pub fn on_loading(a: glub.App, id: u32) needs { std.Unsafe, win.Win } {
+pub fn on_loading(a: hound.App, id: u32) needs { std.Unsafe, win.Win } {
     view.edit(a, id) { mut s =>
         s.shield.count = 0
         s.shield.coming = 0
@@ -341,7 +341,7 @@ pub fn on_loading(a: glub.App, id: u32) needs { std.Unsafe, win.Win } {
     if view.find(a, id) is .Some(v) { see_documents(a, v, is_on_page(a, id)) }
 }
 /// It went nowhere: a download, or an answer without a page.
-pub fn on_navigated(a: glub.App, id: u32, args: u64) needs { std.Unsafe, win.Win } {
+pub fn on_navigated(a: hound.App, id: u32, args: u64) needs { std.Unsafe, win.Win } {
     let n = com.number(args, slot.DONEARGS_NAVIGATION_ID)
     let is_last = view.peek(a, id, false) { s => s.shield.coming == n }
     if !is_last { return }
@@ -349,24 +349,24 @@ pub fn on_navigated(a: glub.App, id: u32, args: u64) needs { std.Unsafe, win.Win
     if view.find(a, id) is .Some(v) { see_documents(a, v, is_on_page(a, id)) }
 }
 
-fn blocks(a: glub.App, v: view.View, url: str, from: str, kind: str) -> bool needs { std.Unsafe, win.Win } {
+fn blocks(a: hound.App, v: view.View, url: str, from: str, kind: str) -> bool needs { std.Unsafe, win.Win } {
     let hit = is_listed(a, v, url, from, kind)
     if hit { view.edit(a, v.id) { mut s => s.shield.count += 1 } }
     hit
 }
-fn is_listed(a: glub.App, v: view.View, url: str, from: str, kind: str) -> bool needs { std.Unsafe, win.Win } {
+fn is_listed(a: hound.App, v: view.View, url: str, from: str, kind: str) -> bool needs { std.Unsafe, win.Win } {
     let at = page.url(v)
     let engine = engine_of(a)
     if engine == 0 || !applies_to(a, v.id, at) { return false }
     let is_from = host(from).is_some()
     std.hot.with_box<filters.Engine, bool>(engine) { e => e.blocks(url, if is_from { from } else { at }, kind) }
 }
-fn applies_to(a: glub.App, id: u32, url: str) -> bool {
+fn applies_to(a: hound.App, id: u32, url: str) -> bool {
     let .Some(name) = host(url) else { return false }
     is_on(a) && !is_excepted(a, view.private_of(a, id), name)
 }
-fn is_excepted(a: glub.App, private: Option<str>, name: str) -> bool {
-    glub.peek(a) { c =>
+fn is_excepted(a: hound.App, private: Option<str>, name: str) -> bool {
+    hound.peek(a) { c =>
         if private is .Some(p) { c.blocking.private_name == p && c.blocking.private_sites.any({ s => covers(s, name) }) }
         else { c.blocking.sites.any({ s => covers(s, name) }) }
     }
@@ -374,7 +374,7 @@ fn is_excepted(a: glub.App, private: Option<str>, name: str) -> bool {
 
 /// Styles that hide the boxes blocked ads leave behind. A frame says hello once, then names the classes and ids
 /// it uses, because the lists have far too many rules to send them all.
-pub fn style(a: glub.App, v: view.View, w: page.World, m: std.json.Value) needs { std.Unsafe, win.Win } {
+pub fn style(a: hound.App, v: view.View, w: page.World, m: std.json.Value) needs { std.Unsafe, win.Win } {
     let url = js.str(m, "url")
     // The page is new when it says hello, and the view may not have its address yet.
     let at = if js.is(m, "top", true) { url.clone() } else { page.url(v) }
@@ -392,7 +392,7 @@ pub fn style(a: glub.App, v: view.View, w: page.World, m: std.json.Value) needs 
         css.push(s)
         css.push("{display:none!important}")
     }
-    page.tell(a, v, w, "__glubHide(${js.quote(css)},${hidden.asks})")
+    page.tell(a, v, w, "__houndHide(${js.quote(css)},${hidden.asks})")
 }
 fn names_in(m: std.json.Value, key: str) -> Vec<str> {
     let out: Vec<str> = []
@@ -403,85 +403,85 @@ fn names_in(m: std.json.Value, key: str) -> Vec<str> {
 
 // ---------- the interface ----------
 
-fn status(a: glub.App) -> site.Status {
-    glub.peek(a) { c =>
+fn status(a: hound.App) -> site.Status {
+    hound.peek(a) { c =>
         let b = c.blocking
         if !b.on { .Off } else if b.engine != 0 { .Ready } else if b.failure.is_some() { .Failed } else { .Loading }
     }
 }
-pub fn snapshot(a: glub.App, private: bool) -> site.Blocking needs { win.Win } {
+pub fn snapshot(a: hound.App, private: bool) -> site.Blocking needs { win.Win } {
     let status = status(a)
-    let message = if status == .Failed { glub.peek(a) { c => c.blocking.failure.clone() } ?? "" } else { "" }
+    let message = if status == .Failed { hound.peek(a) { c => c.blocking.failure.clone() } ?? "" } else { "" }
     let updated_at: Option<i64> = .None
-    for f in list_files(glub.peek(a, { c => c.blocking.folder.clone() })) {
+    for f in list_files(hound.peek(a, { c => c.blocking.folder.clone() })) {
         if files.changed_at(f) is .Some(t) { updated_at = .Some(std.num.max(t.to_i64(), updated_at ?? 0)) }
     }
     // Private mode does not show which sites normal mode visits.
-    let sites: Vec<str> = if private { [] } else { glub.peek(a) { c => c.blocking.sites.clone() } }
+    let sites: Vec<str> = if private { [] } else { hound.peek(a) { c => c.blocking.sites.clone() } }
     site.Blocking { is_on: is_on(a), status, message, updated_at, sites }
 }
 /// None for pages that are not websites.
-pub fn site_snapshot(a: glub.App, v: view.View) -> Option<site.Protection> needs { std.Unsafe, win.Win } {
+pub fn site_snapshot(a: hound.App, v: view.View) -> Option<site.Protection> needs { std.Unsafe, win.Win } {
     let .Some(name) = host(page.url(v)) else { return .None }
     let blocked = view.peek(a, v.id, 0) { s => s.shield.count }
     .Some(site.Protection { site: address.without_www(name), blocked: blocked.to_u64(), is_on: !is_excepted(a, view.private_of(a, v.id), name), status: status(a) })
 }
 
-pub fn set_on(a: glub.App, on: bool) -> bool needs { std.Unsafe, win.Win } {
+pub fn set_on(a: hound.App, on: bool) -> bool needs { std.Unsafe, win.Win } {
     if is_on(a) == on { return true }
-    if !save(a, on, glub.peek(a, { c => c.blocking.sites.clone() })) { return false }
+    if !save(a, on, hound.peek(a, { c => c.blocking.sites.clone() })) { return false }
     use_engine(a, 0)
-    glub.edit(a) { mut c =>
+    hound.edit(a) { mut c =>
         c.blocking.on = on
         c.blocking.failure = .None
         c.blocking.reload_when_ready = on
     }
     if on {
         load(a)
-        glub.tell(a, .BlockingChanged)
+        hound.tell(a, .BlockingChanged)
     } else { apply(a, true) }
     true
 }
 /// Turn blocking on or off for the site a page shows, and reload that page and the visible ones of the site.
-pub fn set_site(a: glub.App, v: view.View, on: bool) -> bool needs { std.Unsafe, win.Win } {
+pub fn set_site(a: hound.App, v: view.View, on: bool) -> bool needs { std.Unsafe, win.Win } {
     let .Some(name) = host(page.url(v)) else { return false }
     let private = view.private_of(a, v.id)
     if private is .Some(p) {
-        glub.edit(a) { mut c =>
+        hound.edit(a) { mut c =>
             let before = if c.blocking.private_name == p { c.blocking.private_sites.clone() } else { Vec.new<str>() }
             c.blocking.private_name = p.clone()
             c.blocking.private_sites = changed(before, name, on)
         }
     } else {
-        let after = changed(glub.peek(a, { c => c.blocking.sites.clone() }), name, on)
+        let after = changed(hound.peek(a, { c => c.blocking.sites.clone() }), name, on)
         if !save(a, is_on(a), after) { return false }
-        glub.edit(a) { mut c => c.blocking.sites = after.clone() }
+        hound.edit(a) { mut c => c.blocking.sites = after.clone() }
     }
     reload_site(a, private, address.without_www(name), v.id)
     true
 }
 /// Remove a site from the list in Settings.
-pub fn forget_site(a: glub.App, name: str) -> bool needs { std.Unsafe, win.Win } {
-    let sites = glub.peek(a) { c => c.blocking.sites.clone() }
+pub fn forget_site(a: hound.App, name: str) -> bool needs { std.Unsafe, win.Win } {
+    let sites = hound.peek(a) { c => c.blocking.sites.clone() }
     if !sites.contains(name) { return false }
     let after: Vec<str> = [s.clone() for s in sites if s != name]
     if !save(a, is_on(a), after) { return false }
-    glub.edit(a) { mut c => c.blocking.sites = after.clone() }
+    hound.edit(a) { mut c => c.blocking.sites = after.clone() }
     reload_site(a, .None, name, 0)
     true
 }
-fn save(a: glub.App, on: bool, sites: Vec<str>) -> bool needs { win.Win } {
+fn save(a: hound.App, on: bool, sites: Vec<str>) -> bool needs { win.Win } {
     let text = js.list([js.quote(s) for s in sites])
-    glub.files_of(a).save_blocking(on, text)
+    hound.files_of(a).save_blocking(on, text)
 }
 /// Pages in the background keep playing. `chosen` is the one the user changed, perhaps from the overview.
-fn reload_site(a: glub.App, private: Option<str>, name: str, chosen: u32) needs { std.Unsafe, win.Win } {
+fn reload_site(a: hound.App, private: Option<str>, name: str, chosen: u32) needs { std.Unsafe, win.Win } {
     for id in view.ids(a) {
-        if id == glub.SHELL || (!view.is_visible(a, id) && id != chosen) || view.private_of(a, id) != private { continue }
+        if id == hound.SHELL || (!view.is_visible(a, id) && id != chosen) || view.private_of(a, id) != private { continue }
         let .Some(v) = view.find(a, id) else { continue }
         if host(page.url(v)) is .Some(h) { if covers(name, h) { let _ = com.call(v.wv, slot.WV_RELOAD) } }
     }
-    glub.tell(a, .BlockingChanged)
+    hound.tell(a, .BlockingChanged)
 }
 
 // ---------- sites ----------

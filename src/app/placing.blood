@@ -73,7 +73,7 @@ pub fn film(window: u64, on: bool) needs { win.Win } {
 }
 
 /// Returns how large the window is then, or None when there was nothing to do.
-pub fn act(a: glub.App, what: placement.Step) -> Option<[i64; 2]> needs { win.Win } {
+pub fn act(a: hound.App, what: placement.Step) -> Option<[i64; 2]> needs { win.Win } {
     let hwnd = a.hwnd
     let zoomed = win.Win.is_zoomed(hwnd) != 0
     if what == .Start {
@@ -83,7 +83,7 @@ pub fn act(a: glub.App, what: placement.Step) -> Option<[i64; 2]> needs { win.Wi
         keep(a, .Some(Placing { rect, placement, zoomed, across: .None, down: .None }))
         return .Some(size(hwnd))
     }
-    let .Some(p) = glub.peek(a) { c => c.placing } else { return .None }
+    let .Some(p) = hound.peek(a) { c => c.placing } else { return .None }
     let .Some(monitor) = monitors.of(hwnd) else { return .None }
     let work = monitor.work
     let step = STEP * monitor.dpi / 96
@@ -162,7 +162,7 @@ pub fn act(a: glub.App, what: placement.Step) -> Option<[i64; 2]> needs { win.Wi
 }
 fn is_across(way: trail.Way) -> bool { way == .Left || way == .Right }
 fn signed(step: i32, way: trail.Way) -> i32 { if way == .Left || way == .Up { -step } else { step } }
-fn keep(a: glub.App, p: Option<Placing>) { glub.edit(a) { mut c => c.placing = p } }
+fn keep(a: hound.App, p: Option<Placing>) { hound.edit(a) { mut c => c.placing = p } }
 
 /// As large as it looks, so without the scaling.
 fn size(hwnd: u64) -> [i64; 2] needs { win.Win } {

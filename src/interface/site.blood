@@ -7,7 +7,7 @@ namespace site
 
 @derive(Copy, Eq)
 pub enum Permission { Camera, Microphone, Location, Notifications, Clipboard, Downloads, Fonts, Midi, Windows, Files }
-/// What Glub can remember an answer to, in the order of the panel. Files are not here: every file is asked for anew.
+/// What Bloodhound can remember an answer to, in the order of the panel. Files are not here: every file is asked for anew.
 pub const REMEMBERED: [Permission; 9] = [
     .Camera, .Microphone, .Location, .Notifications, .Clipboard, .Downloads, .Fonts, .Midi, .Windows
 ]
@@ -40,7 +40,7 @@ pub fn Permission.words(p: Permission) -> Words {
 pub enum Decision { Ask, Allow, Block }
 /// The choices of a list in the panel.
 pub const DECISIONS: [Decision; 3] = [.Ask, .Allow, .Block]
-/// An answer that Glub was told to remember.
+/// An answer that Bloodhound was told to remember.
 @derive(Eq)
 pub struct Remembered { origin: str, permission: Permission, is_allowed: bool }
 pub fn Decision.label(d: Decision) -> str { match d { .Ask => "Ask", .Allow => "Allow", .Block => "Block" } }
@@ -215,5 +215,5 @@ pub fn Controls.about(c: Controls) -> str {
 }
 /// What to say at the bottom after a change. Empty: the list itself shows it.
 pub fn after_switch(ok: bool) -> str { if ok { "Changed. The page reloads." } else { "This could not be changed." } }
-pub fn after_reset(ok: bool) -> str { if ok { "Glub asks again for everything." } else { "Could not change that." } }
+pub fn after_reset(ok: bool) -> str { if ok { "Bloodhound asks again for everything." } else { "Could not change that." } }
 pub fn after_choice(ok: bool) -> str { if ok { "" } else { "Could not change that." } }

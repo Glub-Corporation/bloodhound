@@ -161,13 +161,13 @@ pub fn draw(mut v: ui.View<face.Msg>, s: face.State) {
                 permissions(mut v, s, c, wide)
             } else if p.is_none() {
                 v.row("loading", ui.Box { min_h: 288.0, align: .Center, justify: .Center }) { mut v =>
-                    v.text("text", site.LOADING, v.style(kit.words(l.muted, kit.NORMAL, 19.5)))
+                    v.text("text", site.LOADING, v.style(kit.words(l, l.muted, kit.NORMAL, 19.5)))
                 }
             }
             if s.site.notice != "" {
                 let pad = ui.Insets { left: 16.0, top: 0.0, right: 16.0, bottom: 9.6 }
                 v.col("notice", ui.Box { align: .Center, pad }) { mut v =>
-                    kit.block(mut v, "text", s.site.notice, kit.words(l.muted, kit.TINY, 16.5), wide - 34.0)
+                    kit.block(mut v, "text", s.site.notice, kit.words(l, l.muted, kit.TINY, 16.5), wide - 34.0)
                     v.describe_live_polite()
                 }
             }
@@ -181,8 +181,8 @@ fn header(mut v: ui.View<face.Msg>, c: Option<site.Controls>, p: Option<site.Pro
     let base = theme.mix(kit.bar_ground(l), l.accent, 0.09)
     let bg = theme.mix(base, l.accent, 0.08)
     let box = v.style(ui.Style { bg: .Some(kit.color(bg)), border: .Some(kit.over(bg, l.accent, 0.26)), border_w: 1.0
-        radius: 11.2 })
-    let name = kit.words(l.text, kit.LARGE, 19.2)
+        radius: l.round(11.2) })
+    let name = kit.words(l, l.text, kit.LARGE, 19.2)
     let text = kit.cut(mut v, site.heading(c, p), name.font, wide - 34.0 - 48.8)
     v.row("name", ui.Box { gap: 12.0, align: .Center, pad: ui.Insets.xy(16.0, 9.3) }) { mut v =>
         v.row("mark", ui.Box { w: .Fixed { pt: 36.8 }, h: .Fixed { pt: 36.8 }, align: .Center, justify: .Center
@@ -190,7 +190,7 @@ fn header(mut v: ui.View<face.Msg>, c: Option<site.Controls>, p: Option<site.Pro
             shield(mut v, site.is_safe(c, p), l)
         }
         v.col("words", ui.Box { w: .Hug, gap: 1.3 }) { mut v =>
-            kit.heading(mut v, "kicker", site.kicker(c), l.muted, 0.0, 0.65)
+            kit.heading(mut v, l, "kicker", site.kicker(c), l.muted, 0.0, 0.65)
             v.text("title", text, v.style(name))
             v.describe_heading()
         }
@@ -202,10 +202,10 @@ fn shield(mut v: ui.View<face.Msg>, is_on: bool, l: theme.Look) {
 }
 /// A name with a line under it.
 fn two_lines(mut v: ui.View<face.Msg>, title: str, about: str, room: f32, l: theme.Look) {
-    let quiet = kit.words(l.muted, kit.SMALL, 18.0)
+    let quiet = kit.words(l, l.muted, kit.SMALL, 18.0)
     let text = kit.cut(mut v, about, quiet.font, room)
     v.col("words", ui.Box { gap: 1.6 }) { mut v =>
-        v.text("title", title, v.style(kit.words(l.text, kit.NORMAL, 19.5, ui.FACE_BOLD)))
+        v.text("title", title, v.style(kit.words(l, l.text, kit.NORMAL, 19.5, ui.FACE_BOLD)))
         v.text("about", text, v.style(quiet))
     }
 }
@@ -230,7 +230,7 @@ fn protection(mut v: ui.View<face.Msg>, p: site.Protection, l: theme.Look) {
 fn connection(mut v: ui.View<face.Msg>, c: site.Controls, wide: f32, l: theme.Look) {
     let bg = theme.mix(ground(l, 0.22), l.deep, 0.76)
     let box = v.style(ui.Style { bg: .Some(kit.color(bg)), border: .Some(kit.border_on(bg, l)), border_w: 1.0
-        radius: kit.RADIUS_MD })
+        radius: l.round(kit.RADIUS_MD) })
     v.col("around", ui.Box { pad: ui.Insets { left: 16.0, top: 16.0, right: 16.0, bottom: 0.0 } }) { mut v =>
         v.row("connection", ui.Box { gap: 12.0, align: .Center, style: box, pad: ui.Insets.all(13.8) }) { mut v =>
             kit.symbol(mut v, "lock", "icon:lock-keyhole", 16.8, l.accent)
@@ -249,9 +249,9 @@ fn permissions(mut v: ui.View<face.Msg>, s: face.State, c: site.Controls, wide: 
             let room = wide - 34.0 - kit.bar_room(v, l) - if c.is_private { 0.0 } else { 115.0 }
             v.row("heading", ui.Box { gap: 16.0, align: .Start }) { mut v =>
                 v.col("words", ui.Box { gap: 2.4 }) { mut v =>
-                    v.text("title", site.PERMISSIONS, v.style(kit.words(l.text, kit.MEDIUM, 20.0)))
+                    v.text("title", site.PERMISSIONS, v.style(kit.words(l, l.text, kit.MEDIUM, 20.0)))
                     v.describe_heading()
-                    kit.block(mut v, "about", c.about(), kit.words(l.muted, kit.SMALL, 18.0), room)
+                    kit.block(mut v, "about", c.about(), kit.words(l, l.muted, kit.SMALL, 18.0), room)
                 }
                 if !c.is_private {
                     kit.button(mut v, "reset", site.RESET, .Light, l, .Site(.AskForAll), true, "icon:rotate-ccw")
@@ -301,7 +301,7 @@ fn row(mut v: ui.View<face.Msg>, s: face.State, one: site.Setting) {
     kit.row(mut v, w.label, w.label, .Ruled, has_keyboard, l, .Site(.Point(one.permission))) { mut v =>
         kit.round_icon(mut v, "icon", w.icon, l.accent, has_keyboard, l, 28.8, 14.4)
         v.col("words", ui.Box {}) { mut v =>
-            let bold = kit.words(l.text, kit.NORMAL, 19.5, ui.FACE_BOLD)
+            let bold = kit.words(l, l.text, kit.NORMAL, 19.5, ui.FACE_BOLD)
             let long = v.measure_text(w.label, bold.font)
             v.stack("title", ui.Box { w: .Hug, h: .Hug }) { mut v =>
                 v.text("in", w.label, v.style(bold))
@@ -310,7 +310,7 @@ fn row(mut v: ui.View<face.Msg>, s: face.State, one: site.Setting) {
                         fill: kit.over(kit.floor(l), l.accent, 0.72) })
                 }
             }
-            v.text("about", w.description, v.style(kit.words(l.muted, kit.TINY, 16.5)))
+            v.text("about", w.description, v.style(kit.words(l, l.muted, kit.TINY, 16.5)))
         }
         let at: u64 = match one.decision { .Ask => 0, .Allow => 1, .Block => 2 }
         // Its open list lies over the rows below, so the place for it stays as high as the field.
@@ -368,7 +368,7 @@ pub fn draw_request(mut v: ui.View<face.Msg>, s: face.State) {
     let look = kit.Panel { title: "Site permission request", icon: "", w: .Fixed { pt: wide }, radius: kit.RADIUS_MD
         bare: true }
     let bg = theme.mix(kit.panel_top(l), l.accent, 0.075)
-    let box = v.style(ui.Style { bg: .Some(kit.color(bg)), radius: 11.2 })
+    let box = v.style(ui.Style { bg: .Some(kit.color(bg)), radius: l.round(11.2) })
     // On the left, because a download shows itself on the right.
     kit.at_edge(mut v, "asks", .BottomLeft, 24.0) { mut v =>
         kit.panel(mut v, "card", look, l) { mut v =>
@@ -399,9 +399,9 @@ pub fn draw_request(mut v: ui.View<face.Msg>, s: face.State) {
 fn request_words(mut v: ui.View<face.Msg>, r: site.Request, waiting: u64, room: f32, l: theme.Look) {
     v.col("words", ui.Box { gap: 2.4 }) { mut v =>
         // The whole address, however long: its end says whose it is.
-        kit.block(mut v, "who", site.name(r.origin), kit.words(l.text, kit.NORMAL, 19.5, ui.FACE_BOLD), room)
+        kit.block(mut v, "who", site.name(r.origin), kit.words(l, l.text, kit.NORMAL, 19.5, ui.FACE_BOLD), room)
         let lines = r.lines(waiting)
-        for i in 0..lines.len() { kit.block(mut v, "line$i", lines[i], kit.words(l.muted, kit.SMALL, 18.0), room) }
+        for i in 0..lines.len() { kit.block(mut v, "line$i", lines[i], kit.words(l, l.muted, kit.SMALL, 18.0), room) }
     }
 }
 /// What the site in use may use to watch the person. Only while its page can be seen.
@@ -413,10 +413,10 @@ fn draw_sign(mut v: ui.View<face.Msg>, s: face.State) {
     let l = s.look
     let bg = theme.mix(l.ground, l.canvas, 0.88)
     let round = v.style(ui.Style { bg: .Some(kit.color(l.good)), radius: 3.35 })
-    let ring = ui.PaintRect { at: ui.Rect.new(-3.2, -3.2, 13.1, 13.1), fill: ui.Color.clear(), radius: 6.55, border_w: 3.2
+    let ring = ui.PaintRect { at: ui.Rect.new(-3.2, -3.2, 13.1, 13.1), fill: ui.Color.clear(), radius: l.round(6.55), border_w: 3.2
         border_color: kit.over(bg, l.good, 0.12) }
     let box = v.style(ui.Style { bg: .Some(kit.color(l.canvas, 0.88)), border: .Some(kit.over(bg, l.good, 0.28))
-        border_w: 1.0, radius: 13.0
+        border_w: 1.0, radius: l.round(13.0)
         shadow_blur: 28.0, shadow_dy: 8.0, shadow_alpha: 0.24 * l.depth, overlay: true, blocks_input: false })
     kit.at_edge(mut v, "watching", .TopRight, 12.0) { mut v =>
         v.row("sign", ui.Box { w: .Hug, gap: 5.6, align: .Center, style: box, pad: ui.Insets.xy(9.0, 6.6) }) { mut v =>

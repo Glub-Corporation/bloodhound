@@ -1,17 +1,17 @@
-/// Which keys belong to Glub and which belong to the page. `desk` decides what they do.
+/// Which keys belong to Bloodhound and which belong to the page. `desk` decides what they do.
 namespace keys
 
 @derive(Copy, Eq)
 pub enum Mode { Normal, Insert, Hints, CenterNavigator, TileDirection, TileOverview, MindMap, Passthrough }
 
-/// Whether this key is for Glub, and not for the surface that has the keyboard.
+/// Whether this key is for Bloodhound, and not for the surface that has the keyboard.
 pub fn shortcut(k: commands.Key, mode: Mode) -> bool {
     let lower = std.text.ascii_lower_str(k.name)
-    k.ctrl && (k.alt || k.shift) && lower == "m" || is_glub_key(k, lower, mode)
+    k.ctrl && (k.alt || k.shift) && lower == "m" || is_hound_key(k, lower, mode)
 }
 /// Shortcuts that work anywhere but only need catching while a page has the keyboard.
 pub fn page_shortcut(k: commands.Key) -> bool { k.ctrl && !k.alt && !k.meta && std.text.ascii_lower_str(k.name) == (if k.shift { "n" } else { "," }) }
-/// Moves the keyboard to a site's question. It is only Glub's while there is one.
+/// Moves the keyboard to a site's question. It is only Bloodhound's while there is one.
 pub fn permission_shortcut(k: commands.Key) -> bool { k.alt && !k.ctrl && !k.meta && !k.shift && (k.name == "p" || k.name == "P") }
 
 fn is_direction(key: str) -> bool {
@@ -22,7 +22,7 @@ fn is_direction(key: str) -> bool {
 }
 fn is_letter(key: str) -> bool { key.len() == 1 && std.text.is_ascii_alpha(key.byte(0)) }
 
-fn is_glub_key(k: commands.Key, lower: str, mode: Mode) -> bool {
+fn is_hound_key(k: commands.Key, lower: str, mode: Mode) -> bool {
     // Letters ignore case; named keys such as ArrowLeft keep their exact name.
     let key = if k.name.len() == 1 { lower.clone() } else { k.name.clone() }
 

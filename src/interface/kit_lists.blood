@@ -15,7 +15,7 @@ pub fn section<Msg>(mut v: ui.View<Msg>, id: str, title: str, about: str, first:
 fn open_section<Msg>(mut v: ui.View<Msg>, id: str, title: str, about: str, first: bool, wide: f32, l: theme.Look) -> ui.Group {
     if !first { rule(mut v, "above-$id", l) }
     let g = v.open_col(id, ui.Box { pad: ui.Insets.xy(24.0, 20.0) })
-    let name = v.style(words(l.text, LARGE, 24.0, ui.FACE_SEMIBOLD))
+    let name = v.style(words(l, l.text, LARGE, 24.0, ui.FACE_SEMIBOLD))
     v.text("title", title, name)
     v.describe_heading()
     if !about.is_empty() { para(mut v, "about", about, wide - 48.0, l) }
@@ -30,28 +30,28 @@ pub fn rule<Msg>(mut v: ui.View<Msg>, id: str, l: theme.Look) {
 /// A few sentences.
 pub fn para<Msg>(mut v: ui.View<Msg>, id: str, text: str, room: f32, l: theme.Look) {
     v.spacer("over-$id", .Fixed { pt: 0.0 }, .Fixed { pt: 4.0 })
-    block(mut v, id, text, words(l.muted, MEDIUM, 20.0), room)
+    block(mut v, id, text, words(l, l.muted, MEDIUM, 20.0), room)
 }
 /// A remark in small letters.
 pub fn note<Msg>(mut v: ui.View<Msg>, id: str, text: str, room: f32,
-    l: theme.Look) { block(mut v, id, text, words(l.muted, SMALL, 20.0), room) }
+    l: theme.Look) { block(mut v, id, text, words(l, l.muted, SMALL, 20.0), room) }
 /// One thing of a list of remarks, with a small ring before it.
 pub fn bullet<Msg>(mut v: ui.View<Msg>, id: str, text: str, room: f32, l: theme.Look) {
     let dot = v.style(ui.Style { border: .Some(color(l.accent)), border_w: 1.0, radius: 2.9 })
     v.row(id, ui.Box { gap: 8.6, pad: ui.Insets { left: 1.6, top: 8.8, right: 0.0, bottom: 0.0 } }) { mut v =>
         v.col("dot", ui.Box { w: .Hug, pad: ui.Insets { left: 0.0, top: 5.4, right: 0.0,
             bottom: 0.0 } }) { mut v => v.rect("in", ui.Box { w: .Fixed { pt: 5.8 }, h: .Fixed { pt: 5.8 }, style: dot }) }
-        block(mut v, "text", text, words(l.muted, SMALL, 18.6), room - 16.0)
+        block(mut v, "text", text, words(l, l.muted, SMALL, 18.6), room - 16.0)
     }
 }
 /// What came of something, in small letters. A screen reader says it when it changes.
 pub fn status<Msg>(mut v: ui.View<Msg>, id: str, text: str, room: f32, l: theme.Look) {
-    block(mut v, id, text, words(l.second, SMALL, 20.0), room)
+    block(mut v, id, text, words(l, l.second, SMALL, 20.0), room)
     v.describe_live_polite()
 }
 /// The small capitals over a group of rows. `text` is written as in a sentence.
-pub fn heading<Msg>(mut v: ui.View<Msg>, id: str, text: str, ink: u32, left: f32 = 0.0, apart: f32 = 0.9, size: f32 = TINY) {
-    let s = v.style(words(ink, size, 16.0, ui.FACE_BOLD))
+pub fn heading<Msg>(mut v: ui.View<Msg>, l: theme.Look, id: str, text: str, ink: u32, left: f32 = 0.0, apart: f32 = 0.9, size: f32 = TINY) {
+    let s = v.style(words(l, ink, size, 16.0, ui.FACE_BOLD))
     // Small capitals need air between them, and Blood spaces letters only on Android.
     v.row(id, ui.Box { w: .Hug, gap: apart, pad: ui.Insets { left, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
         let i: u64 = 0
@@ -76,8 +76,8 @@ pub fn answers<Msg>(mut v: ui.View<Msg>, id: str, l: theme.Look, body: |mut ui.V
 }
 /// Shown in the middle of a list that has nothing in it.
 pub fn empty<Msg>(mut v: ui.View<Msg>, id: str, icon: str, title: str, about: str, l: theme.Look, min_h: f32 = 224.0) {
-    let name = v.style(words(l.second, LARGE, 24.0, ui.FACE_BOLD))
-    let quiet = v.style(ui.Style { text_align: .Some(.Center), ..words(l.muted, SMALL, 18.0) })
+    let name = v.style(words(l, l.second, LARGE, 24.0, ui.FACE_BOLD))
+    let quiet = v.style(ui.Style { text_align: .Some(.Center), ..words(l, l.muted, SMALL, 18.0) })
     v.col(id, ui.Box { min_h, gap: 8.8, align: .Center, justify: .Center }) { mut v =>
         symbol(mut v, "icon", icon, 32.0, l.accent)
         v.decorative()
@@ -131,7 +131,7 @@ fn open_row<Msg>(mut v: ui.View<Msg>, id: str, name: str, kind: Row, selected: b
     // The ring is inside the row, because a list cuts off what is outside.
     let outlined = selected && kind is .Tree || l.seen.focus == v.scope_id().child(id)
     let wash = v.style(ui.Style {
-        bg: .Some(rest), hover_bg: .Some(if selected { s.wash } else { s.hover }), inherit_hover: true, radius: s.radius
+        bg: .Some(rest), hover_bg: .Some(if selected { s.wash } else { s.hover }), inherit_hover: true, radius: l.round(s.radius)
         border: .Some(if outlined { color(l.accent) } else { ui.Color.clear() }), border_w: if outlined { 2.0 } else { 0.0 }
     })
     let g = v.open_stack(id, ui.Box {})
@@ -142,7 +142,7 @@ fn open_row<Msg>(mut v: ui.View<Msg>, id: str, name: str, kind: Row, selected: b
         bottom: 0.0 } }) { mut v => v.rect("in", ui.Box { h: .Fill, style: wash }) }
     if selected && kind is .Pick {
         let edge = v.style(ui.Style { bg: .Some(color(l.accent)),
-            radii: .Some(ui.CornerRadii { tl: RADIUS_XS, tr: 0.0, br: 0.0, bl: RADIUS_XS }) })
+            radii: .Some(ui.CornerRadii { tl: l.round(RADIUS_XS), tr: 0.0, br: 0.0, bl: l.round(RADIUS_XS) }) })
         v.rect("edge", ui.Box { w: .Fixed { pt: 3.0 }, h: .Fill, style: edge })
     }
     if kind is .Ruled { v.col("low", ui.Box { h: .Fill, justify: .End }) { mut v => line_on(mut v, "under", floor(l), l, 0.075) } }
@@ -154,7 +154,7 @@ fn open_row_inside<Msg>(mut v: ui.View<Msg>, kind: Row, l: theme.Look) -> ui.Gro
 }
 /// The letter that goes to a `Lettered` row. It has the same width whether there is one or not.
 pub fn row_letter<Msg>(mut v: ui.View<Msg>, id: str, letter: str, selected: bool, l: theme.Look) {
-    let s = v.style(words(if selected { l.accent } else { theme.mix(floor(l), l.muted, 0.78) }, TINY, 16.0, FACE_KEYS))
+    let s = v.style(words(l, if selected { l.accent } else { theme.mix(floor(l), l.muted, 0.78) }, TINY, 16.0, FACE_KEYS))
     v.row(id, ui.Box { w: .Fixed { pt: 32.0 }, justify: .Center }) { mut v => v.text("letter", letter, s) }
 }
 /// The rows of a `Joined` or `Lettered` list, with the line behind their icons. `x` is where the line is, `min_h` how high
@@ -182,7 +182,7 @@ pub fn round_icon<Msg>(mut v: ui.View<Msg>, id: str, icon: str, ink: u32, select
         if picture.is_none() {
             v.canvas("icon", ui.Size { w: inside, h: inside }) { mut c, _ => icons.draw(mut c, icon, inside, color(ink), stroke) }
         } else {
-            let soft = v.style(ui.Style { radius: size * 0.375 })
+            let soft = v.style(ui.Style { radius: l.round(size * 0.375) })
             v.image_styled("picture", ui.Size { w: size * 0.75, h: size * 0.75 }, picture, soft)
         }
     }
@@ -215,7 +215,7 @@ fn halo<Msg>(mut v: ui.View<Msg>, size: f32, out: f32, ink: ui.Color, wide: f32)
 pub fn tray_icon<Msg>(mut v: ui.View<Msg>, id: str, icon: str, ink: u32, washed: bool, l: theme.Look) {
     let size: f32 = if washed { 35.2 } else { 37.6 }
     let s = v.style(if washed { ui.Style { bg: .Some(over(l.panel, ink, 0.11)),
-        radius: 11.2 } } else { ui.Style { bg: .Some(color(l.panel2)), border: .Some(border_on(l.panel2, l)), border_w: 1.0, radius: 12.0 } })
+        radius: l.round(11.2) } } else { ui.Style { bg: .Some(color(l.panel2)), border: .Some(border_on(l.panel2, l)), border_w: 1.0, radius: l.round(12.0) } })
     v.row(id, ui.Box { w: .Fixed { pt: size }, h: .Fixed { pt: size }, align: .Center, justify: .Center,
         style: s }) { mut v => symbol(mut v, "icon", icon, if washed { 16.0 } else { 17.6 }, ink) }
     v.decorative()
@@ -224,8 +224,8 @@ pub fn tray_icon<Msg>(mut v: ui.View<Msg>, id: str, icon: str, ink: u32, washed:
 /// the space between the two: 2.9 in Downloads, 0 in Page Control and under a field.
 pub fn row_words<Msg>(mut v: ui.View<Msg>, id: str, title: str, about: str, room: f32, l: theme.Look, apart: f32 = 2.9,
     face: u8 = ui.FACE_BOLD, underlined: bool = false) {
-    let bold = words(l.text, NORMAL, 19.5, face)
-    let quiet = words(l.muted, SMALL, 18.0)
+    let bold = words(l, l.text, NORMAL, 19.5, face)
+    let quiet = words(l, l.muted, SMALL, 18.0)
     let one = cut(mut v, title, bold.font, room)
     let two = cut(mut v, about, quiet.font, room)
     let wide = if underlined { v.measure_text(one, bold.font) } else { 0.0 }
@@ -250,18 +250,18 @@ pub fn state<Msg>(mut v: ui.View<Msg>, id: str, text: str, kind: State, l: theme
     let ink = match kind { .Open => l.good, .Landmark => l.mark, .Current => l.link, .Other => l.second }
     let edge = if kind is .Other { border(l) } else { over(base, ink, 0.4) }
     let s = v.style(ui.Style { bg: .Some(if kind is .Other { over(base, l.canvas, 0.72) } else { over(base, ink, 0.12) }),
-        border: .Some(edge), border_w: 1.0, radius: 10.8 })
-    let wide = state_width(mut v, text, kind)
+        border: .Some(edge), border_w: 1.0, radius: l.round(10.8) })
+    let wide = state_width(mut v, l, text, kind)
     v.row(id, ui.Box { w: .Fixed { pt: wide }, h: .Fixed { pt: 21.6 }, gap: 5.6, align: .Center, style: s, pad: ui.Insets.xy(8.7, 0.0) }) { mut v =>
         state_shape(mut v, kind, ink)
-        caps(mut v, "text", text, color(if kind is .Current { l.text } else { ink }), TINY, STATE_APART)
+        caps(mut v, l, "text", text, color(if kind is .Current { l.text } else { ink }), TINY, STATE_APART)
     }
 }
 const STATE_APART: f32 = 0.6
 /// How wide `state` is.
-pub fn state_width<Msg>(mut v: ui.View<Msg>, text: str, kind: State) -> f32 {
+pub fn state_width<Msg>(mut v: ui.View<Msg>, l: theme.Look, text: str, kind: State) -> f32 {
     let shape: f32 = match kind { .Current => 2.9, .Landmark => 9.5, _ => 7.2 }
-    17.4 + shape + 5.6 + caps_width(mut v, text, TINY, STATE_APART)
+    17.4 + shape + 5.6 + caps_width(mut v, l, text, TINY, STATE_APART)
 }
 /// The yellow diamond of a landmark. `size` is the length of a side.
 pub fn diamond<Msg>(mut v: ui.View<Msg>, id: str, rgb: u32, size: f32 = 7.0) {
@@ -287,8 +287,8 @@ fn state_shape<Msg>(mut v: ui.View<Msg>, kind: State, ink: u32) {
 /// How far something is, from 0 to 1.
 pub fn progress<Msg>(mut v: ui.View<Msg>, id: str, share: f32, ink: u32, l: theme.Look, high: f32 = 3.0) {
     let part = ui.clamp01(share)
-    let track = v.style(ui.Style { bg: .Some(color(l.panel3)), radius: high / 2.0, clip_children: true })
-    let full = v.style(ui.Style { bg: .Some(color(ink)), radius: high / 2.0 })
+    let track = v.style(ui.Style { bg: .Some(color(l.panel3)), radius: l.round(high / 2.0), clip_children: true })
+    let full = v.style(ui.Style { bg: .Some(color(ink)), radius: l.round(high / 2.0) })
     let g = v.open_grid(id, ui.Box { h: .Fixed { pt: high }, style: track },
         [ui.GridTrack.fr(std.num.max(part, 0.0001)), ui.GridTrack.fr(std.num.max(1.0 - part, 0.0001))])
     v.rect("done", ui.Box { h: .Fixed { pt: high }, style: full })
@@ -318,12 +318,12 @@ pub fn loading<Msg>(mut v: ui.View<Msg>, id: str, wide: f32, l: theme.Look) {
 /// The letters of a control, laid over it by whoever knows where it is.
 pub fn letters<Msg>(mut v: ui.View<Msg>, id: str, text: str, l: theme.Look, faded: bool = false) {
     let cap = v.style(ui.Style { opacity: if faded { labels.FADED } else { 1.0 }, bg: .Some(color(l.deep)), border: .Some(color(l.accent)),
-        border_w: 1.0, radius: RADIUS_XS
+        border_w: 1.0, radius: l.round(RADIUS_XS)
         // As a dialog has it, or the letters would be under it.
         overlay: true, blocks_input: false
         shadow_blur: 14.4, shadow_dy: 4.8, shadow_alpha: 0.5 * l.depth })
-    let ink = v.style(ui.Style { font: KEY_FONT, color: .Some(color(l.text)) })
-    let w = key_width(mut v, text)
+    let ink = v.style(ui.Style { font: key_font(l), color: .Some(color(l.text)) })
+    let w = key_width(mut v, l, text)
     v.row(id, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: 23.2 }, align: .Center, justify: .Center,
         style: cap }) { mut v => v.text("t", text, ink) }
     v.decorative()
@@ -365,25 +365,26 @@ fn open_floating<Msg>(mut v: ui.View<Msg>, id: str, kind: Float, w: ui.Sizing, l
         shadow_alpha: 0.24 * l.depth, overlay: true, blocks_input: true, fade_enter: true }
     let far = ui.Style { shadow_blur: 54.0, shadow_dy: 18.0, shadow_alpha: 0.42 * l.depth, ..near }
     let (s, gap, pad): (ui.Style, f32, ui.Insets) = match kind {
-        .Placing => (ui.Style { bg: .Some(color(l.canvas)), radius: RADIUS_MD, ..near }, 0.0, ui.Insets.all(1.0))
-        .Bar => (ui.Style { bg: .Some(color(l.deep)), radius: RADIUS_MD, ..far }, 0.0, ui.Insets.all(5.8))
+        .Placing => (ui.Style { bg: .Some(color(l.canvas)), radius: l.round(RADIUS_MD), ..near }, 0.0, ui.Insets.all(1.0))
+        .Bar => (ui.Style { bg: .Some(color(l.deep)), radius: l.round(RADIUS_MD), ..far }, 0.0, ui.Insets.all(5.8))
         .Tray => (ui.Style { bg: .Some(color(l.panel)), gradient: .Some(ui.Gradient { from: color(l.panel),
-            to: color(l.canvas), vertical: true }), radius: RADIUS_LG, clip_children: true, ..far }, 0.0, ui.Insets.all(1.0))
+            to: color(l.canvas), vertical: true }), radius: l.round(RADIUS_LG), clip_children: true, ..far }, 0.0, ui.Insets.all(1.0))
     }
     let box = v.style(s)
     v.open_row(id, ui.Box { w, gap, align: .Center, style: box, pad })
 }
 /// Which letters are on the page, and the key for the other ones: `groups` are a key and a name each, and `at` is the
-/// one that is there now. The colors are those of the letters, whatever the theme.
+/// one that is there now, in the color of its letters.
 pub fn hint_bar<Msg>(mut v: ui.View<Msg>, id: str, groups: [[str; 2]], at: u64, l: theme.Look) {
-    let quiet = v.style(words(l.second, SMALL, 18.0, ui.FACE_SEMIBOLD))
-    let quiet_key = v.style(words(l.second, SMALL, 18.0, ui.FACE_BOLD))
-    let dark = v.style(words(0x0b1420, SMALL, 18.0, ui.FACE_SEMIBOLD))
-    let dark_key = v.style(words(0x0b1420, SMALL, 18.0, ui.FACE_BOLD))
+    let quiet = v.style(words(l, l.second, SMALL, 18.0, ui.FACE_SEMIBOLD))
+    let quiet_key = v.style(words(l, l.second, SMALL, 18.0, ui.FACE_BOLD))
+    let look = l.letters(at == 0)
+    let dark = v.style(words(l, look.ink, SMALL, 18.0, ui.FACE_SEMIBOLD))
+    let dark_key = v.style(words(l, look.ink, SMALL, 18.0, ui.FACE_BOLD))
     floating(mut v, id, .Bar, .Hug, l) { mut v =>
         for i in 0..groups.len() {
             let here = i == at
-            let box = v.style(ui.Style { bg: .Some(if !here { ui.Color.clear() } else if i == 0 { color(0x8ec5ff) } else { color(0xffc94d) }), radius: RADIUS_SM })
+            let box = v.style(ui.Style { bg: .Some(if here { color(look.paper) } else { ui.Color.clear() }), radius: l.round(RADIUS_SM) })
             if i > 0 { v.row_at("between", i, ui.Box { w: .Hug, pad: ui.Insets.xy(5.6, 0.0) }) { mut v => key(mut v, "tab",
                 "Tab", l) } }
             v.row_ix(i, ui.Box { w: .Hug, gap: 7.4, style: box, pad: ui.Insets.xy(11.2, 5.6) }) { mut v =>

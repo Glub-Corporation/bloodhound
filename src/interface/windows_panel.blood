@@ -120,7 +120,7 @@ fn tile(mut v: ui.View<face.Msg>, s: face.State, i: u64, k: f32) {
         v.describe_label("${if t.is_active { "Active tile pane" } else { "Tile pane" }}: $title")
         v.describe(if is_selected { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
         if is_selected {
-            let dark = v.style(ui.Style { radius: 16.0 * k, shadow_blur: 54.0 * k, shadow_dy: 18.0 * k,
+            let dark = v.style(ui.Style { radius: l.round(16.0) * k, shadow_blur: 54.0 * k, shadow_dy: 18.0 * k,
                 shadow_alpha: 0.42 * l.depth })
             v.rect("shadow", ui.Box { w: .Fill, h: .Fill, style: dark })
             v.decorative()
@@ -133,7 +133,7 @@ fn tile(mut v: ui.View<face.Msg>, s: face.State, i: u64, k: f32) {
     }
 }
 fn around_selected(mut v: ui.View<face.Msg>, all: ui.Rect, k: f32, l: theme.Look) {
-    let round = 14.0 * k
+    let round = l.round(14.0) * k
     kit.glow(mut v, all, round, l.accent, [[54.0 * k, 0.22], [30.0 * k, 0.13]], 10.0 * k)
     kit.outline(mut v, all, 10.0 * k, 3.0 * k, round, kit.through(l.accent, 0.2))
     kit.outline(mut v, all, 7.0 * k, 4.0 * k, round, kit.color(l.accent))
@@ -142,7 +142,7 @@ fn around_selected(mut v: ui.View<face.Msg>, all: ui.Rect, k: f32, l: theme.Look
     kit.outline(mut v, all, -3.0 * k, k, round, kit.through(l.text, 0.38))
 }
 fn around_current(mut v: ui.View<face.Msg>, all: ui.Rect, k: f32, l: theme.Look) {
-    let round = 14.0 * k
+    let round = l.round(14.0) * k
     kit.glow(mut v, all, round, l.accent, [[34.0 * k, 0.21]], 5.0 * k)
     kit.outline(mut v, all, 5.0 * k, 3.0 * k, round, kit.through(l.accent, 0.46))
     kit.outline(mut v, all, 2.0 * k, 2.0 * k, round, kit.through(l.deep, 0.92))
@@ -151,7 +151,7 @@ fn around_current(mut v: ui.View<face.Msg>, all: ui.Rect, k: f32, l: theme.Look)
 // The line around the page, and what the page is, in its lower corner.
 fn frame(mut v: ui.View<face.Msg>, at: ui.Rect, is_current: bool, is_selected: bool, is_landmark: bool, k: f32,
     l: theme.Look) {
-    let round = 6.8 * k
+    let round = l.round(6.8) * k
     // The tiles that are neither in use nor selected step back a little.
     let dim: f64 = if is_selected { 0.0 } else if is_current { 0.04 } else { 0.16 }
     let line = theme.mix(l.second, 0, dim)
@@ -194,15 +194,15 @@ fn name(mut v: ui.View<face.Msg>, s: face.State, title: str, is_current: bool, i
     let at = 10.2 * k
     let size = kit.TINY * k
     let high = 26.5 * k
-    let words = ui.Font.sized(size, ui.FACE_BOLD)
-    let first = ui.Font.sized(size, kit.FACE_BLACK)
+    let words = kit.font(l, size, ui.FACE_BOLD)
+    let first = kit.font(l, size, kit.FACE_BLACK)
     let lead = if is_current { v.measure_text("Current · ", first) } else { 0.0 }
     let sign = if is_muted { 27.2 * k } else { 0.0 }
     let room = std.num.min(352.0 * k, wide - at * 2.0 - sign) - 17.4 * k - lead
     let shown = kit.cut(mut v, title, words, room)
     let box = v.style(ui.Style { bg: .Some(kit.through(l.canvas, 0.85)), border: .Some(kit.over(l.canvas, l.second, 0.18)),
         border_w: 1.0,
-        radius: kit.RADIUS_XS * k, shadow_blur: 12.0 * k, shadow_dy: 4.0 * k, shadow_alpha: 0.22 * l.depth })
+        radius: l.round(kit.RADIUS_XS) * k, shadow_blur: 12.0 * k, shadow_dy: 4.0 * k, shadow_alpha: 0.22 * l.depth })
     let ink = v.style(ui.Style { font: words, color: .Some(kit.color(l.text)) })
     let ink_first = v.style(ui.Style { font: first, color: .Some(kit.color(l.link)) })
     kit.placed(mut v, "name", ui.Rect.new(at, at, std.num.max(wide - at * 2.0, 1.0), high)) { mut v =>
@@ -214,7 +214,7 @@ fn name(mut v: ui.View<face.Msg>, s: face.State, title: str, is_current: bool, i
                 v.text("t", shown, ink)
             }
             if is_muted {
-                let sign_box = v.style(ui.Style { bg: .Some(kit.color(l.ground)), radius: 6.4 * k })
+                let sign_box = v.style(ui.Style { bg: .Some(kit.color(l.ground)), radius: l.round(6.4) * k })
                 v.row("muted", ui.Box { w: .Hug, pad: ui.Insets.all(4.0 * k), style: sign_box }) { mut v =>
                     kit.symbol(mut v, "icon", "icon:volume-x", 13.6 * k, l.text)
                 }
@@ -253,9 +253,9 @@ fn shape_of(wide: f32) -> Shape {
 }
 const NAME_APART: f32 = 0.75
 const WORD_GAP: f32 = 8.8
-fn command_width(mut v: ui.View<face.Msg>, c: hints.Command, is_first: bool) -> f32 {
-    let words = v.measure_text(c.does, ui.Font.sized(kit.SMALL, ui.FACE_REGULAR))
-    kit.key_width(mut v, c.keys) + WORD_GAP + words + 3.84 + if is_first { 0.0 } else { 6.08 }
+fn command_width(mut v: ui.View<face.Msg>, l: theme.Look, c: hints.Command, is_first: bool) -> f32 {
+    let words = v.measure_text(c.does, kit.font(l, kit.SMALL, ui.FACE_REGULAR))
+    kit.key_width(mut v, l, c.keys) + WORD_GAP + words + 3.84 + if is_first { 0.0 } else { 6.08 }
 }
 /// The bar of keys below an overview, in the middle of the lower edge. A press goes through it. `back` is its
 /// color: what is behind it is not blurred, so over cards with letters it has to cover them.
@@ -268,7 +268,7 @@ pub fn draw_bar(mut v: ui.View<face.Msg>, s: face.State, bar: hints.Bar, back: u
     let lines: Vec<Vec<u64>> = [[]]
     let used: f32 = 0.0
     for i in 0..bar.groups.len() {
-        let w = group_width(mut v, bar.groups[i], p) + if i > 0 { 1.0 + p.split_side * 2.0 } else { 0.0 }
+        let w = group_width(mut v, l, bar.groups[i], p) + if i > 0 { 1.0 + p.split_side * 2.0 } else { 0.0 }
         let last = lines.len() - 1
         if p.is_folding && !lines[last].is_empty() && used + p.gap + w > room {
             lines.push([i])
@@ -279,10 +279,10 @@ pub fn draw_bar(mut v: ui.View<face.Msg>, s: face.State, bar: hints.Bar, back: u
         }
     }
     let box = v.style(ui.Style { bg: .Some(back), border: .Some(kit.border(l)), border_w: 1.0,
-        radius: kit.RADIUS_MD, shadow_blur: 24.0, shadow_dy: 8.0, shadow_alpha: 0.24 * l.depth })
-    bars_panel.draw_hud(mut v, s)
+        radius: l.round(kit.RADIUS_MD), shadow_blur: 24.0, shadow_dy: 8.0, shadow_alpha: 0.24 * l.depth })
     v.col("keys", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .End,
         pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 16.0 + s.strip } }) { mut v =>
+        v.row("shown", ui.Box { justify: .End, pad: ui.Insets { left: 0.0, top: 0.0, right: 16.0, bottom: 10.0 } }) { mut v => bars_panel.draw_hud(mut v, s) }
         v.col("bar", ui.Box { w: if p.is_folding { .Fixed { pt: most } } else { .Hug }, gap: p.line_gap, align: .Center,
             style: box,
             pad: ui.Insets { left: p.pad.left + 1.0, top: p.pad.top + 1.0, right: p.pad.right + 1.0,
@@ -296,14 +296,14 @@ pub fn draw_bar(mut v: ui.View<face.Msg>, s: face.State, bar: hints.Bar, back: u
         v.describe_label("${bar.title} commands")
     }
 }
-fn group_width(mut v: ui.View<face.Msg>, g: hints.Group, p: Shape) -> f32 {
+fn group_width(mut v: ui.View<face.Msg>, l: theme.Look, g: hints.Group, p: Shape) -> f32 {
     let w = p.side * 2.0 + 11.2 * (g.commands.len() - 1).to_f32()
-    if p.has_names { w += kit.caps_width(mut v, g.label, kit.TINY, NAME_APART) + 4.48 + 11.2 }
-    for i in 0..g.commands.len() { w += command_width(mut v, g.commands[i], i == 0) }
+    if p.has_names { w += kit.caps_width(mut v, l, g.label, kit.TINY, NAME_APART) + 4.48 + 11.2 }
+    for i in 0..g.commands.len() { w += command_width(mut v, l, g.commands[i], i == 0) }
     w
 }
 fn section(mut v: ui.View<face.Msg>, g: hints.Group, at: u64, room: f32, p: Shape, l: theme.Look) {
-    let quiet = v.style(kit.plain(l.second, kit.SMALL))
+    let quiet = v.style(kit.plain(l, l.second, kit.SMALL))
     v.row_ix(at, ui.Box { w: .Hug, align: .Center }) { mut v =>
         let before: f32 = if at > 0 { 1.0 + p.split_side * 2.0 } else { 0.0 }
         if at > 0 {
@@ -318,10 +318,10 @@ fn section(mut v: ui.View<face.Msg>, g: hints.Group, at: u64, room: f32, p: Shap
         }
         // On a small window the keys of a group take more than one line. Its name counts as the first of them.
         let lines: Vec<Vec<u64>> = [[]]
-        let used = if p.has_names { kit.caps_width(mut v, g.label, kit.TINY, NAME_APART) + 4.48 } else { 0.0 }
+        let used = if p.has_names { kit.caps_width(mut v, l, g.label, kit.TINY, NAME_APART) + 4.48 } else { 0.0 }
         let inside = room - before - p.side * 2.0
         for i in 0..g.commands.len() {
-            let w = command_width(mut v, g.commands[i], i == 0)
+            let w = command_width(mut v, l, g.commands[i], i == 0)
             let last = lines.len() - 1
             if p.is_narrow && used > 0.0 && used + 11.2 + w > inside {
                 lines.push([i])
@@ -338,7 +338,7 @@ fn section(mut v: ui.View<face.Msg>, g: hints.Group, at: u64, room: f32, p: Shap
                     if n == 0 && p.has_names {
                         v.row("name", ui.Box { w: .Hug, pad: ui.Insets { left: 0.0, top: 0.0, right: 4.48,
                             bottom: 0.0 } }) { mut v =>
-                            kit.caps(mut v, "in", g.label, kit.color(l.muted), kit.TINY, NAME_APART)
+                            kit.caps(mut v, l, "in", g.label, kit.color(l.muted), kit.TINY, NAME_APART)
                         }
                     }
                     for i in lines[n] {

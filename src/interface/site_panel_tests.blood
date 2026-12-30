@@ -52,7 +52,7 @@ test "it says what the site may use, and changes it" {
 test "a list is changed with the keyboard, and with a press on its words" {
     let s = panel()
     let w = screen_tests.open(mut s)
-    let row = ui.Id.root().child("glub").child("site").child("middle").child("panel").child("permissions").child("list")
+    let row = ui.Id.root().child("hound").child("site").child("middle").child("panel").child("permissions").child("list")
         .child("area").child("rows").child("rows").child("all").child("Camera").child("Camera")
     let r = w.rect_of(row) ?? ui.Rect.zero()
     screen_tests.press_at(mut w, mut s, r.x + 60.0, r.y + 20.0)
@@ -65,7 +65,7 @@ test "the open list of a row lies over the rows below, also of the last one" {
         let s = panel()
         let w = screen_tests.open(mut s)
         let field = screen_tests.named(w, name)
-        let area = ui.Id.root().child("glub").child("site").child("middle").child("panel").child("permissions").child("list")
+        let area = ui.Id.root().child("hound").child("site").child("middle").child("panel").child("permissions").child("list")
             .child("area")
         // Going there with Tab scrolls to it.
         for _ in 0..12u64 { if !screen_tests.is_on(w, name) { screen_tests.tab(mut w, mut s) } }
@@ -270,7 +270,7 @@ test "a press on the question gives it the keyboard" {
     let s = at("$MEET/room")
     tell(mut s, [asked(1, MEET)])
     let w = screen_tests.open(mut s)
-    let card = w.rect_of(ui.Id.root().child("glub").child("asks").child("card")) ?? ui.Rect.zero()
+    let card = w.rect_of(ui.Id.root().child("hound").child("asks").child("card")) ?? ui.Rect.zero()
     screen_tests.press_at(mut w, mut s, card.x + 20.0, card.y + card.h - 60.0)
     assert s.is_answering && screen_tests.asked(mut s).is_empty()
 }
@@ -281,7 +281,7 @@ test "a very long name of a site is shown whole" {
     let w = screen_tests.open(mut s)
     let shown = screen_tests.text(w).replace(" ", "")
     assert shown.contains("$long.example.test")
-    let card = w.rect_of(ui.Id.root().child("glub").child("asks").child("card")) ?? ui.Rect.zero()
+    let card = w.rect_of(ui.Id.root().child("hound").child("asks").child("card")) ?? ui.Rect.zero()
     assert card.w <= 480.5
 }
 
@@ -290,7 +290,7 @@ test "a very long name of a site is shown whole" {
 test "the sign says what the site in use may use, only over its page" {
     let s = at("$MEET/room")
     remember(mut s, true)
-    let sign = ui.Id.root().child("glub").child("watching").child("sign")
+    let sign = ui.Id.root().child("hound").child("watching").child("sign")
     let w = screen_tests.open(mut s)
     assert w.rect_of(sign).is_some()
     s.overview = .Tiles

@@ -19,7 +19,7 @@ fn list_blocks(folder: str, url: str, page: str) -> Option<bool> needs { std.Uns
 }
 test "reads only real lists and survives a bad one" {
     provide { std.Unsafe, win.Win } {
-        let folder = files.join(files.temp_dir(), "glub-blood-filters-${win.Win.process_id()}")
+        let folder = files.join(files.temp_dir(), "bloodhound-filters-${win.Win.process_id()}")
         let mine = files.join(folder, "mine.txt")
         assert list_blocks(folder, "https://x.ads.example/a.js", "https://news.example/").is_none()
         files.make_dirs(folder)

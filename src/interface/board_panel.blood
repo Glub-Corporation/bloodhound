@@ -217,16 +217,16 @@ fn grid(mut v: ui.View<face.Msg>, s: face.State, cards: Vec<board.Card>, p: Plan
 }
 /// What stands in the middle of a place that has nothing in it.
 pub fn none(mut v: ui.View<face.Msg>, id: str, icon: str, title: str, about: str, wide: f32, window: f32, l: theme.Look) {
-    let mark = v.style(ui.Style { bg: .Some(kit.over(l.canvas, l.panel, 0.52)), radius: kit.RADIUS_LG })
-    let name = v.style(kit.words(l.text, title_size(window), title_size(window) * 1.5, ui.FACE_BOLD))
-    let small = kit.words(l.muted, kit.NORMAL, 19.5)
+    let mark = v.style(ui.Style { bg: .Some(kit.over(l.canvas, l.panel, 0.52)), radius: l.round(kit.RADIUS_LG) })
+    let name = v.style(kit.words(l, l.text, title_size(window), title_size(window) * 1.5, ui.FACE_BOLD))
+    let small = kit.words(l, l.muted, kit.NORMAL, 19.5)
     let lines = kit.lines_of(mut v, about, small.font, 294.4)
     let quiet = v.style(small)
     v.col(id, ui.Box { w: .Fixed { pt: wide }, min_h: 288.0, gap: 10.4, align: .Center, justify: .Center,
         pad: ui.Insets.all(32.0) }) { mut v =>
         if !icon.is_empty() {
             v.stack("mark", ui.Box { w: .Fixed { pt: 76.0 }, h: .Fixed { pt: 76.0 }, style: mark }) { mut v =>
-                dashes(mut v, "edge", 76.0, kit.RADIUS_LG, kit.border_strong(l))
+                dashes(mut v, "edge", 76.0, l.round(kit.RADIUS_LG), kit.border_strong(l))
                 v.row("in", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
                     kit.symbol(mut v, "icon", icon, 24.0, l.accent)
                 }
@@ -286,15 +286,14 @@ fn card(mut v: ui.View<face.Msg>, s: face.State, c: board.Card, wide: f32) {
         // The one in use has a thick line along the top, which follows the corners.
         let down: f32 = if is_current { 3.0 } else { 0.0 }
         if is_current {
-            let line = v.style(ui.Style { bg: .Some(kit.color(l.link)), radius: kit.RADIUS_LG })
+            let line = v.style(ui.Style { bg: .Some(kit.color(l.link)), radius: l.round(kit.RADIUS_LG) })
             v.rect("current", ui.Box { w: .Fill, h: .Fixed { pt: kit.RADIUS_LG * 2.0 }, style: line })
             v.decorative()
         }
         let edge = kit.border(l)
-        let round = kit.RADIUS_LG - down
+        let (round, below) = (l.round(kit.RADIUS_LG - down), l.round(kit.RADIUS_LG))
         let surface = v.style(ui.Style { bg: .Some(kit.color(top)), clip_children: true, border: .Some(edge), border_w: 1.0
-            radius: kit.RADIUS_LG, radii: .Some(ui.CornerRadii { tl: round, tr: round, br: kit.RADIUS_LG,
-                bl: kit.RADIUS_LG })
+            radius: below, radii: .Some(ui.CornerRadii { tl: round, tr: round, br: below, bl: below })
             hover_border: .Some(if is_chosen { edge } else { kit.border_hover(l) }), inherit_hover: true
             gradient: .Some(ui.Gradient { from: kit.color(top), to: kit.color(low), vertical: true })
             shadow_blur: 24.0, shadow_dy: 8.0, shadow_alpha: 0.24 * l.depth })
@@ -322,11 +321,11 @@ fn header(mut v: ui.View<face.Msg>, s: face.State, c: board.Card, is_current: bo
     v.stack("header", ui.Box { h: .Fixed { pt: high }, style: back }) { mut v =>
         v.rect("glow", ui.Box { w: .Fixed { pt: wide * reach }, h: .Fill, style: glow })
         v.col("words", ui.Box { h: .Fill }) { mut v =>
-            let font = ui.Font.sized(title_size(s.wide), ui.FACE_BOLD)
+            let font = kit.font(l, title_size(s.wide), ui.FACE_BOLD)
             let marks: f32 = 0.0
-            if is_current { marks += kit.state_width(mut v, "Current", .Current) + 8.0 }
-            if c.open > 0 { marks += kit.state_width(mut v, "${c.open} open", .Open) + 8.0 }
-            if c.landmarks > 0 { marks += kit.state_width(mut v, kit.count_of(c.landmarks, "landmark"), .Landmark) + 8.0 }
+            if is_current { marks += kit.state_width(mut v, l, "Current", .Current) + 8.0 }
+            if c.open > 0 { marks += kit.state_width(mut v, l, "${c.open} open", .Open) + 8.0 }
+            if c.landmarks > 0 { marks += kit.state_width(mut v, l, kit.count_of(c.landmarks, "landmark"), .Landmark) + 8.0 }
             marks = std.num.max(marks - 8.0, 0.0)
             let full = v.measure_text(c.title, font)
             let room = wide - 32.0 - 12.8
@@ -359,11 +358,11 @@ fn miniature(mut v: ui.View<face.Msg>, s: face.State, c: board.Card, wide: f32, 
     let to = theme.mix(under, l.panel, 0.72)
     let box = v.style(ui.Style { bg: .Some(kit.color(from)), gradient: .Some(ui.Gradient { from: kit.color(from),
         to: kit.color(to), vertical: true })
-        border: .Some(kit.over(under, l.second, 0.16)), border_w: 1.0, radius: kit.RADIUS_SM, clip_children: true })
+        border: .Some(kit.over(under, l.second, 0.16)), border_w: 1.0, radius: l.round(kit.RADIUS_SM), clip_children: true })
     v.stack("tiles", ui.Box { w: .Fixed { pt: wide }, h: .Fixed { pt: high }, style: box }) { mut v =>
         if tiles.is_empty() {
             squares(mut v, "squares", wide, high, kit.through(l.second, 0.035, theme.mix(from, to, 0.5)))
-            let words = v.style(kit.words(l.muted, kit.SMALL, 17.4))
+            let words = v.style(kit.words(l, l.muted, kit.SMALL, 17.4))
             v.row("empty", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
                 v.text("t", "Empty saved layout", words)
             }
@@ -375,12 +374,12 @@ fn miniature(mut v: ui.View<face.Msg>, s: face.State, c: board.Card, wide: f32, 
                 r.height.to_f32() * (high - 2.0))
             kit.placed(mut v, "tile-$i", at) { mut v => small_tile(mut v, s, tiles[i].page, i < 3, at.w, at.h) }
         }
-        let tag = v.style(ui.Style { bg: .Some(kit.through(l.canvas, 0.76, l.panel2)), radius: kit.RADIUS_XS })
+        let tag = v.style(ui.Style { bg: .Some(kit.through(l.canvas, 0.76, l.panel2)), radius: l.round(kit.RADIUS_XS) })
         v.row("saved", ui.Box { w: .Fill, h: .Fill, align: .End, justify: .End, pad: ui.Insets { left: 0.0, top: 0.0,
             right: 8.2, bottom: 7.4 } }) { mut v =>
             v.row("in", ui.Box { w: .Hug, h: .Fixed { pt: 19.6 }, align: .Center, style: tag,
                 pad: ui.Insets { left: 5.44, top: 0.0, right: 4.84, bottom: 0.0 } }) { mut v =>
-                kit.caps(mut v, "t", "Saved layout", kit.color(l.muted), 10.0, 0.45, ui.FACE_BOLD, 14.0)
+                kit.caps(mut v, l, "t", "Saved layout", kit.color(l.muted), 10.0, 0.45, ui.FACE_BOLD, 14.0)
             }
         }
     }
@@ -408,9 +407,9 @@ fn small_tile(mut v: ui.View<face.Msg>, s: face.State, page: str, has_picture: b
     let (title, favicon, preview): (str, str, str) = if node is .Some(n) { (n.title.clone(), n.favicon.clone(),
         n.preview.clone()) } else { ("", "", "") }
     // A tile that is open has a green line around it.
-    kit.outline(mut v, ui.Rect.new(0.0, 0.0, wide, high), 1.0, 1.0, 4.5, kit.color(l.good))
+    kit.outline(mut v, ui.Rect.new(0.0, 0.0, wide, high), 1.0, 1.0, l.round(4.5), kit.color(l.good))
     let box = v.style(ui.Style { bg: .Some(kit.color(l.panel2)), border: .Some(kit.color(l.canvas)), border_w: 2.0,
-        radius: 4.5, clip_children: true })
+        radius: l.round(4.5), clip_children: true })
     v.stack("in", ui.Box { w: .Fill, h: .Fill, style: box }) { mut v =>
         if has_picture && preview != "" {
             let picture = s.picture(preview)
@@ -420,11 +419,11 @@ fn small_tile(mut v: ui.View<face.Msg>, s: face.State, page: str, has_picture: b
         if favicon == "" { stripes(mut v, "stripes", wide, high, kit.over(l.panel2, l.second, 0.025)) }
         v.row("middle", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
             if favicon != "" {
-                let round = v.style(ui.Style { radius: 4.0 })
+                let round = v.style(ui.Style { radius: l.round(4.0) })
                 let picture = s.picture(favicon)
                 if !picture.is_none() { v.image_styled("site", ui.Size { w: 22.4, h: 22.4 }, picture, round) }
             } else {
-                let ink = v.style(ui.Style { font: ui.Font.sized(title_size(s.wide), ui.FACE_BOLD),
+                let ink = v.style(ui.Style { font: kit.font(l, title_size(s.wide), ui.FACE_BOLD),
                     color: .Some(kit.color(l.muted)) })
                 v.text("letter", letter_of(title), ink)
             }

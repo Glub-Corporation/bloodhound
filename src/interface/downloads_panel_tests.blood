@@ -58,7 +58,7 @@ test "a press on a row marks it, and Tab stops at its buttons and not at rows" {
     // From last time, so that there is no card with the same buttons.
     let s = center([download_text.File { is_restored: true, ..running() }, download_text.File { is_restored: true, ..done() }])
     let w = screen_tests.open(mut s)
-    let list = ui.Id.root().child("glub").child("downloads").child("middle").child("panel").child("body").child("list").child("area")
+    let list = ui.Id.root().child("hound").child("downloads").child("middle").child("panel").child("body").child("list").child("area")
     // Both rows have a button to go back to the page.
     for n in ["Pause download", "", "Cancel download", "Open downloaded file"] {
         screen_tests.tab(mut w, mut s)
@@ -78,7 +78,7 @@ test "it works with keys alone, on the marked file" {
     assert keys(mut s, ["p"]) == [run(.Pause, "download-2")]
     assert keys(mut s, ["x"]) == [run(.Cancel, "download-2")]
     let w = screen_tests.open(mut s)
-    assert screen_tests.shows(w, "Closing Glub stops the download that is not finished.")
+    assert screen_tests.shows(w, "Closing Bloodhound stops the download that is not finished.")
 
     assert keys(mut s, ["j", "j", "Enter", "s"]) == [run(.Open, "download-1"), run(.Show, "download-1")]
     assert keys(mut s, ["ArrowUp"]).is_empty() && s.downloads.mark == "download-2"
@@ -173,7 +173,7 @@ test "a long list scrolls to the marked file" {
     let w = screen_tests.open(mut s)
     for _ in 0..29u64 { let _ = key(mut s, "j") }
     screen_tests.step(mut w, mut s)
-    let list = ui.Id.root().child("glub").child("downloads").child("middle").child("panel").child("body").child("list").child("area")
+    let list = ui.Id.root().child("hound").child("downloads").child("middle").child("panel").child("body").child("list").child("area")
     let area = w.rect_of(list) ?? ui.Rect.zero()
     let row = w.rect_of(list.child("files").child("rows").child("file-29")) ?? ui.Rect.zero()
     assert row.h > 0.0 && row.y >= area.y && row.y + row.h <= area.y + area.h + 0.5 && area.y + area.h < s.high
@@ -241,8 +241,8 @@ test "the question before downloads stop starts on the answer that loses nothing
     let s = face.new_state()
     downloads_panel.ask_stop(mut s, 2, true)
     let w = screen_tests.open(mut s)
-    assert screen_tests.shows(w, "2 downloads are not finished") && screen_tests.is_on(w, "Keep Glub open")
-    assert screen_tests.shows(w, "Closing Glub stops them.") && screen_tests.has(w, "Stop and close")
+    assert screen_tests.shows(w, "2 downloads are not finished") && screen_tests.is_on(w, "Keep Bloodhound open")
+    assert screen_tests.shows(w, "Closing Bloodhound stops them.") && screen_tests.has(w, "Stop and close")
     assert downloads_panel.question_key(mut s, screen_tests.key("Escape"))
     // The list below it does not hear its keys.
     downloads_panel.ask_stop(mut s, 2, true)

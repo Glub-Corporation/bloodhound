@@ -26,6 +26,7 @@ pub fn draw(mut v: ui.View<face.Msg>, s: face.State) {
                     draw_imports(mut v, s)
                     draw_search(mut v, s)
                     draw_passwords(mut v, s)
+                    draw_licenses(mut v, s)
                 }
             }
             kit.key_hints(mut v, [["J K | Tab", "Move"], ["Enter", "Press"], ["H L", "Change a list"], ["F", "Letters"],
@@ -34,16 +35,16 @@ pub fn draw(mut v: ui.View<face.Msg>, s: face.State) {
     }
 }
 /// What came of something, close under or beside its button. Nothing while there is nothing to say.
-fn said(mut v: ui.View<face.Msg>, id: str, text: str, ink: u32, room: f32) {
-    v.col(id, ui.Box { w: .Hug }) { mut v => if text != "" { kit.block(mut v, "text", text, kit.words(ink, kit.SMALL, 16.0), room) } }
+fn said(mut v: ui.View<face.Msg>, l: theme.Look, id: str, text: str, ink: u32, room: f32) {
+    v.col(id, ui.Box { w: .Hug }) { mut v => if text != "" { kit.block(mut v, "text", text, kit.words(l, ink, kit.SMALL, 16.0), room) } }
     v.describe_live_polite()
 }
 /// A button with what came of it beside it.
 fn button_and_text(mut v: ui.View<face.Msg>, s: face.State, label: str, kind: kit.Button, move m: Msg, enabled: bool, text: str) {
-    let taken = v.measure_text(label, ui.Font.sized(kit.MEDIUM, ui.FACE_SEMIBOLD)) + 34.0 + 12.0
+    let taken = v.measure_text(label, kit.font(s.look, kit.MEDIUM, ui.FACE_SEMIBOLD)) + 34.0 + 12.0
     v.row("do", ui.Box { gap: 12.0, align: .Center }) { mut v =>
         kit.button(mut v, "button", label, kind, s.look, .Settings(m), enabled)
-        said(mut v, "said", text, s.look.second, room_of(s) - taken)
+        said(mut v, s.look, "said", text, s.look.second, room_of(s) - taken)
     }
 }
 
@@ -56,14 +57,14 @@ fn draw_theme(mut v: ui.View<face.Msg>, s: face.State) {
 }
 fn draw_default(mut v: ui.View<face.Msg>, s: face.State) {
     let .Some(is_done) = s.options.is_default else { return }
-    let about = if is_done { "Links you click in other apps open in Glub." } else {
-        "Links you click in other apps can open in Glub. Windows lets only you choose this, so the button opens its settings."
+    let about = if is_done { "Links you click in other apps open in Bloodhound." } else {
+        "Links you click in other apps can open in Bloodhound. Windows lets only you choose this, so the button opens its settings."
     }
     kit.section(mut v, "default", "Default browser", about, false, wide_of(s), s.look) { mut v =>
         kit.gap(mut v, "g1", 16.0)
         // The same control when it is done: the keyboard is on it, and would be lost with it.
-        if is_done { v.row("do", ui.Box {}) { mut v => done_button(mut v, "button", "Glub is the default browser", s.look) } } else {
-            button_and_text(mut v, s, "Make Glub the default browser", .Soft, .MakeDefault, true, s.options.default_text)
+        if is_done { v.row("do", ui.Box {}) { mut v => done_button(mut v, "button", "Bloodhound is the default browser", s.look) } } else {
+            button_and_text(mut v, s, "Make Bloodhound the default browser", .Soft, .MakeDefault, true, s.options.default_text)
         }
     }
 }
@@ -71,8 +72,8 @@ fn done_button(mut v: ui.View<face.Msg>, id: str, label: str, l: theme.Look) {
     let edge = kit.over(kit.floor(l), l.good, 0.24)
     let clear = ui.Color.clear()
     let box = v.style(ui.Style { bg: .Some(clear), hover_bg: .Some(clear), pressed_bg: .Some(clear), border: .Some(edge),
-        hover_border: .Some(edge), pressed_border: .Some(edge), border_w: 1.0, radius: 12.0 })
-    let ink = v.style(kit.words(l.second, kit.MEDIUM, 20.0, ui.FACE_SEMIBOLD))
+        hover_border: .Some(edge), pressed_border: .Some(edge), border_w: 1.0, radius: l.round(12.0) })
+    let ink = v.style(kit.words(l, l.second, kit.MEDIUM, 20.0, ui.FACE_SEMIBOLD))
     v.row(id, ui.Box { w: .Hug, min_h: 38.0, gap: 8.0, align: .Center, style: box, pad: ui.Insets.xy(17.0, 0.0) }) { mut v =>
         kit.ring(mut v, l, 12.0)
         kit.symbol(mut v, "icon", "icon:check", 16.0, l.good)
@@ -94,7 +95,7 @@ fn draw_sleep(mut v: ui.View<face.Msg>, s: face.State) {
 fn draw_blocking(mut v: ui.View<face.Msg>, s: face.State) {
     let l = s.look
     let room = room_of(s)
-    let small = v.style(kit.words(l.text, kit.MEDIUM, 20.0, ui.FACE_SEMIBOLD))
+    let small = v.style(kit.words(l, l.text, kit.MEDIUM, 20.0, ui.FACE_SEMIBOLD))
     let is_on = if s.options.blocking is .Some(b) { b.is_on } else { false }
     kit.section(mut v, "ads", "Ad blocking", "", false, wide_of(s), l) { mut v =>
         kit.gap(mut v, "g1", 12.0)
@@ -120,14 +121,14 @@ fn draw_blocking(mut v: ui.View<face.Msg>, s: face.State) {
 }
 fn draw_allowed(mut v: ui.View<face.Msg>, i: u64, host: str, room: f32, l: theme.Look) {
     let label = "Block again"
-    let wide = v.measure_text(label, ui.Font.sized(kit.SMALL, ui.FACE_REGULAR)) + 26.0
-    let name = v.style(kit.words(l.second, kit.MEDIUM, 20.0))
-    let short = kit.cut(mut v, host, ui.Font.sized(kit.MEDIUM, ui.FACE_REGULAR), room - wide - 16.0)
+    let wide = v.measure_text(label, kit.font(l, kit.SMALL, ui.FACE_REGULAR)) + 26.0
+    let name = v.style(kit.words(l, l.second, kit.MEDIUM, 20.0))
+    let short = kit.cut(mut v, host, kit.font(l, kit.MEDIUM, ui.FACE_REGULAR), room - wide - 16.0)
     let clear = ui.Color.clear()
     let edge = kit.over(kit.floor(l), l.accent, 0.2)
     let box = v.style(ui.Style { bg: .Some(clear), hover_bg: .Some(clear), pressed_bg: .Some(clear), border: .Some(edge),
-        hover_border: .Some(edge), pressed_border: .Some(edge), border_w: 1.0, radius: 8.0 })
-    let ink = v.style(kit.words(l.text, kit.SMALL, 16.0))
+        hover_border: .Some(edge), pressed_border: .Some(edge), border_w: 1.0, radius: l.round(8.0) })
+    let ink = v.style(kit.words(l, l.text, kit.SMALL, 16.0))
     v.row_ix(i, ui.Box { align: .Center, justify: .SpaceBetween }) { mut v =>
         v.text("site", short, name)
         v.row("again", ui.Box { w: .Fixed { pt: wide }, h: .Fixed { pt: 26.0 }, align: .Center, justify: .Center, style: box }) { mut v =>
@@ -162,7 +163,7 @@ fn draw_clear(mut v: ui.View<face.Msg>, s: face.State) {
         v.col("agreed", ui.Box { h: .Fixed { pt: 20.0 }, justify: .Center }) { mut v => kit.check_line(mut v, "check", o.is_agreed, AGREE, l, msg(.Agree)) }
         kit.gap(mut v, "g4", 16.0)
         v.row("do", ui.Box { gap: 16.0, align: .Center, justify: .SpaceBetween }) { mut v =>
-            said(mut v, "said", result, l.muted, room - 190.0)
+            said(mut v, l, "said", result, l.muted, room - 190.0)
             kit.button(mut v, "button", if is_working { "Clearing…" } else { "Clear selected data" }, .Danger, l, msg(.Clear),
                 o.is_agreed && (o.clears_sites || o.clears_cache) && !is_working)
         }
@@ -187,14 +188,14 @@ fn draw_remembered(mut v: ui.View<face.Msg>, s: face.State) {
     let l = s.look
     let all = s.options.remembered.clone() ?? []
     let is_none = s.options.remembered.is_some() && all.is_empty()
-    kit.section(mut v, "remembered", "What sites may use", if is_none { "No answers are remembered. Glub asks each time." } else {
-        "Your remembered answers. Remove one and Glub asks again."
+    kit.section(mut v, "remembered", "What sites may use", if is_none { "No answers are remembered. Bloodhound asks each time." } else {
+        "Your remembered answers. Remove one and Bloodhound asks again."
     }, false, wide_of(s), l) { mut v =>
         kit.gap(mut v, "g1", 12.8)
         v.col("list", ui.Box { gap: 5.6 }) { mut v => for i in 0..all.len() { draw_answer(mut v, i, all[i], room_of(s), l) } }
         kit.gap(mut v, "g2", 6.4)
         if s.options.remembered_text != "" { v.row("line", ui.Box { min_h: 24.0, align: .Center }) { mut v =>
-            said(mut v, "said", s.options.remembered_text, l.second, room_of(s)) } }
+            said(mut v, l, "said", s.options.remembered_text, l.second, room_of(s)) } }
     }
 }
 fn draw_answer(mut v: ui.View<face.Msg>, i: u64, r: site.Remembered, room: f32, l: theme.Look) {
@@ -202,19 +203,19 @@ fn draw_answer(mut v: ui.View<face.Msg>, i: u64, r: site.Remembered, room: f32, 
     let button = v.scope_id().index(i).child("remove")
     let floor = theme.mix(kit.floor(l), l.panel, 0.48)
     let edge = if l.seen.focus == button { kit.over(floor, l.accent, 0.38) } else { ui.Color.clear() }
-    let row = v.style(ui.Style { bg: .Some(kit.color(floor)), border: .Some(edge), border_w: 1.0, radius: kit.RADIUS_SM })
-    let quiet = v.style(kit.words(l.muted, kit.SMALL, 18.0))
+    let row = v.style(ui.Style { bg: .Some(kit.color(floor)), border: .Some(edge), border_w: 1.0, radius: l.round(kit.RADIUS_SM) })
+    let quiet = v.style(kit.words(l, l.muted, kit.SMALL, 18.0))
     let bg = kit.over(floor, l.panel2, 0.72)
     let box = v.style(ui.Style { bg: .Some(bg), hover_bg: .Some(bg), pressed_bg: .Some(bg), border: .Some(kit.border(l)),
-        hover_border: .Some(kit.border(l)), pressed_border: .Some(kit.border(l)), border_w: 1.0, radius: kit.RADIUS_SM })
-    let ink = v.style(kit.words(l.second, kit.SMALL, 18.0))
-    let wide = v.measure_text("Remove", ui.Font.sized(kit.SMALL, ui.FACE_REGULAR)) + 21.2
+        hover_border: .Some(kit.border(l)), pressed_border: .Some(kit.border(l)), border_w: 1.0, radius: l.round(kit.RADIUS_SM) })
+    let ink = v.style(kit.words(l, l.second, kit.SMALL, 18.0))
+    let wide = v.measure_text("Remove", kit.font(l, kit.SMALL, ui.FACE_REGULAR)) + 21.2
     v.row_ix(i, ui.Box { gap: 11.2, align: .Center, style: row, pad: ui.Insets.xy(12.2, 9.8) }) { mut v =>
         kit.symbol(mut v, "icon", words.icon, 16.0, l.accent)
         v.decorative()
         v.col("words", ui.Box {}) { mut v =>
             // Cut in the middle of a word where it has to be: an address has no spaces.
-            kit.block(mut v, "site", site.name(r.origin), kit.words(l.text, kit.NORMAL, 19.5, ui.FACE_BOLD), room - wide - 62.8)
+            kit.block(mut v, "site", site.name(r.origin), kit.words(l, l.text, kit.NORMAL, 19.5, ui.FACE_BOLD), room - wide - 62.8)
             v.text("answer", "${words.label}: ${if r.is_allowed { "allowed" } else { "never" }}", quiet)
         }
         v.row("remove", ui.Box { w: .Fixed { pt: wide }, h: .Fixed { pt: 31.2 }, align: .Center, justify: .Center, style: box }) { mut v =>
@@ -244,7 +245,7 @@ fn draw_imports(mut v: ui.View<face.Msg>, s: face.State) {
             }
         }
         kit.gap(mut v, "g3", 8.0)
-        said(mut v, "said", s.options.import_text, l.second, room_of(s))
+        said(mut v, l, "said", s.options.import_text, l.second, room_of(s))
     }
 }
 fn draw_import(mut v: ui.View<face.Msg>, s: face.State, i: trail.ImportLeft) {
@@ -253,9 +254,9 @@ fn draw_import(mut v: ui.View<face.Msg>, s: face.State, i: trail.ImportLeft) {
     // The keyboard went somewhere else: then the first press does not count any more.
     let is_asking = s.options.removing == i.id && (l.seen.focus.is_none() || l.seen.focus == button)
     let label = if is_asking { "Press again to remove" } else { "Remove" }
-    let taken = v.measure_text(label, ui.Font.sized(kit.MEDIUM, ui.FACE_SEMIBOLD)) + 34.0 + 12.0 + 24.0
-    let name = v.style(kit.words(l.text, kit.MEDIUM, 20.0, ui.FACE_SEMIBOLD))
-    let source = kit.cut(mut v, i.source, ui.Font.sized(kit.MEDIUM, ui.FACE_SEMIBOLD), room_of(s) - taken)
+    let taken = v.measure_text(label, kit.font(s.look, kit.MEDIUM, ui.FACE_SEMIBOLD)) + 34.0 + 12.0 + 24.0
+    let name = v.style(kit.words(l, l.text, kit.MEDIUM, 20.0, ui.FACE_SEMIBOLD))
+    let source = kit.cut(mut v, i.source, kit.font(l, kit.MEDIUM, ui.FACE_SEMIBOLD), room_of(s) - taken)
     let ground = kit.floor(l)
     let wash = kit.over(ground, l.accent, 0.055)
     let card = v.style(ui.Style { bg: .Some(if l.seen.focus == button { wash } else { ui.Color.clear() }), hover_bg: .Some(wash) })
@@ -265,7 +266,7 @@ fn draw_import(mut v: ui.View<face.Msg>, s: face.State, i: trail.ImportLeft) {
             v.col("words", ui.Box { gap: 2.0 }) { mut v =>
                 v.text("source", source, name)
                 kit.block(mut v, "left", "${kit.grouped(i.count)} still here, brought over ${day_of(i.at, s.ahead_of_utc)}",
-                    kit.words(l.muted, kit.SMALL, 16.0), room_of(s) - taken)
+                    kit.words(l, l.muted, kit.SMALL, 16.0), room_of(s) - taken)
             }
             kit.button(mut v, "remove", label, .Danger, l, msg(.RemoveImport { id: i.id.clone(), source: i.source.clone() }))
             v.describe_label(if is_asking { "Press again to remove the bookmarks from ${i.source}" } else { "Remove the bookmarks from ${i.source}" })
@@ -293,7 +294,7 @@ fn draw_search(mut v: ui.View<face.Msg>, s: face.State) {
                 "", "", "Search address")
         }
         kit.gap(mut v, "g3", 8.0)
-        kit.block(mut v, "status", search_status(s), kit.words(l.second, kit.SMALL, 16.0), room_of(s))
+        kit.block(mut v, "status", search_status(s), kit.words(l, l.second, kit.SMALL, 16.0), room_of(s))
         v.describe_live_polite()
     }
 }
@@ -317,5 +318,12 @@ fn draw_passwords(mut v: ui.View<face.Msg>, s: face.State) {
         agree(mut v, s, o.is_passwords_agreed, "I understand that deleted passwords cannot be brought back.", AGREE_PASSWORDS, .AgreePasswords)
         kit.gap(mut v, "g3", 16.0)
         button_and_text(mut v, s, "Delete all saved passwords", .Danger, .DeletePasswords, o.is_passwords_agreed && !o.is_working, o.passwords_text)
+    }
+}
+
+fn draw_licenses(mut v: ui.View<face.Msg>, s: face.State) {
+    kit.section(mut v, "licenses", "Licenses", "Bloodhound is free software under the GNU General Public License. Read it here, with the licenses of what Bloodhound uses from others.", false, wide_of(s), s.look) { mut v =>
+        kit.gap(mut v, "g1", 16.0)
+        kit.button(mut v, "open", "Open licenses", .Soft, s.look, msg(.Licenses))
     }
 }

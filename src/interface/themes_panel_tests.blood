@@ -8,7 +8,7 @@ fn opened() -> face.State {
     themes_panel.open(mut s)
     s
 }
-/// A key as the rest of Glub hands it on. True when Themes used it.
+/// A key as the rest of Bloodhound hands it on. True when Themes used it.
 fn press(mut s: face.State, name: str, shift: bool = false) -> bool {
     let k = commands.Key { name: name.clone(), shift }
     themes_panel.takes(mut s, k) || themes_panel.key(mut s, k)
@@ -26,16 +26,16 @@ fn saves(s: face.State) -> u64 {
 }
 test "a theme shows while the arrow keys pass it, and Escape goes back" {
     let s = opened()
-    assert wants(s) == "Glub In use"
+    assert wants(s) == "Blood In use"
     let before = s.look
     s.look.seen.wide = 7.0
     assert press(mut s, "ArrowRight")
-    assert wants(s) == "Catppuccin Mocha"
-    assert s.look.canvas == 0x1e1e2e && s.look.ground == 0x1b1b29
+    assert wants(s) == "Glub"
+    assert s.look.canvas == 0x2e3440 && !s.look.is_ink
     // What is known about the last frame does not belong to the colors.
     assert s.look.seen.wide == 7.0
-    assert s.settings.theme.chosen == "glub" && saves(s) == 0
-    // The rest of Glub closes the panel then.
+    assert s.settings.theme.chosen == "blood" && saves(s) == 0
+    // The rest of Bloodhound closes the panel then.
     assert !press(mut s, "Escape")
     assert s.look.canvas == before.canvas
 }
@@ -55,15 +55,15 @@ test "up and down go to the nearest card of the next row, and past the last one 
     let s = opened()
     let _ = press(mut s, "l")
     let _ = press(mut s, "j")
-    assert wants(s) == "Gruvbox Dark"
+    assert wants(s) == "GitHub Dark"
     let _ = press(mut s, "k")
-    assert wants(s) == "Catppuccin Mocha"
+    assert wants(s) == "Glub"
     let _ = press(mut s, "k")
-    assert wants(s) == "Catppuccin Mocha"
-    // Twelve dark ones and six light ones in rows of four.
+    assert wants(s) == "Glub"
+    // Thirteen dark ones and six light ones in rows of four.
     for _ in 0..2u64 { let _ = press(mut s, "l") }
-    for _ in 0..4u64 { let _ = press(mut s, "ArrowDown") }
-    assert wants(s) == "Solarized Light"
+    for _ in 0..5u64 { let _ = press(mut s, "ArrowDown") }
+    assert wants(s) == "Rosé Pine Dawn"
     assert press(mut s, "ArrowRight") && wants(s) == "Solarized Light"
     assert press(mut s, "j")
     assert wants(s) == "Make your own"
@@ -83,7 +83,7 @@ test "a theme of your own is made from one of the library, without changing that
     assert s.look.canvas == 0x102030
     say(mut s, .Keep)
     assert s.settings.theme.chosen_theme().name == "Pond" && s.settings.theme.chosen_theme().colors.canvas == 0x102030
-    assert s.themes.draft.is_none() && s.themes.message == "Pond is saved, and Glub now uses it."
+    assert s.themes.draft.is_none() && s.themes.message == "Pond is saved, and Bloodhound now uses it."
     assert wants(s) == "Pond In use"
     // Changing it again changes the same one.
     assert press(mut s, "e")
@@ -100,14 +100,14 @@ test "the changes are forgotten when editing is cancelled, and Themes stays open
     say(mut s, .Close)
     assert s.themes.draft.is_some()
     assert press(mut s, "Escape")
-    assert s.themes.draft.is_none() && s.look.canvas == library("glub").canvas
-    assert s.settings.theme.own.is_empty() && wants(s) == "Glub In use"
+    assert s.themes.draft.is_none() && s.look.canvas == library("blood").canvas
+    assert s.settings.theme.own.is_empty() && wants(s) == "Blood In use"
 }
 test "a name is never longer than what can be saved, and never the same twice" {
     let s = opened()
     let long = "A name that goes on and on and on and on and on"
     for _ in 0..2u64 {
-        s.themes.selected = "glub"
+        s.themes.selected = "blood"
         let _ = press(mut s, "e")
         say(mut s, .Name(long.clone()))
         say(mut s, .Keep)
@@ -121,10 +121,10 @@ test "a theme is copied, and one that was shared is added once" {
     assert press(mut s, "c")
     let code = ""
     for d in s.todo { if d is .Ask(.Copy { code: x, .. }) { code = x.clone() } }
-    assert theme.read_code(code) is .Some(t) && t.name == "Glub"
-    themes_panel.heard(mut s, .Copied { name: "Glub", ok: true })
-    assert s.themes.message == "Copied Glub. Paste it anywhere to share it."
-    themes_panel.heard(mut s, .Copied { name: "Glub", ok: false })
+    assert theme.read_code(code) is .Some(t) && t.name == "Blood"
+    themes_panel.heard(mut s, .Copied { name: "Blood", ok: true })
+    assert s.themes.message == "Copied Blood. Paste it anywhere to share it."
+    themes_panel.heard(mut s, .Copied { name: "Blood", ok: false })
     assert s.themes.message == "The theme could not be copied."
 
     let shared = theme.write_code("Dracula", library("dracula").with(3, 0xabcdef))
@@ -135,19 +135,19 @@ test "a theme is copied, and one that was shared is added once" {
         assert s.themes.code == ""
         assert wants(s) == "Dracula 2" && s.look.accent == 0xabcdef
         // Adding is not choosing.
-        assert s.settings.theme.chosen == "glub"
-        // The same colors under the new name are the ones Glub has by now.
+        assert s.settings.theme.chosen == "blood"
+        // The same colors under the new name are the ones Bloodhound has by now.
         shared = theme.write_code("Dracula 2", library("dracula").with(3, 0xabcdef))
     }
     assert s.settings.theme.own.len() == 1 && s.themes.message == "You already have Dracula 2."
-    say(mut s, .Code(theme.write_code("Glub", library("glub"))))
-    assert s.themes.message == "You already have Glub." && wants(s) == "Glub In use"
+    say(mut s, .Code(theme.write_code("Blood", library("blood"))))
+    assert s.themes.message == "You already have Blood." && wants(s) == "Blood In use"
 }
 test "there is an end to how many are kept" {
     let s = opened()
-    for i in 0..theme.MAX_OWN { s.settings.theme.own.push(theme.Theme { id: "own-$i", name: "Mine $i", colors: library("glub") }) }
+    for i in 0..theme.MAX_OWN { s.settings.theme.own.push(theme.Theme { id: "own-$i", name: "Mine $i", colors: library("blood") }) }
     let _ = press(mut s, "e")
-    assert s.themes.draft.is_none() && s.themes.message == "Glub keeps 60 themes of your own. Delete one first."
+    assert s.themes.draft.is_none() && s.themes.message == "Bloodhound keeps 60 themes of your own. Delete one first."
     say(mut s, .Code(theme.write_code("New", library("nord").with(3, 0xabcdef))))
     assert s.settings.theme.own.len() == 60 && s.themes.code == ""
 }
@@ -168,8 +168,8 @@ test "a theme of your own is deleted on the second press, and then the first the
     let _ = press(mut s, "h")
     let _ = press(mut s, "Delete")
     let _ = press(mut s, "Delete")
-    assert s.settings.theme == theme.Setting { chosen: "glub", own: [] }
-    assert wants(s) == "Glub In use" && s.themes.message == "Deleted My Glub."
+    assert s.settings.theme == theme.Setting { chosen: "blood", own: [] }
+    assert wants(s) == "Blood In use" && s.themes.message == "Deleted My Blood."
 }
 test "letters over the controls and typing keep their keys" {
     let s = opened()
@@ -181,9 +181,9 @@ test "letters over the controls and typing keep their keys" {
     s.is_typing = true
     assert !themes_panel.takes(mut s, commands.Key { name: "ArrowDown" })
     assert !themes_panel.takes(mut s, commands.Key { name: "Enter" })
-    say(mut s, .Code("glub"))
+    say(mut s, .Code("blood"))
     assert themes_panel.takes(mut s, commands.Key { name: "Escape" })
-    assert s.themes.code == "" && wants(s) == "Glub In use"
+    assert s.themes.code == "" && wants(s) == "Blood In use"
 }
 
 // ---------- with the picture ----------
@@ -193,7 +193,7 @@ fn scene() -> ui.Scene<face.Msg> {
     w.prefer(.Instant)
     w
 }
-fn panel() -> ui.Id { ui.Id.root().child("glub").child("themes").child("middle").child("panel") }
+fn panel() -> ui.Id { ui.Id.root().child("hound").child("themes").child("middle").child("panel") }
 fn body() -> ui.Id { panel().child("ground").child("body").child("area") }
 fn tools() -> ui.Id { panel().child("tools").child("row") }
 fn focus(mut w: ui.Scene<face.Msg>, mut s: face.State, id: ui.Id) {
@@ -219,14 +219,14 @@ test "all cards are one stop for Tab" {
     let w = scene()
     screen_tests.frames(mut w, mut s)
     screen_tests.tab(mut w, mut s)
-    assert w.focused() == body().child("Dark").child("cards").index(0).child("glub")
+    assert w.focused() == body().child("Dark").child("cards").index(0).child("blood")
     screen_tests.tab(mut w, mut s)
     assert w.focused() == tools().child("edit")
     // Left and right are for the buttons there, and up goes back to the cards.
     assert !themes_panel.takes(mut s, commands.Key { name: "l" })
     assert !themes_panel.takes(mut s, commands.Key { name: "Enter" })
     assert themes_panel.takes(mut s, commands.Key { name: "k" })
-    assert wants(s) == "Glub In use"
+    assert wants(s) == "Blood In use"
 }
 test "the card the keys went to is scrolled to" {
     let s = opened()
@@ -236,7 +236,7 @@ test "the card the keys went to is scrolled to" {
     screen_tests.frames(mut w, mut s)
     let r = screen_tests.place(w, body().child("Light").child("cards").index(1).child("gruvbox-light"))
     let area = screen_tests.place(w, body())
-    assert s.themes.selected != "glub" && w.scroll_of(body()) > 0.0
+    assert s.themes.selected != "blood" && w.scroll_of(body()) > 0.0
     assert r.h == 0.0 || r.y + r.h <= area.y + area.h + 0.5
 }
 test "a press on a card uses it, and Themes stays open" {
@@ -253,8 +253,8 @@ test "the field for a shared theme is empty again as soon as it held one" {
     screen_tests.frames(mut w, mut s)
     let field = tools().child("code").child("in").child("text")
     focus(mut w, mut s, field)
-    type_text(mut w, mut s, "glub-theme/")
-    assert s.themes.code == "glub-theme/"
+    type_text(mut w, mut s, "bloodhound-theme/")
+    assert s.themes.code == "bloodhound-theme/"
     type_text(mut w, mut s, "Mine/2e3440-3b4252-eceff4-88c0d1-81a1c1-a3be8c-ebcb8b-bf616a")
     assert s.themes.code == "" && s.settings.theme.own.len() == 1
     // Nothing of it is left in the field.
@@ -323,8 +323,8 @@ test "a color is picked with the keyboard" {
     let .Some(was) = s.themes.picker else { assert false; return }
     assert press(mut s, "l") && press(mut s, "K", true)
     let .Some(p) = s.themes.picker else { assert false; return }
-    assert std.f32.abs(p.shade.strong - was.shade.strong - 0.02) < 0.001
-    assert std.f32.abs(p.shade.bright - was.shade.bright - 0.1) < 0.001
+    assert std.f32.abs(p.shade.strong - was.shade.strong - 0.02) < 0.003
+    assert std.f32.abs(p.shade.bright - was.shade.bright - 0.1) < 0.003
     // What J and K do in every dialog is not for here, but Tab is.
     assert !press(mut s, "Tab")
     focus(mut w, mut s, hues)

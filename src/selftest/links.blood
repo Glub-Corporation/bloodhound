@@ -1,5 +1,5 @@
-/// Links and files that another program opens in Glub.
-namespace glub.selftest
+/// Links and files that another program opens in Bloodhound.
+namespace hound.selftest
 
 
 const PDF: str = "%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj\n3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 300 200]/Contents 4 0 R/Resources<</Font<</F1 5 0 R>>>>>>endobj\n4 0 obj<</Length 44>>stream\nBT /F1 24 Tf 40 100 Td (A PDF on this PC) Tj ET\nendstream endobj\n5 0 obj<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>endobj\ntrailer<</Root 1 0 R>>\n%%EOF\n"
@@ -10,12 +10,12 @@ const NOT_ENDED: i32 = -2
 /// Everything that is started from here on sees only this place.
 pub fn set_place(root: str) needs { std.Unsafe, win.Win, Os } {
     let given = com.lend(root)
-    let _ = Os.set_variable(win.wide("GLUB_TEST_PLACES"), given)
+    let _ = Os.set_variable(win.wide("HOUND_TEST_PLACES"), given)
     win.Win.free(given)
 }
 
 /// What another program does with a link. Some of these ask for `--uninstall`: should that ever be obeyed, it
-/// must not find a real Glub.
+/// must not find a real Bloodhound.
 fn click_link(data: str, args: Vec<str>) -> u64 needs { std.Unsafe, win.Win, Os } {
     set_place("$data.nowhere")
     let all: Vec<str> = ["--data-dir=$data"]
@@ -32,7 +32,7 @@ pub fn Test.ending(t: Test, process: u64, ms: u64) -> i32 needs { std.Unsafe, wi
     let _ = win.Win.close_handle(process)
     if ended { code.to_i32() } else { NOT_ENDED }
 }
-/// Starts Glub with these arguments while this window is open, and waits for it to end.
+/// Starts Bloodhound with these arguments while this window is open, and waits for it to end.
 fn Test.second_start(t: Test, args: Vec<str>) -> i32 needs { std.Unsafe, win.Win, Os } {
     let code = t.ending(click_link(t.dir, args), 15_000)
     t.idle(700)
@@ -40,7 +40,7 @@ fn Test.second_start(t: Test, args: Vec<str>) -> i32 needs { std.Unsafe, win.Win
 }
 fn Test.says(t: Test, part: str) -> bool needs { std.Unsafe, win.Win, Os } { t.wait(8000) { => t.notice().contains(part) } }
 
-/// Waits for the Glub with this data folder to end.
+/// Waits for the Bloodhound with this data folder to end.
 pub fn Test.wait_until_closed(t: Test, data: str, ms: u64) -> bool needs { std.Unsafe, win.Win, Os } {
     let lock = install.instance_lock(data)
     let closed = t.wait(ms) { => win.Win.wait(lock, 0) != 0x102 }
@@ -97,7 +97,7 @@ fn Test.opened_from_outside(mut t: Test) needs { std.Unsafe, win.Win, Os } {
         let code = t.second_start(args)
         t.check("$what is not opened", code == 0 && t.sources() == before, "$code ; ${t.sources()}")
     }
-    t.check("and Glub says that it did not", t.says("did not open that"), t.notice())
+    t.check("and Bloodhound says that it did not", t.says("did not open that"), t.notice())
     t.shot("links-2-refused")
     let code = t.second_start([])
     t.check("a second start without a link opens nothing", code == 0 && t.sources() == before, "$code ; ${t.sources()}")
@@ -159,7 +159,7 @@ fn Test.other_folders(mut t: Test) needs { std.Unsafe, win.Win, Os } {
     t.idle(2500)
     let w = open.window_of(other)
     if w != 0 { shot_of(w, "links-5-cold-start") }
-    t.check("Glub opens the link it was started with, and leaves a Glub with other data alone", ok && w != 0 && w != t.a.hwnd && t.sources() == mine, "$ok ; $w ; ${t.sources()}")
+    t.check("Bloodhound opens the link it was started with, and leaves a Bloodhound with other data alone", ok && w != 0 && w != t.a.hwnd && t.sources() == mine, "$ok ; $w ; ${t.sources()}")
     if w == 0 {
         let _ = t.ending(child, 0)
     } else {

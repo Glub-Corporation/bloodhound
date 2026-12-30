@@ -1,35 +1,35 @@
-/// Setting up, updating and removing Glub in a throwaway place, with a pretend release server.
-namespace glub.selftest
+/// Setting up, updating and removing Bloodhound in a throwaway place, with a pretend release server.
+namespace hound.selftest
 
 
-const NOTES: str = "Glub can now install and update itself.\r\n\r\n### What changed\r\n- A setup program\r\n- Updates from inside Glub"
-const AGREE_BUTTON: u64 = 100
-const CANCEL_BUTTON: u64 = 2
+const NOTES: str = "Bloodhound can now install and update itself.\r\n\r\n### What changed\r\n- A setup program\r\n- Updates from inside Bloodhound"
 
 /// What the parts of this test have in common.
 struct Setup { root: str, places: install.Places, exe: str, old: str, setup: str, program: Vec<u8> }
 
 /// What the dialog about an update says, from its heading on. "none" while there is none.
-fn Test.update_words(t: Test) -> str { if t.has("Glub Browser update") { on_one_line(t.words_of("Glub Browser update")) } else { "none" } }
+fn Test.update_words(t: Test) -> str { if t.has("Update of Bloodhound") { on_one_line(t.words_of("Update of Bloodhound")) } else { "none" } }
 fn Test.heading_is(t: Test, want: str) -> bool needs { std.Unsafe, win.Win, Os } { t.wait(8000) { => t.update_words().starts_with(want) } }
 fn Test.settings_say(t: Test, words: str) -> bool needs { std.Unsafe, win.Win, Os } { t.wait(8000) { => t.panel() == .Settings && t.dialog_has(words) } }
 
-/// The dialog of a setup program. Only one is open at a time.
-fn Test.dialog(t: Test) -> u64 needs { std.Unsafe, win.Win, Os } {
-    let _ = t.wait(15_000) { => dialog_now(t.a.hwnd) != 0 }
-    t.idle(700) // it fades in
-    dialog_now(t.a.hwnd)
+/// The window of a setup program. Only one is open at a time.
+fn Test.setup_window(t: Test) -> u64 needs { std.Unsafe, win.Win, Os } {
+    let _ = t.wait(15_000) { => setup_now(t.a.hwnd) != 0 }
+    t.idle(900)
+    setup_now(t.a.hwnd)
 }
-fn dialog_now(ours: u64) -> u64 needs { win.Win, Os } {
-    for w in other_windows(ours) { if class_of(w) == "#32770" && title_of(w) == "Glub Browser" { return w } }
+fn setup_now(ours: u64) -> u64 needs { win.Win, Os } {
+    for w in other_windows(ours) { if title_of(w) == setup.TITLE { return w } }
     0
 }
-fn Test.press_dialog(t: Test, dialog: u64, button: u64) needs { std.Unsafe, win.Win, Os } {
-    let _ = win.Win.post(dialog, 0x400 + 102, button, 0)
-    t.idle(300)
+/// Presses a key in it, as Windows hands one to a program.
+fn Test.press_in(t: Test, w: u64, key: u64) needs { std.Unsafe, win.Win, Os } {
+    let _ = win.Win.post(w, 0x100, key, 1)
+    let _ = win.Win.post(w, 0x101, key, 0xC000_0001)
+    t.idle(500)
 }
-fn other_glub(ours: u64) -> u64 needs { win.Win, Os } {
-    for w in other_windows(ours) { if class_of(w) == "GlubBrowserWindow" { return w } }
+fn other_hound(ours: u64) -> u64 needs { win.Win, Os } {
+    for w in other_windows(ours) { if class_of(w) == window.CLASS { return w } }
     0
 }
 /// Starts one of its programs and leaves it running.
@@ -38,10 +38,14 @@ fn begin_program(exe: str, args: Vec<str>) -> u64 needs { std.Unsafe, win.Win } 
 pub fn Test.update(mut t: Test) needs { std.Unsafe, win.Win, Os } {
     let root = "${t.dir}.places"
     for d in ["menu", "desktop", "data"] { files.make_dirs(files.join(root, d)) }
+    // A browser with one bookmark, for setup to bring over.
+    let theirs = files.join(root, "browsers\\Google\\Chrome\\User Data\\Default")
+    files.make_dirs(theirs)
+    put_file(files.join(theirs, "Bookmarks"), "{\"roots\":{\"bookmark_bar\":{\"type\":\"folder\",\"name\":\"Bar\",\"children\":[{\"type\":\"url\",\"name\":\"From setup\",\"url\":\"https://from-setup.example/\"}]}}}")
     set_place(root)
     let .Some(places) = install.places(.Some(root.clone())) else { return }
     let .Some(program) = files.read(win.exe_path()) else { return }
-    let setup = files.join(root, "Glub-Browser-Setup-0.0.0-x64.exe")
+    let setup = files.join(root, brand.setup_file("0.0.0"))
     let _ = try files.write(setup, program)
     put_file("$setup:Zone.Identifier", "[ZoneTransfer]\r\nZoneId=3\r\n")
     let s = Setup { root, exe: places.exe(), old: install.old_of(places.exe()), places, setup, program }
@@ -55,54 +59,82 @@ pub fn Test.update(mut t: Test) needs { std.Unsafe, win.Win, Os } {
     }
 }
 
-/// As a person uses it. Returns the window of the Glub that setup started.
+/// As a person uses it. Returns the window of the Bloodhound that setup started.
 fn Test.set_up(mut t: Test, s: Setup) -> u64 needs { std.Unsafe, win.Win, Os } {
-    let child = begin_program(s.setup, [])
-    let dialog = t.dialog()
-    shot_of(dialog, "update-1-setup")
-    t.press_dialog(dialog, CANCEL_BUTTON)
+    // Not in the folder with the data.
+    let child = begin_program(s.setup, ["--dir=${s.places.data}"])
+    let w = t.setup_window()
+    shot_of(w, "update-1-setup")
+    t.press_in(w, 0x0D)
+    shot_of(w, "update-1b-other-folder")
+    t.press_in(w, 0x1B)
     let code = t.ending(child, 20_000)
-    t.check("cancelling setup installs nothing", code == 0 && !files.exists(s.exe) && s.places.registered("DisplayVersion").is_none(), "$code")
+    t.check("setup does not install over the data, and Escape closes it", code == 0 && files.list(s.places.data).is_empty() && s.places.registered("DisplayVersion").is_none(), "$code")
 
     let child = begin_program(s.setup, [])
-    t.press_dialog(t.dialog(), AGREE_BUTTON)
+    let w = t.setup_window()
+    // From the folder to the bookmarks, and there to the first browser.
+    for key in [0x09u64, 0x09, 0x27] { t.press_in(w, key) }
+    shot_of(w, "update-1c-bookmarks")
+    // Enter there is that browser again, so go on to the red button.
+    for key in [0x09u64, 0x09, 0x0D] { t.press_in(w, key) }
+    let _ = t.wait(8000) { => s.places.registered("DisplayVersion").is_some() }
+    t.idle(600)
+    shot_of(w, "update-1d-done")
+    t.press_in(w, 0x0D)
     let code = t.ending(child, 20_000)
     let version = s.places.registered("DisplayVersion") ?? ""
-    t.check("setup installs Glub, with a Start menu entry and an entry in Installed apps", code == 0 && files.exists(s.exe) && files.exists(s.places.menu_link()) && version == install.VERSION, "$code ; $version")
+    t.check("setup installs Bloodhound, with a Start menu entry and an entry in Installed apps", code == 0 && files.exists(s.exe) && files.exists(s.places.menu_link()) && version == brand.VERSION, "$code ; $version")
     t.check("the installed exe is not marked as a download", files.read("${s.exe}:Zone.Identifier").is_none(), "")
     t.browser_entry(s.places, "after setup", true)
-    let _ = t.wait(15_000) { => other_glub(t.a.hwnd) != 0 }
-    let started = other_glub(t.a.hwnd)
-    t.check("setup starts the installed Glub", started != 0, show_windows(t.a.hwnd))
-    t.idle(3000)
+    let _ = t.wait(15_000) { => other_hound(t.a.hwnd) != 0 }
+    let started = other_hound(t.a.hwnd)
+    t.check("setup starts the installed Bloodhound", started != 0, show_windows(t.a.hwnd))
+    let workspaces = files.join(s.places.data, "workspace-v1.json")
+    let came = t.wait(12_000) { => text_of_file(workspaces).contains("https://from-setup.example/") }
+    t.check("the bookmarks of the browser picked in setup are there at the first start", came && install.take_bookmarks(s.places.data) == "", text_of_file(workspaces))
+    t.idle(1500)
     started
 }
 
 /// The installed copy is running.
 fn Test.set_up_again(mut t: Test, s: Setup, running: u64) needs { std.Unsafe, win.Win, Os } {
     let code = t.ending(begin_program(s.setup, ["--silent"]), 30_000)
-    t.check("setup leaves a Glub that is open alone", code == 1 && !files.exists(s.old), "$code")
+    t.check("setup leaves a Bloodhound that is open alone", code == 1 && !files.exists(s.old), "$code")
     let child = begin_program(s.setup, [])
-    let dialog = t.dialog()
-    shot_of(dialog, "update-2-setup-again")
-    t.press_dialog(dialog, AGREE_BUTTON)
-    t.idle(1800)
-    let dialog = t.dialog()
-    shot_of(dialog, "update-3-setup-open")
-    t.press_dialog(dialog, CANCEL_BUTTON)
-    let _ = t.ending(child, 20_000)
+    let w = t.setup_window()
+    shot_of(w, "update-2-setup-again")
+    t.press_in(w, 0x0D)
+    t.idle(2000)
+    shot_of(w, "update-3-setup-open")
+    let waited = !files.exists(s.old)
     if running != 0 { let _ = win.Win.post(running, 0x10, 0, 0) }
-    t.check("the installed Glub closes", t.wait_until_closed(files.join(s.root, "data"), 15_000), "")
+    let went_on = t.wait(20_000) { => files.exists(s.old) }
+    t.idle(1000)
+    shot_of(w, "update-3b-went-on")
+    t.press_in(w, 0x1B)
+    let code = t.ending(child, 20_000)
+    t.check("setup waits for a Bloodhound that is open, and goes on when it closes", waited && went_on && code == 0, "$waited ; $went_on ; $code")
+    t.check("the installed Bloodhound closes", t.wait_until_closed(files.join(s.root, "data"), 15_000), "")
+
+    // Another folder, and back.
+    let elsewhere = files.join(s.root, "elsewhere\\Bloodhound")
+    let code = t.ending(begin_program(s.setup, ["--silent", "--dir=$elsewhere"]), 30_000)
+    let moved = install.places(.Some(s.root.clone()))
+    let is_there = if moved is .Some(p) { p.dir == elsewhere && files.exists(p.exe()) && default_browser_is(p) } else { false }
+    t.check("setup in another folder takes Bloodhound along, and nothing stays behind", code == 0 && is_there && !files.exists(s.places.dir), "$code ; $is_there")
+    let code = t.ending(begin_program(s.setup, ["--silent", "--dir=${s.places.dir}"]), 30_000)
+    t.check("and back", code == 0 && files.exists(s.exe) && !files.exists(elsewhere), "$code")
 }
 
 fn Test.publish(t: Test, version: str, program: Vec<u8>, digest: str) {
     let port = std.hot.with_box<Site, u32>(t.site) { s => s.port }
-    let asset = js.object().str("name", "Glub-Browser-Setup-$version-x64.exe").num("size", program.len()).str("digest", "sha256:$digest").str("browser_download_url", "http://127.0.0.1:$port/setup.exe").end()
-    let release = js.object().str("tag_name", "v$version").str("name", "Glub Browser $version").flag("draft", false).flag("prerelease", true).str("body", NOTES).raw("assets", "[$asset]").end()
+    let asset = js.object().str("name", brand.setup_file(version)).num("size", program.len()).str("digest", "sha256:$digest").str("browser_download_url", "http://127.0.0.1:$port/setup.exe").end()
+    let release = js.object().str("tag_name", "v$version").str("name", "${brand.NAME} $version").flag("draft", false).flag("prerelease", true).str("body", NOTES).raw("assets", "[$asset]").end()
     t.offer("/setup.exe", program, "")
     t.offer("/releases", std.bytes.of_str("[$release]"), "")
 }
-/// Starts the window of the test as an installed Glub. The checks are asked for, not left to the clock.
+/// Starts the window of the test as an installed Bloodhound. The checks are asked for, not left to the clock.
 fn Test.start_installed(mut t: Test, s: Setup) needs { std.Unsafe, win.Win, Os } {
     let port = std.hot.with_box<Site, u32>(t.site) { s => s.port }
     if launch_with(t.dir, .Some(update.Settings { places: s.places.clone(), releases: "http://127.0.0.1:$port/releases", first_check: 3_600_000 })) is .Some(a) { t.a = a }
@@ -167,8 +199,8 @@ fn Test.updates(mut t: Test, s: Setup) needs { std.Unsafe, win.Win, Os } {
     let start = win.Win.now()
     let running = true
     while running && win.Win.now() - start < 10_000 { running = t.turn() }
-    let again = glub.peek(t.a) { c => c.restart }
-    t.check("R closes Glub and asks for a restart", again && !running, "$again ; ${win.Win.now() - start} ms")
+    let again = hound.peek(t.a) { c => c.restart }
+    t.check("R closes Bloodhound and asks for a restart", again && !running, "$again ; ${win.Win.now() - start} ms")
     window.shut_down(t.a)
     // As version 0.4.0 left it.
     if (try s.places.registry()) is .Ok(r) {
@@ -180,6 +212,12 @@ fn Test.updates(mut t: Test, s: Setup) needs { std.Unsafe, win.Win, Os } {
     t.check("the next start removes the old exe", !files.exists(s.old) && files.exists(s.exe), "")
     t.browser_entry(s.places, "after an update from a version without it", true)
 }
+fn text_of_file(path: str) -> str needs { std.Unsafe, win.Win } { std.text.from_utf8_lossy(files.read(path) ?? []) }
+fn default_browser_is(p: install.Places) -> bool needs { win.Win } {
+    let .Ok(r) = (try p.registry()) else { return false }
+    defer r.close()
+    default_browser.is_registered(r, p.exe())
+}
 fn is_file_of(path: str, content: Vec<u8>) -> bool needs { std.Unsafe, win.Win } {
     if files.read(path) is .Some(b) { b == content } else { false }
 }
@@ -188,11 +226,11 @@ fn Test.remove(mut t: Test, s: Setup) needs { std.Unsafe, win.Win, Os } {
     let mine = files.join(s.root, "data\\mine.txt")
     put_file(mine, "keep")
     let code = t.ending(begin_program(s.exe, ["--uninstall"]), 20_000)
-    let dialog = t.dialog()
-    shot_of(dialog, "update-8-remove")
-    t.press_dialog(dialog, CANCEL_BUTTON)
+    let w = t.setup_window()
+    shot_of(w, "update-8-remove")
+    t.press_in(w, 0x1B)
     t.idle(500)
-    t.check("cancelling removal keeps Glub", code == 0 && files.exists(s.exe) && files.exists(s.places.menu_link()), "$code")
+    t.check("cancelling removal keeps Bloodhound", code == 0 && files.exists(s.exe) && files.exists(s.places.menu_link()), "$code")
     let _ = t.ending(begin_program(s.exe, ["--uninstall", "--silent"]), 20_000)
     let gone = t.wait(20_000) { => !files.exists(s.exe) && s.places.registered("DisplayVersion").is_none() }
     t.idle(500)
@@ -206,36 +244,36 @@ fn Test.browser_entry(mut t: Test, p: install.Places, when: str, expected: bool)
     let any = false
     if (try p.registry()) is .Ok(r) {
         there = default_browser.is_registered(r, p.exe())
-        any = r.has_key(r"Software\Classes\GlubHTML") || r.has_key(r"Software\GlubBrowser") || r.text(r"Software\RegisteredApplications", "Glub Browser").is_some()
+        any = r.has_key(r"Software\Classes\BloodhoundHTML") || r.has_key(r"Software\Bloodhound") || r.text(r"Software\RegisteredApplications", brand.NAME).is_some()
         r.close()
     }
-    t.check("$when, Windows ${if expected { "knows" } else { "no longer knows" }} Glub as a browser", there == expected && any == expected, "$there ; $any")
+    t.check("$when, Windows ${if expected { "knows" } else { "no longer knows" }} Bloodhound as a browser", there == expected && any == expected, "$there ; $any")
 }
 
 /// The button in Settings. In this place it notes which page of Windows it would open.
 fn Test.default_browser(mut t: Test, p: install.Places) needs { std.Unsafe, win.Win, Os } {
     t.hold([VK_CONTROL], 0xBC)
-    let ok = t.settings_say("Make Glub the default browser")
+    let ok = t.settings_say("Make Bloodhound the default browser")
     t.idle(400)
     t.shot("default-1-offered")
-    t.check("Settings offers to make Glub the default browser", ok, t.dialog_words())
+    t.check("Settings offers to make Bloodhound the default browser", ok, t.dialog_words())
     let on_button = false
     for _ in 0..60u64 {
-        on_button = t.on() == "Make Glub the default browser"
+        on_button = t.on() == "Make Bloodhound the default browser"
         if on_button { break }
         t.key(0x09)
     }
     t.key(0x0D)
     let ok = t.settings_say("Windows Settings is open")
     let opened = p.read(default_browser.TEST_KEY, "Opened") ?? ""
-    t.check("its button opens Glub's page in the settings of Windows, from the keyboard", on_button && ok && opened == default_browser.SETTINGS_PAGE, "$on_button ; $ok ; $opened")
+    t.check("its button opens Bloodhound's page in the settings of Windows, from the keyboard", on_button && ok && opened == default_browser.settings_page(), "$on_button ; $ok ; $opened")
     if (try p.registry()) is .Ok(r) {
-        for scheme in ["http", "https"] { let _ = try r.set_text(default_browser.choice_key(scheme), "ProgId", default_browser.PROG_ID) }
+        for scheme in ["http", "https"] { let _ = try r.set_text(default_browser.choice_key(scheme), "ProgId", default_browser.prog_id()) }
         r.close()
     }
-    let ok = t.settings_say("Glub is the default browser")
+    let ok = t.settings_say("Bloodhound is the default browser")
     t.idle(300)
     t.shot("default-2-done")
-    t.check("Settings notices the choice, and keeps the keyboard", ok && t.on() == "Glub is the default browser", "${t.on()} / ${t.dialog_words()}")
+    t.check("Settings notices the choice, and keeps the keyboard", ok && t.on() == "Bloodhound is the default browser", "${t.on()} / ${t.dialog_words()}")
     t.key(0x1B)
 }

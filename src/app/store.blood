@@ -1,4 +1,4 @@
-/// The files that Glub keeps: Workspaces, history and settings, each a version and its content in JSON. Their
+/// The files that Bloodhound keeps: Workspaces, history and settings, each a version and its content in JSON. Their
 /// form stays the same from version to version, so that people keep what they have.
 namespace store
 
@@ -9,15 +9,6 @@ pub struct Store { dir: str }
 pub fn open(dir: str) -> Store needs { win.Win } {
     files.make_dirs(dir)
     Store { dir: dir.clone() }
-}
-
-/// First run only: copy the user's workspace and history from version 0.1. Never writes there.
-pub fn Store.import_from(s: Store, old: str) needs { win.Win } {
-    for name in ["workspace-v1.json", "activity-v1.json"] {
-        let from = files.join(old, name)
-        let to = files.join(s.dir, name)
-        if files.is_file(from) && !files.exists(to) { let _ = files.copy(from, to) }
-    }
 }
 
 fn write(s: Store, name: str, value: str) -> bool needs { win.Win } { files.replace(files.join(s.dir, name), std.bytes.of_str(value)) }
@@ -64,7 +55,6 @@ pub fn Store.save_downloads(s: Store, items: str) needs { win.Win } { let _ = wr
 pub fn Store.load_interface(s: Store) -> Option<std.json.Value> needs { std.Unsafe, win.Win } { read(s, "interface-v1.json") }
 /// `what` is an object in JSON.
 pub fn Store.save_interface(s: Store, what: str) -> bool needs { win.Win } { write(s, "interface-v1.json", "{\"version\":1,${what[1..]}") }
-pub fn Store.has_interface(s: Store) -> bool needs { win.Win } { files.exists(files.join(s.dir, "interface-v1.json")) }
 pub fn Store.has_workspace(s: Store) -> bool needs { win.Win } { files.exists(files.join(s.dir, "workspace-v1.json")) }
 /// Puts a copy of Workspaces that cannot be read beside them, before new ones are saved.
 pub fn Store.keep_workspace(s: Store) needs { win.Win } {

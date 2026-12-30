@@ -1,5 +1,9 @@
-The colors of Glub's themes come from these projects. Glub picks eight of each and mixes the rest itself.
+The colors of Bloodhound's themes come from these projects. Bloodhound picks eight of each and mixes the rest itself.
 The projects have not checked or approved the result.
+
+Blood
+  Blood, the programming language Bloodhound is written in, https://github.com/anomalyco/blood
+  Copyright (c) 2026 Anomaly
 
 Glub, Glub Light
   Nord, https://github.com/nordtheme/nord

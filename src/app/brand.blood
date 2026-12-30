@@ -1,0 +1,22 @@
+/// What makes this app itself and not another one: its names, and where it keeps things. `tools/hound.blood` reads this
+/// file too. Whoever shares a changed version gives it another NAME, ID, PROGRAM, SETUP, HOME and RELEASES here, and
+/// another icon in `assets`. Then both can be installed side by side.
+///
+/// Once people have it, only VERSION may change: Windows, the updates and their Workspaces are found by the others.
+namespace brand
+
+pub const VERSION: str = "0.1.0"
+pub const NAME: str = "Bloodhound"
+pub const COMPANY: str = "Glub Corporation"
+pub const ABOUT: str = "Keyboard-first tiling browser"
+/// Names the data folder in %LOCALAPPDATA%, the window, and the entries in the registry.
+pub const ID: str = "Bloodhound"
+/// The program is this with `.exe`.
+pub const PROGRAM: str = "bloodhound"
+/// A setup file is this, the version, and `-x64.exe`.
+pub const SETUP: str = "Bloodhound-Setup-"
+pub const HOME: str = "https://github.com/Glub-Corporation/bloodhound"
+/// Every release so far is a prerelease, which GitHub's "latest release" address leaves out.
+pub const RELEASES: str = "https://api.github.com/repos/Glub-Corporation/bloodhound/releases?per_page=20"
+
+pub fn setup_file(version: str) -> str { "$SETUP$version-x64.exe" }

@@ -196,8 +196,8 @@ test "a file is read" {
     let l = start(false)
     l.answer(.BookmarkSources([]))
     assert l.hit("Enter") && l.asked(.BookmarkFile) == 1
-    l.answer(.BookmarkFile(import_model.File { name: "huge.html", problem: "This file is too large for Glub to read." }))
-    assert l.says("This file is too large for Glub to read.")
+    l.answer(.BookmarkFile(import_model.File { name: "huge.html", problem: "This file is too large for Bloodhound to read." }))
+    assert l.says("This file is too large for Bloodhound to read.")
     l.answer(file("letter.html", "<p>Hello</p>"))
     assert l.says("There are no bookmarks in letter.html.")
     l.answer(file("a.html", "<DL><DT><H3>Fox</H3><DL><DT><A HREF=\"javascript:1\">Fox</A></DL></DL>"))
@@ -227,7 +227,7 @@ test "a click on a folder chooses it, and one on its mark opens it" {
     assert l.s.importing.step == .Choose
 }
 fn tree() -> ui.Id {
-    ui.Id.root().child("glub").child("import").child("middle").child("panel").child("body").child("steps").child("area").child("tree").child("rows").child("area")
+    ui.Id.root().child("hound").child("import").child("middle").child("panel").child("body").child("steps").child("area").child("tree").child("rows").child("area")
 }
 fn Look.click(mut l: Look, x: f32, y: f32) {
     for i in [ui.Input.Move { x, y }, .Down { x, y }, .Up { x, y }] { l.w.input_with(mut l.s, i, face.draw, face.on) }
@@ -242,4 +242,21 @@ test "in a long list only the folders near the selected one are drawn" {
     assert l.hit("End") && l.says("139 more above") && !l.says("more below")
     let r = l.w.rect_of(tree().child("row200")) ?? ui.Rect.zero()
     assert r.y > 300.0 && r.y < 700.0
+}
+
+test "what was asked for in setup is in the Stash, and said after the welcome" {
+    let s = face.new_state()
+    s.is_ready = true
+    s.now = 1_000_000
+    s.panel = .Welcome
+    desk.heard(mut s, .AskedBookmarks { from: "Chrome", found: bookmarks_of() })
+    let .Some(x) = s.trail.shelf.clone() else { assert false; return }
+    assert !x.groups.is_empty() && s.panel == .Welcome && s.notice == ""
+    desk.finish_welcome(mut s)
+    assert s.notice == "66 bookmarks from Chrome are in the Stash, beside your Workspaces."
+    // The same ones again bring nothing.
+    desk.heard(mut s, .AskedBookmarks { from: "Chrome", found: bookmarks_of() })
+    assert s.notice == "There are no new bookmarks in Chrome."
+    desk.heard(mut s, .AskedBookmarks { from: "Edge", found: import_model.Found { problem: "These bookmarks are no longer there." } })
+    assert s.notice.starts_with("The bookmarks from Edge did not come over.")
 }

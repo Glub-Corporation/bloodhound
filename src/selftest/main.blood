@@ -2,11 +2,11 @@
 /// a separate desktop that is never shown, so they cannot take the keyboard or mouse from whoever is using the
 /// computer.
 ///
-/// Messages are posted to our own window, above Windows' input queue. That covers everything Glub does with a
+/// Messages are posted to our own window, above Windows' input queue. That covers everything Bloodhound does with a
 /// key, but not the keyboard driver, an IME, or a real pointer.
 ///
-/// `tools\glub.cmd selftest` builds it and runs all of it, or the parts that are named.
-namespace glub.selftest
+/// `tools\hound.cmd selftest` builds it and runs all of it, or the parts that are named.
+namespace hound.selftest
 
 pub fn main() -> u8 needs { std.sys.Env } {
     let args = std.os.args()
@@ -20,8 +20,8 @@ fn com_text(s: str) -> Vec<u16> { win.wide(s) }
 
 pub extern service Os {
     // Only the app's own `main` may open unsafe code by itself, and a function that C can call.
-    fn run(@ptr args: [u16]) -> u8 = "glub_selftest_run"
-    fn hide(@ptr args: [u16]) -> u8 = "glub_selftest_hide"
+    fn run(@ptr args: [u16]) -> u8 = "hound_selftest_run"
+    fn hide(@ptr args: [u16]) -> u8 = "hound_selftest_hide"
 
     fn create_desktop(@ptr name: [u16], device: u64, mode: u64, flags: u32, access: u32, security: u64) -> u64 = "CreateDesktopW"
     fn close_desktop(d: u64) -> i32 = "CloseDesktop"
@@ -50,7 +50,7 @@ pub extern service Os {
     fn set_variable(@ptr name: [u16], value: u64) -> i32 = "SetEnvironmentVariableW"
     fn set_file_time(file: u64, made: u64, read: u64, mut written: u64) -> i32 = "SetFileTime"
     fn thread_code(thread: u64, mut code: u32) -> i32 = "GetExitCodeThread"
-    @c_symbol("glub_selftest_cancel") fn on_cancel() -> std.ffi.CFn<fn(u64) -> u32>
+    @c_symbol("hound_selftest_cancel") fn on_cancel() -> std.ffi.CFn<fn(u64) -> u32>
     fn data_object(folder: u64, n: u32, items: u64, inner: u64, id: com.Id, mut out: u64) -> i32 = "SHCreateDataObject"
     fn clipboard_format(@ptr name: [u16]) -> u32 = "RegisterClipboardFormatW"
     fn call_proc(proc: u64, hwnd: u64, message: u32, w: u64, l: u64) -> i64 = "CallWindowProcW"
@@ -74,16 +74,16 @@ pub extern service Os {
 /// How long a run may take, in seconds. Pictures wait for real sites.
 fn limit(what: str) -> u32 { if what.contains("pictures") || what.contains("memory") { 600 } else { 400 } }
 
-@c_fn("glub_selftest_hide")
+@c_fn("hound_selftest_hide")
 pub fn hide(args: u64) -> u8 {
-    provide { std.Unsafe, win.Win, Os } { on_hidden_desktop(win.text_at(args)) }
+    provide { std.Unsafe, win.Win, Os, ui.WindowHost } { on_hidden_desktop(win.text_at(args)) }
 }
-fn on_hidden_desktop(rest: str) -> u8 needs { std.Unsafe, win.Win, Os } {
-    // What the test itself starts, as setup, as the installed Glub or with a link, is Glub.
-    let root = win.variable("GLUB_TEST_PLACES")
-    if root.is_some() { return glub.run(open.read(win.command_line()), root) }
+fn on_hidden_desktop(rest: str) -> u8 needs { std.Unsafe, win.Win, Os, ui.WindowHost } {
+    // What the test itself starts, as setup, as the installed Bloodhound or with a link, is Bloodhound.
+    let root = win.variable("HOUND_TEST_PLACES")
+    if root.is_some() { return hound.run(open.read(win.command_line()), root) }
     // One for each run, so that several can run at the same time.
-    let place = "GlubTest${Os.process_id()}"
+    let place = "BloodhoundTest${Os.process_id()}"
     let desktop = Os.create_desktop(win.wide(place), 0, 0, 0, 0x1000_0000, 0)
     let command = win.wide("\"${win.exe_path()}\" on-hidden-desktop $rest")
     let name = com.lend(place)
@@ -101,18 +101,18 @@ fn on_hidden_desktop(rest: str) -> u8 needs { std.Unsafe, win.Win, Os } {
     code.to_u8()
 }
 
-@c_fn("glub_selftest_run")
+@c_fn("hound_selftest_run")
 pub fn run(args: u64) -> u8 {
     provide { std.Unsafe, win.Win, Os } { on_this_desktop(win.text_at(args).split(" ")) }
 }
 fn on_this_desktop(args: Vec<str>) -> u8 needs { std.Unsafe, win.Win, Os } {
     let temp: Vec<u16> = Vec.filled(1024, 0)
     let n = Os.temp_path(1024, mut temp).to_u64()
-    let dir = files.join(win.text_of(temp.view_of()[0..n]), "glub-selftest-${Os.process_id()}")
+    let dir = files.join(win.text_of(temp.view_of()[0..n]), "hound-selftest-${Os.process_id()}")
     // Windows gives numbers out again, and a run that was cut short leaves its data.
     files.remove_tree(dir)
     let .Some(a) = launch(dir) else {
-        say("FAIL | Glub does not start")
+        say("FAIL | Bloodhound does not start")
         return 1
     }
     let t = Test { a, failed: 0, dir, site: open_site() }
@@ -145,7 +145,7 @@ fn on_this_desktop(args: Vec<str>) -> u8 needs { std.Unsafe, win.Win, Os } {
     let start = win.Win.now()
     window.shut_down(t.a)
     let took = win.Win.now() - start
-    t.check("Glub ends at once", took < 5000, "$took ms")
+    t.check("Bloodhound ends at once", took < 5000, "$took ms")
     say(if t.failed == 0 { "ALL PASSED" } else { "${t.failed} FAILED" })
     files.remove_tree(t.dir)
     if t.failed == 0 { 0 } else { 1 }
@@ -156,17 +156,17 @@ pub fn say(line: str) needs { std.Unsafe, win.Win, Os } {
     let bytes = std.bytes.of_str("$line\n")
     let _ = win.Win.write_file(Os.std_handle(-11), bytes, bytes.len().to_u32(), mut done, 0)
 }
-pub fn launch(dir: str) -> Option<glub.App> needs { std.Unsafe, win.Win } {
+pub fn launch(dir: str) -> Option<hound.App> needs { std.Unsafe, win.Win } {
     launch_with(dir, .None)
 }
-pub fn launch_with(dir: str, updates: Option<update.Settings>) -> Option<glub.App> needs { std.Unsafe, win.Win } {
-    // The pictures show Glub as people have it. Every other run keeps to lists of its own.
+pub fn launch_with(dir: str, updates: Option<update.Settings>) -> Option<hound.App> needs { std.Unsafe, win.Win } {
+    // The pictures show Bloodhound as people have it. Every other run keeps to lists of its own.
     let lists = if win.command_line().contains(.Some("pictures")) { blocking.official_lists() } else { [] }
-    let r = try window.start(window.Options { data: dir.clone(), import: .None, update: updates.clone(), lists, browsers: .Some(files.join(dir, "browsers")), background: false, is_test: true, open: .None })
+    let r = try window.start(window.Options { data: dir.clone(), update: updates.clone(), lists, browsers: .Some(files.join(dir, "browsers")), background: false, is_test: true, open: .None })
     r.ok()
 }
 
-pub struct Test { a: glub.App, failed: u32, dir: str, site: u64 }
+pub struct Test { a: hound.App, failed: u32, dir: str, site: u64 }
 
 pub fn Test.check(mut t: Test, name: str, ok: bool, seen: str) needs { std.Unsafe, win.Win, Os } {
     if ok { say("pass | $name") } else {

@@ -1,6 +1,6 @@
 /// Test sites: any *.localhost name reaches this server. It has no thread of its own. It gets its turn while the
 /// test waits, and the test does nothing but wait while a page loads.
-namespace glub.selftest
+namespace hound.selftest
 
 const NONE: u64 = 0xffff_ffff_ffff_ffff
 
@@ -157,7 +157,7 @@ fn page_at(path: str, port: u32, site: u64) -> str {
         }
         "/frame" => "<!doctype html>$LOG<body style='margin:0;background:#efe'><input style='position:absolute;left:10px;top:20px;width:200px;height:30px' oninput=\"parent.postMessage({v:this.value},'*')\">"
         "/links" => "<!doctype html><title>Links</title><body style='margin:0;height:3000px'><a href='http://b.localhost:$port/target?x=1' style='${box_at(20)};background:#cdf'>link</a><button style='${box_at(80)}' onclick=\"open('/popup','p','width=300,height=200')\">popup</button><form method=post action='/target?post'><button style='${box_at(200)}'>POST</button></form><script>window.__msgs=[];addEventListener('message',e=>__msgs.push(e.data))</script>"
-        "/search" => "<!doctype html><title>Search</title><form action='/target'><input type=hidden name=q value=glub><button style='${box_at(20)}'>Search</button></form>"
+        "/search" => "<!doctype html><title>Search</title><form action='/target'><input type=hidden name=q value=hound><button style='${box_at(20)}'>Search</button></form>"
         "/dir/sub/next" => {
             let query = path[end..path.len()].clone()
             let n = std.num.parse_i64(query.replace("?p=", "")) ?? 1
@@ -178,7 +178,7 @@ fn page_at(path: str, port: u32, site: u64) -> str {
         _ => "<!doctype html><title>Target</title><h1>Target</h1>"
     }
 }
-/// A link to each file, 60 apart. Without `download`, Glub opens it like any other link.
+/// A link to each file, 60 apart. Without `download`, Bloodhound opens it like any other link.
 fn file_links(site: u64) -> str {
     let out = "<!doctype html><title>Files</title><body style='height:900px'>"
     let y: u64 = 20

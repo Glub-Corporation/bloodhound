@@ -1,4 +1,4 @@
-/// Downloads: the list, the card in the corner, and the question before Glub stops them.
+/// Downloads: the list, the card in the corner, and the question before Bloodhound stops them.
 namespace downloads_panel
 
 pub struct State {
@@ -348,7 +348,7 @@ pub fn draw_tray(mut v: ui.View<face.Msg>, s: face.State) {
 }
 fn card(mut v: ui.View<face.Msg>, f: download_text.File, about: str, wide: f32, l: theme.Look) {
     let room = wide - 28.8 - 37.6 - 25.6 - 25.6
-    let bold = kit.words(l.text, kit.NORMAL, 19.5, ui.FACE_BOLD)
+    let bold = kit.words(l, l.text, kit.NORMAL, 19.5, ui.FACE_BOLD)
     let name = kit.cut(mut v, f.name, bold.font, room)
     v.row("open", ui.Box { w: .Fixed { pt: wide }, min_h: 68.7, gap: 12.8, align: .Center
         pad: ui.Insets.xy(14.4, 12.8) }) { mut v =>
@@ -356,7 +356,7 @@ fn card(mut v: ui.View<face.Msg>, f: download_text.File, about: str, wide: f32, 
         kit.tray_icon(mut v, "icon", icon_of(f, "icon:check"), ink_of(f, l), false, l)
         v.col("words", ui.Box { gap: 2.4 }) { mut v =>
             v.text("name", name, v.style(bold))
-            kit.block(mut v, "about", about, kit.words(l.muted, kit.SMALL, 18.0), room)
+            kit.block(mut v, "about", about, kit.words(l, l.muted, kit.SMALL, 18.0), room)
         }
         kit.key(mut v, "key", "D", l)
     }
@@ -366,13 +366,13 @@ fn card(mut v: ui.View<face.Msg>, f: download_text.File, about: str, wide: f32, 
 
 // ---------- before downloads are stopped ----------
 
-/// Asks before `count` downloads are stopped, by closing Glub or by leaving private mode. The answer goes to
+/// Asks before `count` downloads are stopped, by closing Bloodhound or by leaving private mode. The answer goes to
 /// `desk.stop_downloads`.
 pub fn ask_stop(mut s: face.State, count: u64, is_closing: bool) {
     s.stopping = .Some(face.Stopping { count, is_closing })
     s.focus(stay(is_closing))
 }
-fn stay(is_closing: bool) -> str { if is_closing { "Keep Glub open" } else { "Stay in private mode" } }
+fn stay(is_closing: bool) -> str { if is_closing { "Keep Bloodhound open" } else { "Stay in private mode" } }
 /// The keys of the question, after those that every dialog has.
 pub fn question_key(mut s: face.State, k: commands.Key) -> bool {
     if k.name != "Escape" { return false }
@@ -382,7 +382,7 @@ pub fn question_key(mut s: face.State, k: commands.Key) -> bool {
 pub fn draw_question(mut v: ui.View<face.Msg>, s: face.State) {
     let .Some(q) = s.stopping else { return }
     let them = if q.count > 1 { "them" } else { "it" }
-    let text = if q.is_closing { "Closing Glub stops $them. Next time you can start $them again from Downloads." }
+    let text = if q.is_closing { "Closing Bloodhound stops $them. Next time you can start $them again from Downloads." }
     else { "Leaving private mode stops $them and forgets the list. Finished files stay in your Downloads folder." }
     kit.question(mut v, "stop", kit.Question {
         name: "Downloads are not finished"

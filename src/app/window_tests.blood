@@ -1,7 +1,7 @@
 namespace window
 
 test "a window color is six digits and nothing else" {
-    assert parse_color("#292f3a") == .Some(GROUND)
+    assert parse_color("#292f3a") == .Some(0x3a2f29) && parse_color("#090909") == .Some(GROUND)
     assert parse_color("#FF8000") == .Some(0x000080FF)
     for bad in ["", "#", "292f3a", "#fff", "#292f3a00", "#+92f3a", "#29 f3a", "#29éf3", "red"] { assert parse_color(bad).is_none() }
 }

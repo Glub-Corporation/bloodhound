@@ -19,18 +19,18 @@ fn addresses(query: str, v: visits.State) -> Vec<str> { [f.address.clone() for f
 fn kinds(query: str, s: trail.State, v: visits.State) -> Vec<suggest.Kind> { [f.kind for f in found(query, s, v)] }
 
 fn two() -> visits.State {
-    seen([visit("https://www.github.com/glub/pond", "Pond keeping: issues", 0), visit("https://docs.example.org/guide", "A guide to herons", 0)])
+    seen([visit("https://www.github.com/hound/pond", "Pond keeping: issues", 0), visit("https://docs.example.org/guide", "A guide to herons", 0)])
 }
 test "nothing is offered for an empty field or a bare scheme" {
     for q in ["", "   ", "https://", "https://www."] { assert(addresses(q, two()).is_empty()) }
 }
 test "a page is found by its address, with or without the usual beginning" {
-    for q in ["git", "github.com/glub", "https://github.com", "www.github.com", "GITHUB", " github.com/ "] {
-        assert(addresses(q, two()) == ["github.com/glub/pond"])
+    for q in ["git", "github.com/hound", "https://github.com", "www.github.com", "GITHUB", " github.com/ "] {
+        assert(addresses(q, two()) == ["github.com/hound/pond"])
     }
 }
 test "every word has to be in the title or in the address" {
-    assert(addresses("issues github", two()) == ["github.com/glub/pond"])
+    assert(addresses("issues github", two()) == ["github.com/hound/pond"])
     assert(addresses("issues herons", two()).is_empty())
 }
 test "addresses read the way people write them, but never hide a character" {
@@ -211,7 +211,7 @@ fn timed(pages: u64) -> (u64, u64) {
     (first / 1000000, slowest / 1000000)
 }
 test "it stays quick with the longest history there is" {
-    // Typing feels slow from about 100 ms. A build for tests is several times slower than Glub, and so is the machine of CI.
+    // Typing feels slow from about 100 ms. A build for tests is several times slower than Bloodhound, and so is the machine of CI.
     for pages in [2000u64, visits.MAX] {
         let t = timed(pages)
         assert(t.0 < 2000 && t.1 < 400)

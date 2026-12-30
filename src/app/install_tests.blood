@@ -2,7 +2,7 @@
 namespace install
 
 fn test_places(name: str) -> Places needs { std.Unsafe, win.Win } {
-    let root = files.join(files.temp_dir(), "glub-blood-$name-${win.Win.process_id()}")
+    let root = files.join(files.temp_dir(), "bloodhound-$name-${win.Win.process_id()}")
     files.make_dirs(root)
     let _ = win.Win.com_init(0, 2)
     places(.Some(root)) ?? Places { dir: "", menu: "", desktop: "", data: "", registry_file: .Some("") }
@@ -11,11 +11,11 @@ fn root_of(p: Places) -> str { files.parent(p.dir) ?? "" }
 /// What a browser entry consists of, written out here so that a change to it is noticed.
 fn browser_entries(p: Places) -> Vec<str> needs { win.Win } {
     let at = [
-        (r"Software\Classes\GlubHTML", ""), (r"Software\Classes\GlubHTML\shell\open\command", ""), (r"Software\Classes\GlubHTML\DefaultIcon", ""),
-        (r"Software\GlubBrowser\Capabilities", "ApplicationName"), (r"Software\GlubBrowser\Capabilities", "ApplicationDescription"),
-        (r"Software\GlubBrowser\Capabilities\URLAssociations", "http"), (r"Software\GlubBrowser\Capabilities\URLAssociations", "https"),
-        (r"Software\GlubBrowser\Capabilities\FileAssociations", ".htm"), (r"Software\GlubBrowser\Capabilities\FileAssociations", ".html"),
-        (r"Software\RegisteredApplications", "Glub Browser"),
+        (r"Software\Classes\BloodhoundHTML", ""), (r"Software\Classes\BloodhoundHTML\shell\open\command", ""), (r"Software\Classes\BloodhoundHTML\DefaultIcon", ""),
+        (r"Software\Bloodhound\Capabilities", "ApplicationName"), (r"Software\Bloodhound\Capabilities", "ApplicationDescription"),
+        (r"Software\Bloodhound\Capabilities\URLAssociations", "http"), (r"Software\Bloodhound\Capabilities\URLAssociations", "https"),
+        (r"Software\Bloodhound\Capabilities\FileAssociations", ".htm"), (r"Software\Bloodhound\Capabilities\FileAssociations", ".html"),
+        (r"Software\RegisteredApplications", "Bloodhound"),
     ]
     [p.read(e.0, e.1) ?? "missing" for e in at]
 }
@@ -26,11 +26,11 @@ test "a test never opens the real registry" {
     provide { std.Unsafe, win.Win } {
         let p = test_places("registry")
         let r = p.registry()?
-        r.set_text(r"Software\GlubTest", "Here", "yes")?
+        r.set_text(r"Software\BloodhoundTest", "Here", "yes")?
         // The file can be opened twice.
-        assert(p.read(r"Software\GlubTest", "Here") == .Some("yes"))
+        assert(p.read(r"Software\BloodhoundTest", "Here") == .Some("yes"))
         let real = registry.open(.None)?
-        assert(real.text(r"Software\GlubTest", "Here").is_none())
+        assert(real.text(r"Software\BloodhoundTest", "Here").is_none())
         r.close()
         files.remove_tree(root_of(p))
     }
@@ -45,27 +45,27 @@ test "an update adds the browser entry and removal leaves the entries of others"
         let r = p.registry()?
         for t in theirs { r.set_text(t.0, t.1, "theirs")? }
         // What version 0.4.0 leaves behind.
-        r.set_text(UNINSTALL_KEY, "DisplayVersion", "0.4.0")?
+        r.set_text(uninstall_key(), "DisplayVersion", "0.4.0")?
         assert(is_all_missing(browser_entries(p)))
         p.tidy_up()
-        assert(p.registered("DisplayVersion") == .Some(VERSION))
+        assert(p.registered("DisplayVersion") == .Some(brand.VERSION))
         let entries = browser_entries(p)
         assert(!entries.contains("missing"))
         assert(entries[1] == "\"${p.exe()}\" --open \"%1\"")
-        for i in 5..9u64 { assert(entries[i] == "GlubHTML") }
-        assert(entries[9] == r"Software\GlubBrowser\Capabilities")
+        for i in 5..9u64 { assert(entries[i] == "BloodhoundHTML") }
+        assert(entries[9] == r"Software\Bloodhound\Capabilities")
         assert(default_browser.is_registered(r, p.exe()) && !default_browser.is_registered(r, "elsewhere.exe"))
 
-        // Only the user's choice of Glub for both kinds of address counts.
+        // Only the user's choice of Bloodhound for both kinds of address counts.
         assert(!default_browser.is_default(p))
-        r.set_text(default_browser.choice_key("https"), "ProgId", "GlubHTML")?
+        r.set_text(default_browser.choice_key("https"), "ProgId", "BloodhoundHTML")?
         assert(!default_browser.is_default(p))
-        r.set_text(default_browser.choice_key("http"), "ProgId", "GlubHTML")?
+        r.set_text(default_browser.choice_key("http"), "ProgId", "BloodhoundHTML")?
         assert(default_browser.is_default(p))
 
         p.uninstall(false)?
         assert(is_all_missing(browser_entries(p)))
-        for gone in [r"Software\Classes\GlubHTML", r"Software\GlubBrowser", UNINSTALL_KEY] { assert(!r.has_key(gone)) }
+        for gone in [r"Software\Classes\BloodhoundHTML", r"Software\Bloodhound", uninstall_key()] { assert(!r.has_key(gone)) }
         for t in theirs { assert(r.text(t.0, t.1) == .Some("theirs")) }
         r.close()
         files.remove_tree(root_of(p))
@@ -80,7 +80,7 @@ test "installs, updates and removes" {
         p.install(std.bytes.of_str("one"), false)?
         assert(text_in(p.exe()) == "one")
         assert(files.exists(p.menu_link()) && !files.exists(p.desktop_link()))
-        assert(p.registered("DisplayVersion") == .Some(VERSION))
+        assert(p.registered("DisplayVersion") == .Some(brand.VERSION))
         assert(!browser_entries(p).contains("missing"))
         assert(p.registered("UninstallString") == .Some("\"${p.exe()}\" --uninstall"))
 
@@ -105,6 +105,45 @@ test "installs, updates and removes" {
 }
 
 test "knows a setup file by its name" {
-    for yes in [r"C:\a\Glub-Browser-Setup-0.3.0-x64.exe", r"C:\a\glub-browser-setup-0.3.0-x64 (1).exe", "Glub-Browser-Setup-1.0.0-x64.exe"] { assert(is_setup_name(yes)) }
-    assert(!is_setup_name("glub-browser.exe") && !is_setup_name(r"C:\Glub-Browser-Setup\glub-browser.exe"))
+    for yes in [r"C:\a\Bloodhound-Setup-0.3.0-x64.exe", r"C:\a\bloodhound-setup-0.3.0-x64 (1).exe", "Bloodhound-Setup-1.0.0-x64.exe"] { assert(is_setup_name(yes)) }
+    assert(!is_setup_name("bloodhound.exe") && !is_setup_name(r"C:\Bloodhound-Setup\bloodhound.exe"))
+}
+
+test "a folder is one of its own, and one that can be written to" {
+    provide { std.Unsafe, win.Win } {
+        assert folder_in(r"D:\Programs") == r"D:\Programs\Bloodhound"
+        assert folder_in("D:\\") == r"D:\Bloodhound"
+        assert folder_in(r"D:\bloodhound") == r"D:\bloodhound"
+        let p = test_places("folder")
+        let new = files.join(root_of(p), "new\\Bloodhound")
+        assert p.problem_with(new) == "" && !files.exists(new)
+        // A file is where the folder would have to be.
+        let file = files.join(root_of(p), "file")
+        files.write(file, [])?
+        for bad in ["", "Bloodhound", r"..\Bloodhound", p.data.clone(), "${p.data.upper()}\\Bloodhound", files.join(file, "Bloodhound")] { assert p.problem_with(bad) != "" }
+        files.remove_tree(root_of(p))
+    }
+}
+test "in another folder it leaves the old one, and is found there" {
+    provide { std.Unsafe, win.Win } {
+        let p = test_places("move")
+        for d in [p.menu.clone(), p.desktop.clone(), p.data.clone()] { files.make_dirs(d) }
+        p.install(std.bytes.of_str("one"), true)?
+        let next = Places { dir: files.join(root_of(p), "elsewhere"), ..p.clone() }
+        next.install(std.bytes.of_str("two"), false)?
+        assert text_in(next.exe()) == "two" && !files.exists(p.dir) && !files.exists(p.desktop_link())
+        assert (places(.Some(root_of(p))) ?? p.clone()).dir == next.dir
+        next.uninstall(false)?
+        assert !files.exists(next.dir)
+        files.remove_tree(root_of(p))
+    }
+}
+test "the browser picked in setup is taken once" {
+    provide { std.Unsafe, win.Win } {
+        let p = test_places("bring")
+        assert take_bookmarks(p.data) == ""
+        p.leave_bookmarks("Chrome/Default")
+        assert take_bookmarks(p.data) == "Chrome/Default" && take_bookmarks(p.data) == ""
+        files.remove_tree(root_of(p))
+    }
 }
