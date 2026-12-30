@@ -136,7 +136,7 @@ const VISIBLE: f64 = 3.0
 pub fn is_light(c: Colors) -> bool { luminance(c.canvas) > luminance(c.text) }
 
 /// The first step from `color` towards `goal` that stands out enough from both backgrounds.
-fn move_until(color: u32, goal: u32, one: u32, two: u32, least: f64) -> Option<u32> {
+pub fn move_until(color: u32, goal: u32, one: u32, two: u32, least: f64) -> Option<u32> {
     for step in 0..21u32 {
         let moved = mix(color, goal, step.to_f64() / 20.0)
         if contrast(moved, one) >= least && contrast(moved, two) >= least { return .Some(moved) }

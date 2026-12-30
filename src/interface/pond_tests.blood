@@ -1,0 +1,33 @@
+namespace pond
+
+/// The first water that hides its text, or "".
+fn hidden(l: theme.Look) -> str {
+    for x in tints(l) {
+        let w = water(l, x.1)
+        for c in [w.shallow, w.mid, w.deep, w.floor] { if theme.contrast(l.text, c) < 4.5 { return "${x.0} ${theme.write(c)}" } }
+    }
+    if theme.contrast(l.muted, l.panel) < 4.4 { "field" } else { "" }
+}
+test "all text on the practice pages can be read in every theme" {
+    assert [ "${t.name}: ${hidden(theme.look(t.colors))}" for t in theme.built_in() if hidden(theme.look(t.colors)) != "" ].is_empty()
+    // Also with colors that nobody could read as they are.
+    assert hidden(theme.look(theme.Colors { canvas: 0x808080, panel: 0x7f7f7f, text: 0x858585, accent: 0x808080, link: 0x808080, good: 0xffffff, mark: 0, danger: 0x808080 })) == ""
+}
+test "each theme and each page looks different" {
+    let seen: std.Set<str> = std.Set.new()
+    for t in theme.built_in() { assert seen.insert(css(theme.look(t.colors))) }
+    let l = theme.look(theme.built_in()[1].colors)
+    let all: Vec<u32> = []
+    for x in tints(l) {
+        assert !all.contains(water(l, x.1).mid)
+        all.push(water(l, x.1).mid)
+    }
+}
+test "the colors go into the page, and only into those of the tour" {
+    let l = theme.default_look()
+    let page = dress("<head>$EMPTY</head>", l)
+    assert page.contains("--sky:${theme.write(l.canvas)}") && page.contains("color-scheme:dark") && page.contains("--round:3px")
+    assert !page.contains(EMPTY)
+    assert dress("<p>nothing to fill</p>", l) == "<p>nothing to fill</p>"
+    assert script(l).contains("location.origin===\"https://practice.hound.invalid\"")
+}

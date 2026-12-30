@@ -304,7 +304,10 @@ fn answer(a: hound.App, q: ask.Ask) needs { std.Unsafe, win.Win } {
         .DropPrivate => downloads.clear_private(a)
         .Close(is_yes) => if downloads.on_close_answer(a, is_yes) { window.begin_close(a) }
         .SleepPages(on) => sleep.set_on(a, on)
-        .Tint(color) => if window.set_color(a.hwnd, color) { hound.edit(a) { mut c => c.color = .Some(color.clone()) } }
+        .Tint(color) => {
+            if window.set_color(a.hwnd, color) { hound.edit(a) { mut c => c.color = .Some(color.clone()) } }
+            for id in view.ids(a) { if view.find(a, id) is .Some(v) { page.dress_practice(a, v) } }
+        }
         .Copy { name, code } => hound.tell(a, .Copied { name: name.clone(), ok: clipboard.write(a.hwnd, code) })
         .License(file) => hound.tell(a, .License { file: file.clone(), text: if assets.find("licenses/$file") is .Some(f) { assets.text(f) } else { "" } })
         .Monitors => hound.tell(a, .Monitors(monitors.picker(a.hwnd)))

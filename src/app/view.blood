@@ -150,7 +150,7 @@ pub fn on_event(a: hound.App, on: hound.On, id: u32, x: u64, args: u64) -> i32 n
             // 1: the process of this page.
             if kind == 1 { page.recover(a, id) }
         }
-        .PracticeAsset => return serve(a, args, page.PRACTICE_ORIGIN, "practice/", page.PRACTICE_HEADERS)
+        .PracticeAsset => return serve(a, args, page.PRACTICE_ORIGIN, PRACTICE, page.PRACTICE_HEADERS)
         .ReaderNavigating => {
             if !reader.is_own(com.text(args, slot.NAVARGS_URI)) { return com.set(args, slot.NAVARGS_SET_CANCEL, true) }
         }
@@ -199,6 +199,7 @@ pub fn on_event(a: hound.App, on: hound.On, id: u32, x: u64, args: u64) -> i32 n
     0
 }
 
+const PRACTICE: str = "practice/"
 /// Answer a request for `origin` from the files built into the exe, under `folder`.
 fn serve(a: hound.App, args: u64, origin: str, folder: str, headers: str) -> i32 needs { std.Unsafe, win.Win } {
     let request = com.object(args, slot.RESARGS_REQUEST)
@@ -214,7 +215,11 @@ fn serve(a: hound.App, args: u64, origin: str, folder: str, headers: str) -> i32
     let reason = "Not Found"
     let head = ""
     if assets.find(path) is .Some(file) {
-        stream = win.Win.mem_stream(file.at, file.size)
+        if folder == PRACTICE && path.ends_with(".html") && a.layer != 0 {
+            let html = assets.text(file)
+            let bytes = std.bytes.of_str(layer.peek(a) { l => pond.dress(html, l.state.look) })
+            stream = win.Win.stream_of(bytes, bytes.len().to_u32())
+        } else { stream = win.Win.mem_stream(file.at, file.size) }
         code = 200
         reason = "OK"
         head = "Content-Type: ${mime(path)}\nX-Content-Type-Options: nosniff$headers"
