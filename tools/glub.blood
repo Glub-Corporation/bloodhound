@@ -226,8 +226,8 @@ fn fetch_sdk() needs { std.sys.Host } fails { Failed, std.sys.IoError, std.sys.N
 fn write_resources() needs { std.sys.Host } fails { Failed, std.sys.IoError, std.Malformed } {
     let version = version()?
     // The pages of Glub's own that the engine shows, by their address, and the licenses of what is in the exe.
-    let names: Vec<str> = []
-    let paths: Vec<str> = []
+    let names: Vec<str> = ["licenses/glub.txt"]
+    let paths: Vec<str> = ["LICENSE"]
     for (folder, from) in [("practice", "assets\\pages\\practice"), ("reader", "assets\\pages\\reader"), ("licenses", "assets\\licenses")] {
         for e in std.sys.Fs.list(from)? {
             names.push("$folder/${e.name}")

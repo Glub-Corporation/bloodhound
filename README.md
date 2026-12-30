@@ -98,7 +98,17 @@ More than one window, sync, page translation, clearing the data of one site, and
 - Glub stays small. Prefer what Windows and WebView2 already do, and write it in Blood: JavaScript is only for what has
   to run inside a page.
 - Comments say why, not what.
+- What you send in is shared under the license below.
 
-## Licenses
+## License
 
-What Glub uses from others, and under which terms, is in `assets/licenses`. The app shows them too.
+Copyright (C) 2026 Glub Corporation
+
+Glub is free software: you can use, change and share it under the terms of version 3 of the GNU General Public License,
+which is in `LICENSE`. It comes without any warranty. Whoever shares a changed version has to share its source under the
+same terms.
+
+The license is for the code. It gives no right to the name Glub or its icon: please give a changed version that you share
+a name and an icon of its own.
+
+What Glub uses from others, and under which terms, is in `assets/licenses`.
