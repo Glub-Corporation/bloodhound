@@ -1,5 +1,6 @@
 namespace page_scripts
 
+const LOOK: Letters = Letters { paper: 0xdc1f3a, ink: 0x0a0a0a, is_ink: true }
 const PAGE: str = "https://pond.example/"
 fn files() -> Files { Files { scroll: "SCROLL", next: "NEXT", deep: "DEEP", media: "MEDIA", hints: "HINTS" } }
 /// Runs what was asked with these answers, one a script, and says which scripts ran.
@@ -52,15 +53,15 @@ test "the address one step up keeps the site" {
 
 test "the frames of a page get different letters" {
     let said: Vec<str> = ["[{\"count\":2,\"id\":\"inner\",\"isTop\":false},null,{\"count\":3,\"id\":\"top\",\"isTop\":true},{\"count\":0,\"id\":\"ad\",\"isTop\":false}]", "[null,{\"isBottomBusy\":true}]"]
-    let out = play(.ShowHints(.Buttons), said, PAGE)
+    let out = play(.ShowHints { target: .Buttons, look: LOOK }, said, PAGE)
     assert(out.0 == .Hints { count: 5, bar_on_top: true })
     assert(out.1.len() == 2)
-    assert(out.1[0].code == "(() => {\nDEEP\nHINTS\nhints();\nreturn window.BloodhoundHints.prepare('action');\n})();")
+    assert(out.1[0].code == "(() => {\nDEEP\nHINTS\nhints();\nreturn window.BloodhoundHints.prepare('action', {ink: '#0a0a0a', isInk: true, paper: '#dc1f3a'});\n})();")
     assert(out.1[1].code.contains("BloodhoundHints.draw({\"top\":0,\"inner\":3,\"ad\":5}, 5)"))
     assert(out.1[1].in_frames && !out.1[1].under_reader)
 }
 test "a page without anything to click draws no letters" {
-    let out = play(.ShowHints(.Links), ["[{\"count\":0,\"id\":\"top\",\"isTop\":true}]"], PAGE)
+    let out = play(.ShowHints { target: .Links, look: LOOK }, ["[{\"count\":0,\"id\":\"top\",\"isTop\":true}]"], PAGE)
     assert(out.0 == .Hints { count: 0, bar_on_top: false })
     assert(out.1.len() == 1)
 }
@@ -126,7 +127,7 @@ test "a page plays when one of its frames does" {
     assert(play(.ProbeMedia, ["[null]"], PAGE).0 == .Failed)
 }
 test "a frame that hangs holds up nothing" {
-    let out = play(.ShowHints(.Links), ["", "{\"count\":2,\"id\":\"top\",\"isTop\":true}", "[{\"isBottomBusy\":false}]"], PAGE)
+    let out = play(.ShowHints { target: .Links, look: LOOK }, ["", "{\"count\":2,\"id\":\"top\",\"isTop\":true}", "[{\"isBottomBusy\":false}]"], PAGE)
     assert(out.0 == .Hints { count: 2, bar_on_top: false })
     assert(!out.1[1].in_frames)
     assert(out.1[1].code == out.1[0].code)
@@ -137,13 +138,13 @@ test "a frame that hangs holds up nothing" {
 test "a letter waits for the labels it was meant for" {
     let f = files()
     let q = Turns {}
-    assert(q.ask(f, .ShowHints(.Links)).is_some())
+    assert(q.ask(f, .ShowHints { target: .Links, look: LOOK }).is_some())
     assert(q.ask(f, .PickHint { typed: "A", target: .Links }) == .None)
     let drawing = q.on_answer(f, .Some(js.parse("[{\"count\":1,\"id\":\"top\",\"isTop\":true}]")), PAGE)
     assert(drawing.done == .None)
     assert(drawing.run is .Some(r) && r.code.contains(".draw("))
     let drawn = q.on_answer(f, .Some(js.parse("[null]")), PAGE)
-    assert(drawn.done == .Some(Done { ask: .ShowHints(.Links), answer: .Hints { count: 1, bar_on_top: false } }))
+    assert(drawn.done == .Some(Done { ask: .ShowHints { target: .Links, look: LOOK }, answer: .Hints { count: 1, bar_on_top: false } }))
     assert(drawn.run is .Some(r) && r.code.contains(".pick("))
     // Also after something went wrong.
     assert(q.ask(f, .ClearHints) == .None)

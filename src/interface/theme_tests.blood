@@ -91,3 +91,14 @@ test "the choice is saved, and what cannot be read is dropped" {
     assert theme.read_setting(text) == theme.Setting { chosen: theme.DEFAULT, own: [mine] }
     assert theme.read_setting("{ half") == theme.Setting { chosen: theme.DEFAULT, own: [] }
 }
+
+test "the letters over a page can be read in every theme, and the two kinds told apart" {
+    for t in theme.built_in() {
+        let l = theme.look(t.colors)
+        let links = l.letters(true)
+        let buttons = l.letters(false)
+        assert links.paper == l.accent && buttons.paper != links.paper
+        for x in [links, buttons] { assert theme.contrast(x.paper, x.ink) >= 4.5 }
+        assert theme.distance(links.paper, buttons.paper) > 4000.0
+    }
+}

@@ -6,7 +6,7 @@ test "I presses a button and stays on the page" {
     p.picks = ["{\"tagName\":\"BUTTON\"}"]
     presses(mut p, ["Ctrl+2", "i"])
     assert(p.s.context == .Hints && mode(p.s) == .Hints)
-    assert(was_told(p, "prepare('action')"))
+    assert(was_told(p, "prepare('action'"))
     presses(mut p, ["a"])
     assert(mode(p.s) == .Normal && p.s.waiting == "")
     assert(here(p) == "https://github.com" && p.s.trail.nodes.len() == 1)

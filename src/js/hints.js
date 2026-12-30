@@ -1,7 +1,7 @@
 // Runs in every frame of the page, after deep.js. Draws letters on what can be clicked, and presses what was picked.
 // It stays in the page between keys, as `window.BloodhoundHints`.
 function hints() {
-  const runtimeVersion = 9;
+  const runtimeVersion = 10;
   if (window.BloodhoundHints && window.BloodhoundHints.version === runtimeVersion) {
     return;
   }
@@ -15,7 +15,8 @@ function hints() {
     // changing from one key's letters to the other's does not flash.
     let faded = null;
     let shade = null;
-    let kind = 'tile-spawn';
+    // `paper` and `ink` are colors, and `isInk` is the print of the theme Blood.
+    let look = { ink: '#0b1420', isInk: false, paper: '#8ec5ff' };
     let typed = '';
     let frame = 0;
     let markers = [];
@@ -456,12 +457,12 @@ function hints() {
         if (shown) revealed.push(shown);
       }
     }
-    async function prepare(target) {
+    async function prepare(target, colors) {
       const before = layer || faded;
       layer = faded = null;
       clear();
       faded = before;
-      kind = target;
+      look = colors;
       if (target === 'action' && nudgePlayers()) {
         await new Promise((resolve) => setTimeout(resolve, 60));
         // They would put them away again while the letters are being read.
@@ -586,25 +587,28 @@ function hints() {
         entry.label = label;
         const marker = document.createElement('span');
         marker.textContent = label;
-        // Not the colors of the theme: the page can read these, and a theme of one's own would be
-        // a mark that every site recognizes. Dark on bright, with a dark edge, shows on any page.
-        marker.style.cssText = [
+        marker.style.cssText = 'all: initial; position: fixed; z-index: 2147483647; pointer-events: none';
+        // The page cannot look into this part, nor can it see what only this script knows. A theme of
+        // one's own would be a mark that every site recognizes.
+        const cap = document.createElement('span');
+        cap.textContent = label;
+        cap.style.cssText = [
           'all: initial',
-          'position: fixed',
-          'z-index: 2147483647',
+          'display: block',
           'box-sizing: border-box',
           'min-width: 20px',
           'padding: 1px 5px 2px',
-          'border-radius: 4px',
-          'background: ' + (kind === 'action' ? '#ffc94d' : '#8ec5ff'),
-          'color: #0b1420',
-          'font: 700 13px/1.15 "Segoe UI", system-ui, sans-serif',
+          'border-radius: ' + (look.isInk ? '1px' : '4px'),
+          'background: ' + look.paper,
+          'color: ' + look.ink,
+          'font: 700 13px/1.15 ' + (look.isInk ? 'Consolas, monospace' : '"Segoe UI", system-ui, sans-serif'),
           'letter-spacing: .03em',
           'text-align: center',
           'white-space: nowrap',
-          'box-shadow: 0 0 0 1.5px #0b1420',
-          'pointer-events: none'
+          // Dark in every theme, so that it shows on any page.
+          'box-shadow: 0 0 0 1.5px #0a0a0a'
         ].join(';');
+        marker.attachShadow({ mode: 'closed' }).append(cap);
         marker.dataset.houndHint = label;
         layer.append(marker);
         markers.push(marker);
@@ -628,7 +632,6 @@ function hints() {
     }
     function start(target) {
       clear();
-      kind = target;
       targets = getTargets(target);
       draw({ [id]: 0 }, targets.length);
       return targets.length;

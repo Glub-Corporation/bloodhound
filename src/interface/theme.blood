@@ -244,6 +244,18 @@ pub fn look(chosen: Colors) -> Look {
         depth: if light { 0.45 } else { 1.0 }
     }
 }
+/// The letters over a page, and their bar: those of links have the color of the selection. Those of buttons have whichever
+/// other color is further from it, so that the two can be told apart.
+pub fn Look.letters(l: Look, are_links: bool) -> page_scripts.Letters {
+    let paper = if are_links { l.accent } else if distance(l.mark, l.accent) > distance(l.link, l.accent) { l.mark } else { l.link }
+    let ink = if contrast(l.deep, paper) >= READABLE { l.deep } else if contrast(WHITE, paper) > contrast(BLACK, paper) { WHITE } else { BLACK }
+    page_scripts.Letters { paper, ink, is_ink: l.is_ink }
+}
+fn distance(a: u32, b: u32) -> f64 {
+    let out: f64 = 0.0
+    for i in 0..3u32 { out += (channel(a, i) - channel(b, i)) * (channel(a, i) - channel(b, i)) }
+    out
+}
 /// Corners that are `radius` round in every other theme.
 pub fn Look.round(l: Look, radius: f32) -> f32 { if l.is_ink { std.num.min(radius, 3.0) } else { radius } }
 pub fn Colors.round(c: Colors, radius: f32) -> f32 { if c.is_ink { std.num.min(radius, 3.0) } else { radius } }

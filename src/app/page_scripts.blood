@@ -81,9 +81,12 @@ fn media_name(m: Media) -> str {
     }
 }
 
+/// What letters look like. `is_ink` is for a theme set like the pages of Blood.
+@derive(Copy, Eq)
+pub struct Letters { paper: u32, ink: u32, is_ink: bool }
 @derive(Eq)
 pub enum Ask {
-    ShowHints(Target)
+    ShowHints { target: Target, look: Letters }
     PickHint { typed: str, target: Target }
     /// Whether the letters went without a key, because the page was clicked or left.
     AreHintsGone
@@ -124,7 +127,7 @@ pub struct Task {
 pub fn new_task(f: Files, ask: Ask) -> Task {
     let run = match ask {
         // Each frame draws its own labels, but no two of them may be the same. So they are counted first.
-        .ShowHints(t) => f.with_hints("window.BloodhoundHints.prepare('${target_name(t)}')")
+        .ShowHints { target, look } => f.with_hints("window.BloodhoundHints.prepare('${target_name(target)}', {ink: '${theme.write(look.ink)}', isInk: ${look.is_ink}, paper: '${theme.write(look.paper)}'})")
         .PickHint { typed, target } => {
             let q = js.quote(typed)
             f.with_hints("window.BloodhoundHints.pick($q, '${target_name(target)}') || window.BloodhoundHints.missed($q)")
@@ -159,7 +162,7 @@ pub fn Task.on_answer(mut t: Task, f: Files, said: Option<std.json.Value>, url: 
 fn Task.after(mut t: Task, f: Files, all: Vec<std.json.Value>, url: str) -> Next {
     t.step += 1
     match t.ask {
-        .ShowHints(_) => {
+        .ShowHints { .. } => {
             if t.step == 2 { return .Done(.Hints { count: t.count, bar_on_top: any(all, "isBottomBusy") }) }
             let first = first_labels(all, mut t.count)
             if t.count == 0 { return .Done(.Hints { count: 0, bar_on_top: false }) }

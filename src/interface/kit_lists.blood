@@ -374,16 +374,17 @@ fn open_floating<Msg>(mut v: ui.View<Msg>, id: str, kind: Float, w: ui.Sizing, l
     v.open_row(id, ui.Box { w, gap, align: .Center, style: box, pad })
 }
 /// Which letters are on the page, and the key for the other ones: `groups` are a key and a name each, and `at` is the
-/// one that is there now. The colors are those of the letters, whatever the theme.
+/// one that is there now, in the color of its letters.
 pub fn hint_bar<Msg>(mut v: ui.View<Msg>, id: str, groups: [[str; 2]], at: u64, l: theme.Look) {
     let quiet = v.style(words(l, l.second, SMALL, 18.0, ui.FACE_SEMIBOLD))
     let quiet_key = v.style(words(l, l.second, SMALL, 18.0, ui.FACE_BOLD))
-    let dark = v.style(words(l, 0x0b1420, SMALL, 18.0, ui.FACE_SEMIBOLD))
-    let dark_key = v.style(words(l, 0x0b1420, SMALL, 18.0, ui.FACE_BOLD))
+    let look = l.letters(at == 0)
+    let dark = v.style(words(l, look.ink, SMALL, 18.0, ui.FACE_SEMIBOLD))
+    let dark_key = v.style(words(l, look.ink, SMALL, 18.0, ui.FACE_BOLD))
     floating(mut v, id, .Bar, .Hug, l) { mut v =>
         for i in 0..groups.len() {
             let here = i == at
-            let box = v.style(ui.Style { bg: .Some(if !here { ui.Color.clear() } else if i == 0 { color(0x8ec5ff) } else { color(0xffc94d) }), radius: l.round(RADIUS_SM) })
+            let box = v.style(ui.Style { bg: .Some(if here { color(look.paper) } else { ui.Color.clear() }), radius: l.round(RADIUS_SM) })
             if i > 0 { v.row_at("between", i, ui.Box { w: .Hug, pad: ui.Insets.xy(5.6, 0.0) }) { mut v => key(mut v, "tab",
                 "Tab", l) } }
             v.row_ix(i, ui.Box { w: .Hug, gap: 7.4, style: box, pad: ui.Insets.xy(11.2, 5.6) }) { mut v =>

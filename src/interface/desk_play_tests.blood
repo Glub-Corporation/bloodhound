@@ -128,8 +128,8 @@ fn catch_up(mut p: Play) {
 }
 fn answer(mut p: Play, run: page_scripts.Run) -> Option<std.json.Value> {
     if p.fails { return .None }
-    let one = if run.code.contains("prepare('tile-spawn')") { "{\"count\":${p.links},\"id\":\"top\",\"isTop\":true}" }
-        else if run.code.contains("prepare('action')") { "{\"count\":${p.buttons},\"id\":\"top\",\"isTop\":true}" }
+    let one = if run.code.contains("prepare('tile-spawn'") { "{\"count\":${p.links},\"id\":\"top\",\"isTop\":true}" }
+        else if run.code.contains("prepare('action'") { "{\"count\":${p.buttons},\"id\":\"top\",\"isTop\":true}" }
         else if run.code.contains("BloodhoundHints.pick(") {
             if p.picks.is_empty() { "null" } else {
                 let next = p.picks[0].clone()
