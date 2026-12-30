@@ -207,10 +207,12 @@ fn Test.private_passwords(mut t: Test) needs { std.Unsafe, win.Win, Os } {
     let middle = win.Point { x: r.right / 2, y: r.bottom / 2 }
     let _ = win.Win.to_screen(t.a.hwnd, mut middle)
     let _ = win.Win.post(t.a.hwnd, 0x20A, ((-120i32).to_u32() << 16).to_u64(), (middle.y.to_u32().to_u64() << 16) | (middle.x.to_u32() & 0xffff).to_u64())
-    let between = t.wait(1000) { => t.scrolled() > 0.0 && t.scrolled() < 100.0 }
-    let arrived = t.wait(1000) { => t.scrolled() == 100.0 }
+    // As many lines as this PC is set to.
+    let goes = drive.wheel_way(120, win.wheel_lines(false), 0.0)
+    let between = t.wait(1000) { => t.scrolled() > 0.0 && t.scrolled() < goes }
+    let arrived = t.wait(1000) { => std.f32.abs(t.scrolled() - goes) <= 1.0 }
     // Windows can be set to show less movement, and then it is there at once.
-    t.check("a notch of the wheel glides to where it goes", arrived && (between || t.state { s => s.look.seen.still }), "$between ${t.scrolled()}")
+    t.check("a notch of the wheel glides to where it goes", arrived && (between || t.state { s => s.look.seen.still }), "$between ${t.scrolled()} of $goes")
     t.turn_wheel(40)
     t.shot("data-5-private")
     t.check("and its settings show no switch", !t.has(SWITCH) && t.panel_words().contains("Private mode never saves"), t.panel_words())

@@ -102,6 +102,7 @@ pub extern service Win {
     fn place_composing(method: u64, c: Composing) -> i32 = "ImmSetCompositionWindow"
     fn place_candidates(method: u64, c: Candidates) -> i32 = "ImmSetCandidateWindow"
     fn metric(index: i32, dpi: u32) -> i32 = "GetSystemMetricsForDpi"
+    fn setting(what: u32, with: u32, mut to: u32, how: u32) -> i32 = "SystemParametersInfoW"
     fn set_foreground(hwnd: u64) -> i32 = "SetForegroundWindow"
     fn find_window(parent: u64, after: u64, @ptr class: [u16], title: u64) -> u64 = "FindWindowExW"
     fn set_prop(hwnd: u64, @ptr name: [u16], value: u64) -> i32 = "SetPropW"
@@ -419,6 +420,14 @@ pub fn bytes_at(p: u64, n: u64) -> Vec<u8> needs { std.Unsafe } {
 pub fn load(p: u64, i: u64) -> u64 needs { std.Unsafe } { std.ffi.Ptr.from_raw<u64>(p).read_at(i) }
 pub fn store(p: u64, i: u64, v: u64) needs { std.Unsafe } { std.ffi.MutPtr.from_raw<u64>(p).write_at(i, v) }
 
+/// Instead of a number of lines, for a wheel that turns whole pages.
+pub const WHOLE_PAGE: u32 = std.u32.MAX
+/// How many lines a notch of the wheel scrolls, or characters of the wheel for sideways, as set in Windows.
+pub fn wheel_lines(is_sideways: bool) -> u32 needs { Win } {
+    let n: u32 = 3
+    let _ = Win.setting(if is_sideways { 0x6C } else { 0x68 }, 0, mut n, 0)
+    n
+}
 /// The two halves of a message's number, as the signed screen position they hold.
 pub fn point_of(l: u64) -> Point { Point { x: low(l), y: low(l >> 16) } }
 pub fn low(n: u64) -> i32 { n.to_i16().to_i32() }

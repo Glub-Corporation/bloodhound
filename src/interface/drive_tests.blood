@@ -1,0 +1,9 @@
+namespace drive
+
+test "a notch of the wheel goes as far as Windows is set to" {
+    assert wheel_way(120, 3, 800.0) == 100.0 && wheel_way(-120, 3, 800.0) == -100.0
+    // A fine wheel sends parts of a notch.
+    assert wheel_way(30, 3, 800.0) == 25.0
+    assert wheel_way(120, 6, 800.0) == 200.0 && wheel_way(120, 0, 800.0) == 0.0
+    assert wheel_way(120, win.WHOLE_PAGE, 800.0) == 700.0
+}
