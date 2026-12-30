@@ -1,7 +1,6 @@
 # Contributing
 
-- Run `tools\hound.cmd check` before every change you send, and `selftest` after changing keys, focus, tiles, navigation
-  or the tour.
+- Run `tools\hound.cmd check` before every change you send, and the parts of `selftest` that [belong to it](#which-parts-to-run).
 - Bloodhound stays small. Prefer what Windows and WebView2 already do, and write it in Blood: JavaScript is only for what
   has to run inside a page.
 - Comments say why, not what.
@@ -16,9 +15,10 @@ It needs Blood 0.0.28, LLVM (`scoop install llvm`), and the Windows SDK with the
 | `tools\hound.cmd run` | the app, with its own data in `target/dev-data` |
 | `tools\hound.cmd new-user` | the app as a new user sees it: empty data, welcome and tour |
 | `tools\hound.cmd check` | what CI runs: types, linter and unit tests. About 20 seconds |
-| `tools\hound.cmd selftest` | the real app end to end, on a hidden desktop. About 10 minutes. `selftest shell keyboard` runs only those parts |
+| `tools\hound.cmd selftest` | the real app end to end, on a hidden desktop. About 4 minutes. `selftest shell keyboard` runs only those parts |
 | `tools\hound.cmd package` | the files of a release, in `target/package`. See [docs/RELEASING.md](docs/RELEASING.md) |
 
+- A part of the self-test that fails runs once more, alone. A check that only fails while the PC is busy passes then.
 - The self-test leaves what it said and its pictures in `target/selftest`. Look at the pictures too.
 - Three more parts are not in a whole run. `pictures` makes the pictures of the public docs and `memory` shows what
   sleeping pages save: both use real sites, so they need the internet. `readme` makes the pictures of the README.
@@ -27,6 +27,19 @@ It needs Blood 0.0.28, LLVM (`scoop install llvm`), and the Windows SDK with the
   `%LOCALAPPDATA%\Programs\Bloodhound`. With `--silent` it asks nothing, and `--dir=<folder>` names another folder. It is
   an app of its own beside other browsers, and keeps its data in `%LOCALAPPDATA%\Bloodhound`. Only the installed copy
   looks for updates, in the releases of this repository.
+
+### Which parts to run
+
+| What changed | What to run after `check` |
+| --- | --- |
+| One thing: downloads, the reader view, permissions, ad blocking (`blocking`), themes, sleep, setup and updates (`update`), passwords and clearing data (`data`) | the part with its name |
+| Keys, focus or a dialog | `keyboard input docs pages` |
+| Tiles, navigation, Workspaces or the history | `pages docs motion sleep` |
+| Loading, sound, find, or the address of a link under the mouse | `status` |
+| The tour, the welcome or bookmarks | `tour bookmarks` |
+| The window, monitors, or links from outside | `placing links shell` |
+| The wheel, touch, pen or drag and drop | `input data` |
+| What everything uses (`app`, `window`, `view`, `layer`, `drive`, `kit`), a new Blood, a large merge, a release | all of it |
 
 ### The pictures of the README
 

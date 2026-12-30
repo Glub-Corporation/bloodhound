@@ -10,9 +10,10 @@ who want to use Bloodhound, and `docs/RELEASING.md` covers releases. The guide t
 
 `tools\hound.cmd run | new-user | check | selftest [parts] | package`, from the root of the repository.
 
-- `selftest` takes about 10 minutes, so run it in the background. CI does not run it.
+- `selftest` takes about 4 minutes, so run it in the background. CI does not run it. After a small change its parts are
+  enough: `CONTRIBUTING.md` says which.
 - A running copy from `target` locks the exe: close it before building again.
-- After changing keys, focus, tiles, navigation or the tour, run `selftest` and look at the pictures. A check has passed
+- After changing keys, focus, tiles, navigation or the tour, run those parts and look at the pictures. A check has passed
   before while the picture showed an error page.
 - After using a new method of WebView2, run `tools\hound.cmd slots`.
 
