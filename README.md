@@ -1,94 +1,186 @@
-# Bloodhound
+<h1 align="center"><img src="docs/images/banner.webp" width="100%" alt="Bloodhound, a keyboard-first tiling browser for Windows"></h1>
 
-A keyboard-first tiling browser for Windows, written in [Blood](https://github.com/anomalyco/blood).
+<p align="center">
+  <b>No tab strip. Open a link beside the page it came from, and keep both in view.</b><br>
+  Written in <a href="https://github.com/anomalyco/blood">Blood</a>, on the WebView2 engine that Windows keeps up to date.
+</p>
 
-Pages sit side by side in tiles. Every link you follow stays connected to the page it came from, so you can always see
-how you got somewhere and go back. Everything works from the keyboard, and `?` shows the keys for where you are.
+<p align="center">
+  <a href="#get-it">Get it</a> ·
+  <a href="#keys">Keys</a> ·
+  <a href="#themes">Themes</a> ·
+  <a href="CONTRIBUTING.md">Contributing</a>
+</p>
 
-Bloodhound is one small program. It draws its own interface on the graphics card, and web pages run in the WebView2 engine that
-Windows keeps up to date. It has ad and tracker blocking, a reader view, private mode, Workspaces, a history map, themes
-and a tour that shows how it works.
+<img src="docs/images/window.webp" width="100%" alt="The window of Bloodhound: a page on the left, a second page on the right, and below that an empty tile that asks &quot;Where to?&quot;">
 
-**This is a preview.** It is an app of its own: it installs beside other browsers, keeps its data in
-`%LOCALAPPDATA%\Bloodhound`, and updates itself from the releases of this repository.
+> [!NOTE]
+> **This is a preview.** It is for Windows only, and [some things are not built yet](#not-built-yet).
 
-## Build and test
+## One link, three keys
 
-It needs Blood 0.0.28, LLVM (`scoop install llvm`), and the Windows SDK with the C++ build tools of Visual Studio.
+| <kbd>f</kbd> puts letters on the links | <kbd>a</kbd> picks one | <kbd>l</kbd> opens it on the right |
+| --- | --- | --- |
+| ![A page with a red letter on each link](docs/images/link-1-letters.webp) | ![The same page, and a bar that asks on which side the link should open](docs/images/link-2-side.webp) | ![The new page beside the first one](docs/images/link-3-beside.webp) |
 
-| | |
+Wherever Bloodhound asks for a side, <kbd>h</kbd> <kbd>j</kbd> <kbd>k</kbd> <kbd>l</kbd> are left, down, up and right.
+The mouse works too.
+
+## What it does
+
+- **Shows how you got there.** The history is a map: every page stays connected to the one it came from, also after you
+  close it.
+- **Keeps things apart.** Each Workspace has its own pages. What you want later goes into the Stash.
+- **Blocks ads and trackers**, with EasyList and EasyPrivacy. <kbd>Shift</kbd>+<kbd>B</kbd> allows them on one site.
+- **Leaves only the article** in the reader view.
+- **Forgets** your visits and sign-ins when you leave private mode. Files you downloaded stay.
+- **Lets hidden pages sleep** after 10 minutes. Music, calls and downloads go on.
+- **Brings your bookmarks** from Chrome, Edge, Brave and Vivaldi, or from a file that Firefox saves.
+
+<img src="docs/images/history.webp" width="100%" alt="The history as a map: a line goes from Moss Pond to The heron, and from there to The koi and The frog">
+
+## Get it
+
+There is no setup file to download yet. Until the first release you can build Bloodhound yourself, on 64-bit Windows:
+
+1. Install [Blood 0.0.28](https://github.com/anomalyco/blood/blob/v0.0.28/docs/windows-bootstrap.md), LLVM
+   (`scoop install llvm`), and the C++ build tools of Visual Studio with the Windows SDK.
+2. Build and open it:
+
+   ```
+   git clone https://github.com/Glub-Corporation/bloodhound
+   cd bloodhound
+   tools\hound.cmd run
+   ```
+
+A short tour shows how it works. Your other browsers stay as they are. This copy keeps its data in `target\dev-data`
+and does not update itself: `git pull`, then run it again.
+
+## Keys
+
+Bloodhound shows the keys for where you are with <kbd>Ctrl</kbd>+<kbd>/</kbd>. These cover most days:
+
+| Keys | What they do |
 | --- | --- |
-| `tools\hound.cmd run` | the app, with its own data in `target/dev-data` |
-| `tools\hound.cmd new-user` | the app as a new user sees it: empty data, welcome and tour |
-| `tools\hound.cmd check` | what CI runs: types, linter and unit tests. About 20 seconds |
-| `tools\hound.cmd selftest` | the real app end to end, on a hidden desktop. About 10 minutes. `selftest shell keyboard` runs only those parts |
-| `tools\hound.cmd package` | the files of a release, in `target/package`. See `docs/RELEASING.md` |
+| <kbd>f</kbd> | Open a link: its letters, then a side, or <kbd>Enter</kbd> for the same tile |
+| <kbd>i</kbd> | Press a button or go to a field |
+| <kbd>o</kbd> | Search or type an address in this tile |
+| <kbd>t</kbd>, then <kbd>h</kbd> <kbd>j</kbd> <kbd>k</kbd> <kbd>l</kbd> | A new tile on that side |
+| <kbd>Alt</kbd>+<kbd>H</kbd> <kbd>J</kbd> <kbd>K</kbd> <kbd>L</kbd> | Go to the tile on that side |
+| <kbd>Alt</kbd>+<kbd>W</kbd> | Close the tile. <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>T</kbd> brings it back |
+| <kbd>Shift</kbd>+<kbd>T</kbd> | Find any open page |
+| <kbd>Shift</kbd>+<kbd>W</kbd> | See all tiles, and once more for all Workspaces |
+| <kbd>Shift</kbd>+<kbd>H</kbd> | The history map |
+| <kbd>Shift</kbd>+<kbd>R</kbd> | Reader view |
+| <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>N</kbd> | Private mode |
 
-- The self-test leaves what it said and its pictures in `target/selftest`. Look at the pictures too.
-- Two more parts use real sites, so they need the internet and are not part of a whole run: `pictures` makes the
-  pictures of the public docs, and `memory` shows what sleeping pages save.
-- The exe is its own installer: a copy named `Bloodhound-Setup-…` opens the window of setup, where people choose the
-  folder, bring bookmarks over from another browser and add a shortcut. The usual folder is
-  `%LOCALAPPDATA%\Programs\Bloodhound`. With `--silent` it asks nothing, and `--dir=<folder>` names another folder. Only
-  the installed copy looks for updates.
+While you type in a page, letters are letters. <kbd>Esc</kbd> makes them commands again.
 
-## Layout
+## Themes
 
-| Folder | What is in it |
-| --- | --- |
-| `src/windows` | Windows and COM: `win` is every function of Windows that Bloodhound calls, `com` calls the engine, `slot` is made by `tools/slots.blood` |
-| `src/app` | The window (`window`), who gets each key and mouse event (`app`), pages (`view`, `page`), and one file for each thing around them: downloads, permissions, ad blocking, sleep, the reader view, drag and drop, setup and updates |
-| `src/model` | What the user has open and has been to: Workspaces, tiles, history, the Stash, bookmarks, searching them, and how they are saved. No Windows, no drawing |
-| `src/interface` | What the user sees and what each key does |
-| `src/js` | The JavaScript that has to run inside a page. `guest.js` runs in every page, out of the page's reach |
-| `src/selftest` | The end-to-end test |
-| `assets` | Icon, manifest, the letters of the theme Blood, the tour's practice pages, the page of the reader view, licenses |
-| `tools` | The build and the commands above, in Blood |
+Nineteen are built in. You can also make your own, and share it as one line of text. Pages keep their own colors, so no
+site learns which theme you use. Pick one to see it:
 
-In `src/interface`:
+**Dark**
 
-- `face` is everything the interface knows (`State`) and everything that can happen to it (`Msg`).
-- `desk*` decide what a message or a key does. They touch nothing outside, so the unit tests play whole sessions.
-- `*_panel` draw one dialog each, and `dialog_keys` gives all of them the same keys.
-- `kit*` are the components: buttons, fields, lists, dialogs, key caps. Build panels from these.
-- `ask` is what the interface wants done (`Ask`) and what it hears (`Heard`). `drive` carries it out.
-- `layer` draws everything into one see-through surface above the pages.
+<details name="theme" open>
+<summary><picture><img src="docs/images/swatch-blood.svg" height="20" alt=""></picture> <b>Blood</b>, the one it starts with</summary>
+<img src="docs/images/theme-blood.webp" width="100%" alt="Bloodhound in the theme Blood: two pages and an empty tile, with the keys below them">
+</details>
 
-## Rules worth keeping
+<details name="theme">
+<summary><picture><img src="docs/images/swatch-glub.svg" height="20" alt=""></picture> Glub</summary>
+<img src="docs/images/theme-glub.webp" width="100%" alt="Bloodhound in the theme Glub: two pages and an empty tile, with the keys below them">
+</details>
 
-**Pages**
+<details name="theme">
+<summary><picture><img src="docs/images/swatch-catppuccin-mocha.svg" height="20" alt=""></picture> Catppuccin Mocha</summary>
+<img src="docs/images/theme-catppuccin-mocha.webp" width="100%" alt="Bloodhound in the theme Catppuccin Mocha: two pages and an empty tile, with the keys below them">
+</details>
 
-- **Never cancel a navigation to reopen it elsewhere.** The first request has already been sent, and a POST comes back
-  as a GET. `guest.js` points the link at a new window instead, and Bloodhound adopts that window.
-- **Pages get no channel to Bloodhound.** They cannot post messages to it. Bloodhound asks them.
-- **The reader view gets its article as plain data**, on a surface with scripts off.
-- **A site never learns the theme.** What Bloodhound draws inside a page keeps its own colors: a homemade theme would
-  recognize its owner on every site.
-- **Hide a page and wait before closing it.** The engine crashes when the page is asking to save a password, or was
-  only just made.
-- **Ask before a page sleeps.** The engine would silence music and freeze a call. `sleep` knows what keeps a page awake.
-- **While tiles move, only the picture of a page does.** Laying a page out takes many frames. It gets the size it will
-  end up with, and `view.place_scaled` moves, cuts and scales its picture until the tile is there.
-- **Never enable remote debugging in a release**, and do not disguise the engine's identity.
+<details name="theme">
+<summary><picture><img src="docs/images/swatch-dracula.svg" height="20" alt=""></picture> Dracula</summary>
+<img src="docs/images/theme-dracula.webp" width="100%" alt="Bloodhound in the theme Dracula: two pages and an empty tile, with the keys below them">
+</details>
 
-**The rest of the world**
+<details name="theme">
+<summary><picture><img src="docs/images/swatch-everforest.svg" height="20" alt=""></picture> Everforest</summary>
+<img src="docs/images/theme-everforest.webp" width="100%" alt="Bloodhound in the theme Everforest: two pages and an empty tile, with the keys below them">
+</details>
 
-- **Addresses from outside are hostile.** Whoever starts Bloodhound chooses the text, and any program can send the running
-  copy a message. `open` checks both.
-- **An update is only used when its size and SHA-256 match the release.** The new exe replaces the old one right after
-  the download, by renaming it, so nothing has to happen while Bloodhound closes or Windows shuts down.
-- **Somebody may go back to an older version.** So it has to be able to read every file this one writes.
+<details name="theme">
+<summary><picture><img src="docs/images/swatch-github-dark.svg" height="20" alt=""></picture> GitHub Dark</summary>
+<img src="docs/images/theme-github-dark.webp" width="100%" alt="Bloodhound in the theme GitHub Dark: two pages and an empty tile, with the keys below them">
+</details>
 
-**In the code**
+<details name="theme">
+<summary><picture><img src="docs/images/swatch-gruvbox-dark.svg" height="20" alt=""></picture> Gruvbox Dark</summary>
+<img src="docs/images/theme-gruvbox-dark.webp" width="100%" alt="Bloodhound in the theme Gruvbox Dark: two pages and an empty tile, with the keys below them">
+</details>
 
-- **Never call out from inside `hound.peek` or `hound.edit`.** They hold the state, and the engine can call back.
-- **Colors, letters and corners come from the theme**, as `s.look`, `kit.font` and `s.look.round`. There are nineteen
-  themes, and people make their own. A fixed color looks fine in one and disappears in a light one. Blood, the usual
-  one, also has letters of its own, nearly square corners and strokes of ink, after the site of the language.
-- **Only what the filter engine understands stops a request.** It leaves out rules it does not know, and regular
-  expressions.
-- **The build changes Blood's renderer in two places.** `tools/hound.blood` says where and why. Check both when
-  Blood gets a new version.
+<details name="theme">
+<summary><picture><img src="docs/images/swatch-kanagawa.svg" height="20" alt=""></picture> Kanagawa</summary>
+<img src="docs/images/theme-kanagawa.webp" width="100%" alt="Bloodhound in the theme Kanagawa: two pages and an empty tile, with the keys below them">
+</details>
+
+<details name="theme">
+<summary><picture><img src="docs/images/swatch-one-dark.svg" height="20" alt=""></picture> One Dark</summary>
+<img src="docs/images/theme-one-dark.webp" width="100%" alt="Bloodhound in the theme One Dark: two pages and an empty tile, with the keys below them">
+</details>
+
+<details name="theme">
+<summary><picture><img src="docs/images/swatch-rose-pine.svg" height="20" alt=""></picture> Rosé Pine</summary>
+<img src="docs/images/theme-rose-pine.webp" width="100%" alt="Bloodhound in the theme Rosé Pine: two pages and an empty tile, with the keys below them">
+</details>
+
+<details name="theme">
+<summary><picture><img src="docs/images/swatch-solarized-dark.svg" height="20" alt=""></picture> Solarized Dark</summary>
+<img src="docs/images/theme-solarized-dark.webp" width="100%" alt="Bloodhound in the theme Solarized Dark: two pages and an empty tile, with the keys below them">
+</details>
+
+<details name="theme">
+<summary><picture><img src="docs/images/swatch-tokyo-night.svg" height="20" alt=""></picture> Tokyo Night</summary>
+<img src="docs/images/theme-tokyo-night.webp" width="100%" alt="Bloodhound in the theme Tokyo Night: two pages and an empty tile, with the keys below them">
+</details>
+
+<details name="theme">
+<summary><picture><img src="docs/images/swatch-contrast-dark.svg" height="20" alt=""></picture> High Contrast Dark</summary>
+<img src="docs/images/theme-contrast-dark.webp" width="100%" alt="Bloodhound in the theme High Contrast Dark: two pages and an empty tile, with the keys below them">
+</details>
+
+**Light**
+
+<details name="theme">
+<summary><picture><img src="docs/images/swatch-glub-light.svg" height="20" alt=""></picture> Glub Light</summary>
+<img src="docs/images/theme-glub-light.webp" width="100%" alt="Bloodhound in the theme Glub Light: two pages and an empty tile, with the keys below them">
+</details>
+
+<details name="theme">
+<summary><picture><img src="docs/images/swatch-catppuccin-latte.svg" height="20" alt=""></picture> Catppuccin Latte</summary>
+<img src="docs/images/theme-catppuccin-latte.webp" width="100%" alt="Bloodhound in the theme Catppuccin Latte: two pages and an empty tile, with the keys below them">
+</details>
+
+<details name="theme">
+<summary><picture><img src="docs/images/swatch-github-light.svg" height="20" alt=""></picture> GitHub Light</summary>
+<img src="docs/images/theme-github-light.webp" width="100%" alt="Bloodhound in the theme GitHub Light: two pages and an empty tile, with the keys below them">
+</details>
+
+<details name="theme">
+<summary><picture><img src="docs/images/swatch-gruvbox-light.svg" height="20" alt=""></picture> Gruvbox Light</summary>
+<img src="docs/images/theme-gruvbox-light.webp" width="100%" alt="Bloodhound in the theme Gruvbox Light: two pages and an empty tile, with the keys below them">
+</details>
+
+<details name="theme">
+<summary><picture><img src="docs/images/swatch-rose-pine-dawn.svg" height="20" alt=""></picture> Rosé Pine Dawn</summary>
+<img src="docs/images/theme-rose-pine-dawn.webp" width="100%" alt="Bloodhound in the theme Rosé Pine Dawn: two pages and an empty tile, with the keys below them">
+</details>
+
+<details name="theme">
+<summary><picture><img src="docs/images/swatch-solarized-light.svg" height="20" alt=""></picture> Solarized Light</summary>
+<img src="docs/images/theme-solarized-light.webp" width="100%" alt="Bloodhound in the theme Solarized Light: two pages and an empty tile, with the keys below them">
+</details>
+
+In Bloodhound they are under <kbd>Ctrl</kbd>+<kbd>,</kbd>, Open themes.
 
 ## Not built yet
 
@@ -96,12 +188,8 @@ More than one window, sync, page translation, clearing the data of one site, and
 
 ## Contributing
 
-- Run `tools\hound.cmd check` before every change you send, and `selftest` after changing keys, focus, tiles, navigation
-  or the tour.
-- Bloodhound stays small. Prefer what Windows and WebView2 already do, and write it in Blood: JavaScript is only for what has
-  to run inside a page.
-- Comments say why, not what.
-- What you send in is shared under the license below.
+[CONTRIBUTING.md](CONTRIBUTING.md) says how to build and test Bloodhound, where things are, and which rules are worth
+keeping. Run `tools\hound.cmd check` before every change you send.
 
 ## License
 
