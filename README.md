@@ -110,30 +110,32 @@ A short tour starts with Bloodhound the first time. You can skip it, and take it
 
 ## Get it
 
-Bloodhound has a setup program, but there is no release to download yet. Until the first one you build the setup file
-yourself, on 64-bit Windows:
+For 64-bit Windows:
 
-1. Install [Blood 0.0.28](https://github.com/anomalyco/blood/blob/v0.0.28/docs/windows-bootstrap.md), LLVM
-   (`scoop install llvm`), and the C++ build tools of Visual Studio with the Windows SDK.
-2. Build it:
-
-   ```
-   git clone https://github.com/Glub-Corporation/bloodhound
-   cd bloodhound
-   tools\hound.cmd package
-   ```
-
-3. Open the `Bloodhound-Setup-…` file in `target\package`.
+1. Download `Bloodhound-Setup-…-x64.exe` from [the newest release](https://github.com/Glub-Corporation/bloodhound/releases).
+2. Open it. The file is not signed yet, so Windows SmartScreen warns about it. **More info** and then **Run anyway** open
+   it all the same. `SHA256SUMS.txt`, next to it, tells whether the download is whole.
 
 Setup lets you choose the folder, bring bookmarks over from another browser and add a shortcut to the desktop. It does not
 need an administrator. Your other browsers stay as they are, and a short tour shows how Bloodhound works.
 
-Once there are releases, the installed Bloodhound tells you about a new version and downloads it when you say so. You
-remove it like any other app, in the settings of Windows. Your Workspaces and history stay unless you choose to delete
-them too.
+Bloodhound tells you about a new version and downloads it when you say so. You remove it like any other app, in the
+settings of Windows. Your Workspaces and history stay unless you choose to delete them too.
 
-To try it without installing, use `tools\hound.cmd run` instead of `package`. That copy keeps its data in `target\dev-data`
-and does not look for updates.
+### Build it yourself
+
+1. Install [Blood 0.0.28](https://github.com/anomalyco/blood/blob/v0.0.28/docs/windows-bootstrap.md), LLVM
+   (`scoop install llvm`), and the C++ build tools of Visual Studio with the Windows SDK.
+2. Get the source, and try it without installing:
+
+   ```
+   git clone https://github.com/Glub-Corporation/bloodhound
+   cd bloodhound
+   tools\hound.cmd run
+   ```
+
+That copy keeps its data in `target\dev-data` and does not look for updates. `tools\hound.cmd package` makes the setup
+file, in `target\package`.
 
 ## Keys
 
