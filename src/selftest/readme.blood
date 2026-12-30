@@ -77,7 +77,7 @@ fn Test.shot_later(t: Test, mods: Vec<u64>, vk: u32, name: str) needs { std.Unsa
     t.settle(commands.HUD_TIME.to_u64() + 900)
     t.shot(name)
 }
-/// The same window in each theme, in the order of the library. Pages keep their own colors, so one tile has none.
+/// The same window in each theme, in the order of the library. The practice pages follow it, and an empty tile shows the rest.
 fn Test.every_theme(mut t: Test, heron: view.View) needs { std.Unsafe, win.Win, Os } {
     t.click_page(heron, 6.0, 200.0)
     t.key(0x54)

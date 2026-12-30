@@ -88,8 +88,8 @@ While you type in a page, letters are letters. <kbd>Esc</kbd> makes them command
 
 ## Themes
 
-Nineteen are built in. You can also make your own, and share it as one line of text. Pages keep their own colors, so no
-site learns which theme you use. Pick one to see it:
+Nineteen are built in. You can also make your own, and share it as one line of text. Sites keep their own colors, so none
+learns which theme you use. The pages in these pictures are those of the tour, which do follow it. Pick one to see it:
 
 **Dark**
 
