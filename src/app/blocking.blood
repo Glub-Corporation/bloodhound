@@ -145,6 +145,7 @@ pub fn work(job: u64) -> u32 {
         let lists = j.lists.clone()
         let window = j.window
         let works = !j.reads
+        let why = ""
         std.hot.box_put<Job>(job, move j)
         if !works {
             match try read_lists(folder) {
@@ -152,11 +153,12 @@ pub fn work(job: u64) -> u32 {
                     works = true
                     tell(job, window, engine, .None, false)
                 }
-                .Err(e) => { if lists.is_empty() { tell(job, window, 0, .Some(e.why.clone()), false) } }
+                .Err(e) => { why = e.why.clone() }
             }
         }
         match try fetch_lists(folder, lists) {
-            .Ok(0) => {}
+            // Without a word about it, `on_news` would start all over at once.
+            .Ok(0) => { if !works { tell(job, window, 0, .Some(why.clone()), false) } }
             .Ok(_) => match try read_lists(folder) {
                 .Ok(engine) => tell(job, window, engine, .None, false)
                 .Err(e) => tell(job, window, 0, .Some(e.why.clone()), false)
@@ -537,7 +539,12 @@ struct Failed { why: str }
 fn read_lists(folder: str) -> u64 needs { std.Unsafe, win.Win } fails { Failed } {
     // Still here when reading a list ended the whole program. Set the lists aside, or no start would work again.
     let mark = files.join(folder, "reading")
-    if files.exists(mark) { for f in list_files(folder) { let _ = try files.rename(f, "${f[0..f.len() - 4]}.bad") } }
+    if files.exists(mark) {
+        for f in list_files(folder) {
+            // The mark stays, so that the next start tries again instead of reading it.
+            if (try files.rename(f, "${f[0..f.len() - 4]}.bad")) is .Err(e) { fail Failed { why: "A block list is damaged and could not be moved away. ${win.explain(e.code)}" } }
+        }
+    }
     let texts: Vec<str> = []
     for f in list_files(folder) {
         if files.read(f) is .Some(bytes) {

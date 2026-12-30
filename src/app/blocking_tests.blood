@@ -34,6 +34,16 @@ test "reads only real lists and survives a bad one" {
         let _ = try files.write(files.join(folder, "reading"), [])
         assert list_blocks(folder, "https://x.ads.example/a.js", "https://news.example/").is_none()
         assert files.exists(files.join(folder, "mine.bad")) && !files.exists(files.join(folder, "reading"))
+        // One that cannot be set aside is not read either, and the next run tries again.
+        let _ = try files.write(mine, std.bytes.of_str("[Adblock Plus 2.0]\n||ads.example^\n||more.example^\n"))
+        let _ = try files.write(files.join(folder, "reading"), [])
+        let _ = try files.remove(files.join(folder, "mine.bad"))
+        files.make_dirs(files.join(folder, "mine.bad"))
+        assert list_blocks(folder, "https://x.ads.example/a.js", "https://news.example/").is_none()
+        assert files.exists(mine) && files.exists(files.join(folder, "reading"))
+        files.remove_tree(files.join(folder, "mine.bad"))
+        assert list_blocks(folder, "https://x.ads.example/a.js", "https://news.example/").is_none()
+        assert !files.exists(mine) && !files.exists(files.join(folder, "reading"))
         files.remove_tree(folder)
     }
 }
