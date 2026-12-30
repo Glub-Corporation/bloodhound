@@ -309,6 +309,7 @@ fn card(mut v: ui.View<face.Msg>, s: face.State, c: board.Card, wide: f32) {
         }
     }
 }
+const LEAST_NAME: f32 = 64.0
 fn header_high(wide: f32) -> f32 { title_size(wide) * 1.45 + 26.6 }
 fn header(mut v: ui.View<face.Msg>, s: face.State, c: board.Card, is_current: bool, is_chosen: bool, wide: f32, high: f32,
     under: u32) {
@@ -329,8 +330,8 @@ fn header(mut v: ui.View<face.Msg>, s: face.State, c: board.Card, is_current: bo
             marks = std.num.max(marks - 8.0, 0.0)
             let full = v.measure_text(c.title, font)
             let room = wide - 32.0 - 12.8
-            // Both give way when they do not fit beside each other.
-            let name_room = if full + marks > room { room * full / (full + marks) } else { room - marks }
+            // The name gives way, because half a mark says nothing. Some of the name always stays.
+            let name_room = std.num.max(room - marks, std.num.min(full, LEAST_NAME))
             let title = kit.cut(mut v, c.title, font, name_room)
             let ink = v.style(ui.Style { font, color: .Some(kit.color(l.text)) })
             v.row("in", ui.Box { h: .Fill, align: .Center, gap: 12.8, pad: ui.Insets { left: 16.0, top: 1.6, right: 0.0,

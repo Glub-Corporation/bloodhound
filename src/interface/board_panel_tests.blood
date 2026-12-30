@@ -24,6 +24,14 @@ test "the board has a card for each Workspace, and nothing else to press" {
     for other in ["Find", "Search", "Level", "Windows", "Layout", "Child A",
         "child-a.test"] { assert !l.says(other) && !l.has(other) }
 }
+test "a long name leaves the marks of its Workspace whole" {
+    let s = overview_scene.state()
+    s.trail.rename_area("area-1", "Evening reading for the winter")
+    let l = overview_scene.workspaces(move s)
+    let card = l.place("Evening reading for the winter, current Workspace, 2 open pages, 2 tab groups")
+    let mark = l.place("2 open")
+    assert card.w > 0.0 && mark.w > 0.0 && mark.x + mark.w <= card.x + card.w
+}
 test "landmarks are counted" {
     let s = overview_scene.state()
     s.trail.toggle_landmark(overview_scene.page_of(s, "Child A"), s.now)
