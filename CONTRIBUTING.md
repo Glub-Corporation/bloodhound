@@ -20,8 +20,9 @@ It needs Blood 0.0.28, LLVM (`scoop install llvm`), and the Windows SDK with the
 
 - A part of the self-test that fails runs once more, alone. A check that only fails while the PC is busy passes then.
 - The self-test leaves what it said and its pictures in `target/selftest`. Look at the pictures too.
-- Three more parts are not in a whole run. `pictures` makes the pictures of the public docs and `memory` shows what
-  sleeping pages save: both use real sites, so they need the internet. `readme` makes the pictures of the README.
+- Four more parts are not in a whole run. `pictures` makes the pictures of the public docs and `memory` shows what
+  sleeping pages save: both use real sites, so they need the internet. `readme` and `dialogs` make the
+  pictures of the README.
 - The exe is its own installer: a copy named `Bloodhound-Setup-…` opens the window of setup, where people choose the
   folder, bring bookmarks over from another browser and add a shortcut. The usual folder is
   `%LOCALAPPDATA%\Programs\Bloodhound`. With `--silent` it asks nothing, and `--dir=<folder>` names another folder. It is
@@ -46,10 +47,11 @@ It needs Blood 0.0.28, LLVM (`scoop install llvm`), and the Windows SDK with the
 They are the real app, on the practice pages of the tour, so nobody's browsing is in them. After a change that can be
 seen in them:
 
-1. `tools\hound.cmd selftest readme` writes `target/selftest/readme-*.bmp`. Look at them.
+1. `tools\hound.cmd selftest readme dialogs` writes `readme-*.bmp` and `dialog-*.bmp` in `target/selftest`. Look at
+   them. `dialogs` needs the internet, for the block lists that Settings tells about.
 2. Make them smaller and save them as WebP in `docs/images`, under the names that are there: 1800 wide for `window`,
-   1600 for `history` and the themes, 1000 for the three of `link`. Of `history` and the first two of `link` only the part
-   that matters is kept. All pictures together stay below 2 MB.
+   1600 for `history`, the dialogs and the themes, 1000 for the three of `link`. Of `history`, the
+   dialogs and the first two of `link` only the part that matters is kept. All pictures together stay below 2 MB.
 3. A new theme also needs a `swatch-<id>.svg` with its colors, and its place in the README.
 
 The banner is drawn from the icon, the letters in `assets/fonts` and the colors of the theme Blood.

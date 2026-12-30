@@ -136,6 +136,7 @@ fn on_this_desktop(args: Vec<str>) -> u8 needs { std.Unsafe, win.Win, Os } {
         "pictures" => { t.pictures() }
         "memory" => { t.memory() }
         "readme" => { t.readme() }
+        "dialogs" => { t.dialogs() }
         "links" => { t.links_alone() }
         "update" => { t.update() }
         "permissions" => { t.permissions() }
@@ -162,7 +163,8 @@ pub fn launch(dir: str) -> Option<hound.App> needs { std.Unsafe, win.Win } {
 }
 pub fn launch_with(dir: str, updates: Option<update.Settings>) -> Option<hound.App> needs { std.Unsafe, win.Win } {
     // The pictures show Bloodhound as people have it. Every other run keeps to lists of its own.
-    let lists = if win.command_line().contains(.Some("pictures")) { blocking.official_lists() } else { [] }
+    let command = win.command_line()
+    let lists = if command.contains(.Some("pictures")) || command.contains(.Some("dialogs")) { blocking.official_lists() } else { [] }
     let r = try window.start(window.Options { data: dir.clone(), update: updates.clone(), lists, browsers: .Some(files.join(dir, "browsers")), background: false, is_test: true, open: .None })
     r.ok()
 }

@@ -28,16 +28,85 @@ The mouse works too.
 
 ## What it does
 
-- **Shows how you got there.** The history is a map: every page stays connected to the one it came from, also after you
-  close it.
-- **Keeps things apart.** Each Workspace has its own pages. What you want later goes into the Stash.
+### See how you got there
+
+<img src="docs/images/history.webp" width="100%" alt="The history as a map: a line goes from Moss Pond to The heron, and from there to The koi and The frog">
+
+The history is a map. Every page stays connected to the one it came from, also after you close it.
+<kbd>Shift</kbd>+<kbd>H</kbd> opens it.
+
+### See everything at once
+
+<img src="docs/images/dialog-overview.webp" width="100%" alt="Window Overview: three tiles made smaller, and the keys for them below">
+
+<kbd>Shift</kbd>+<kbd>W</kbd> steps back from the page, so that you see all its tiles. From here you move them, close
+them or put them away.
+
+### Keep things apart
+
+<img src="docs/images/dialog-workspaces.webp" width="100%" alt="Two Workspaces beside each other, Pond life and Reading, and the Stash with one page in it">
+
+<kbd>Shift</kbd>+<kbd>W</kbd> once more shows your Workspaces. Each has its own pages. What you want later goes into the
+Stash, on the left.
+
+### Find any open page
+
+<img src="docs/images/dialog-control.webp" width="100%" alt="Open page control: the open pages of two Workspaces and one page in the Stash, each with a letter">
+
+<kbd>Shift</kbd>+<kbd>T</kbd> lists the pages of all Workspaces and the Stash. Press the letter of one, then
+<kbd>Enter</kbd>.
+
+### Search where you have been
+
+<img src="docs/images/dialog-finder.webp" width="100%" alt="Search history: two pages for the letters he, each with the pages that led to it">
+
+<kbd>Shift</kbd>+<kbd>W</kbd>, then <kbd>/</kbd> searches your history. Each page comes with the way that led you to it.
+
+### Follow your downloads
+
+<img src="docs/images/dialog-downloads.webp" width="100%" alt="Downloads: one file is at 40%, and one is done">
+
+<kbd>Shift</kbd>+<kbd>D</kbd> shows what is on its way. You can pause it, open it, or go back to the page it came from.
+
+### Decide what a site may use
+
+<img src="docs/images/dialog-site.webp" width="100%" alt="Site Controls: camera, microphone, location and more, each set to Ask">
+
+Camera, microphone, location: Bloodhound asks first, and you can change your answer. <kbd>Shift</kbd>+<kbd>W</kbd>, then
+<kbd>i</kbd>.
+
+### Bring your bookmarks
+
+<img src="docs/images/dialog-bookmarks.webp" width="100%" alt="Bookmarks from Chrome: a list of folders to bring over, one of them as a Workspace">
+
+They come from Chrome, Edge, Brave and Vivaldi, or from a file that Firefox saves. You choose the folders, and no page
+loads until you open it.
+
+### Change how it works
+
+<img src="docs/images/dialog-settings.webp" width="100%" alt="Settings: the theme, sleeping pages and ad blocking">
+
+<kbd>Ctrl</kbd>+<kbd>,</kbd> opens Settings: themes, ad blocking, passwords, the search engine, and clearing
+your data.
+
+### Look up a key
+
+<img src="docs/images/dialog-help.webp" width="100%" alt="Browser controls: all keys, in groups">
+
+<kbd>Ctrl</kbd>+<kbd>/</kbd> shows the keys for where you are. Nobody has to know them all.
+
+### Learn it in two minutes
+
+<img src="docs/images/dialog-welcome.webp" width="100%" alt="The welcome: Pages sit side by side here. Show me around, skip, or just the key list">
+
+A short tour starts with Bloodhound the first time. You can skip it, and take it later from the list of keys.
+
+### And also
+
 - **Blocks ads and trackers**, with EasyList and EasyPrivacy. <kbd>Shift</kbd>+<kbd>B</kbd> allows them on one site.
 - **Leaves only the article** in the reader view.
 - **Forgets** your visits and sign-ins when you leave private mode. Files you downloaded stay.
 - **Lets hidden pages sleep** after 10 minutes. Music, calls and downloads go on.
-- **Brings your bookmarks** from Chrome, Edge, Brave and Vivaldi, or from a file that Firefox saves.
-
-<img src="docs/images/history.webp" width="100%" alt="The history as a map: a line goes from Moss Pond to The heron, and from there to The koi and The frog">
 
 ## Get it
 
@@ -88,8 +157,10 @@ While you type in a page, letters are letters. <kbd>Esc</kbd> makes them command
 
 ## Themes
 
+<img src="docs/images/dialog-themes.webp" width="100%" alt="Themes: a small picture of each one, and below them Make your own, Copy to share and a field for a shared theme">
+
 Nineteen are built in. You can also make your own, and share it as one line of text. Pages keep their own colors, so no
-site learns which theme you use. Pick one to see it:
+site learns which theme you use. They are in Settings, under Open themes. Pick one here to see it:
 
 **Dark**
 
@@ -189,8 +260,6 @@ site learns which theme you use. Pick one to see it:
 <summary><picture><img src="docs/images/swatch-solarized-light.svg" height="20" alt=""></picture> Solarized Light</summary>
 <img src="docs/images/theme-solarized-light.webp" width="100%" alt="Bloodhound in the theme Solarized Light: two pages and an empty tile, with the keys below them">
 </details>
-
-In Bloodhound they are under <kbd>Ctrl</kbd>+<kbd>,</kbd>, Open themes.
 
 ## Not built yet
 
