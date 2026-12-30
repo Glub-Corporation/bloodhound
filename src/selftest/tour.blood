@@ -93,7 +93,10 @@ pub fn Test.tour(mut t: Test) needs { std.Unsafe, win.Win, Os } {
     t.first_welcome()
     let pond = t.open_beside()
     t.move_and_type(pond)
-    t.zoom_out_and_finish()
+    t.see_everything()
+    t.stash_and_workspace()
+    t.back_through_history()
+    t.read_and_finish()
     t.take_it_again()
     t.end_it_early()
 }
@@ -179,18 +182,99 @@ fn Test.move_and_type(mut t: Test, pond: view.View) needs { std.Unsafe, win.Win,
     t.shot("tour-5-overview")
 }
 
-fn Test.zoom_out_and_finish(mut t: Test) needs { std.Unsafe, win.Win, Os } {
+fn Test.see_everything(mut t: Test) needs { std.Unsafe, win.Win, Os } {
     t.hold([VK_SHIFT], 0x57)
     t.idle(900)
     t.shot("tour-5b-zoomed")
     t.key(0x4C)
     t.key(0x0D)
+    t.check("going back in goes on to the Stash", t.until_step("Stash"), t.step())
+    t.idle(700)
+    t.shot("tour-5c-stash")
+}
+
+fn Test.stash_and_workspace(mut t: Test) needs { std.Unsafe, win.Win, Os } {
+    t.hold([VK_SHIFT], 0x57)
+    t.idle(700)
+    t.key(0x53)
+    let is_stashed = t.until_step("Workspaces")
+    t.idle(700)
+    t.shot("tour-5d-stashed")
+    t.check("S puts the page away and one is left", is_stashed && t.pages().len() == 1, "${t.step()} ${t.pages().len()}")
+    t.hold([VK_SHIFT], 0x57)
+    t.idle(900)
+    t.shot("tour-5e-workspaces")
+    t.check("the strip asks for a new Workspace", t.step_key().starts_with("N"), t.step_key())
+    t.key(0x4E)
+    let _ = t.until_panel(.Name)
+    t.idle(400)
+    t.type_text("Trip")
+    t.shot("tour-5f-name")
+    t.key(0x0D)
+    let is_made = t.until_step("History")
+    t.idle(900)
+    t.shot("tour-5g-new")
+    t.check("a new Workspace is made and is empty", is_made && t.is_typing() && t.is_away("practice.hound"), "${t.step()} ${t.scene_line()}")
+}
+
+fn Test.back_through_history(mut t: Test) needs { std.Unsafe, win.Win, Os } {
+    // The caret is in the start field here, as it is for a new user.
+    t.hold([VK_CONTROL], 0x48)
+    let is_open = t.until_panel(.History)
+    t.idle(700)
+    t.shot("tour-5h-history")
+    t.key(0x4C)
+    t.idle(700)
+    t.shot("tour-5i-pond")
+    let is_known = !t.words().contains("no recorded visit")
+    t.key(0x0D)
+    let is_back = t.until_step("Reader")
+    let _ = t.expect_page(PRACTICE)
+    t.idle(900)
+    t.shot("tour-5j-reader")
+    t.check("the history leads back to the pond", is_open && is_known && is_back && !t.is_away("practice.hound"), "$is_open $is_known ${t.step()}")
+}
+
+/// The color of the sky on every practice page that is open.
+fn Test.skies(t: Test) -> Vec<str> needs { std.Unsafe, win.Win, Os } {
+    [t.text(v, "getComputedStyle(document.documentElement).getPropertyValue('--sky')") for v in t.pages() if page.url(v).starts_with(page.PRACTICE_ORIGIN)]
+}
+fn Test.has_sky(t: Test) -> bool needs { std.Unsafe, win.Win, Os } {
+    let all = t.skies()
+    !all.is_empty() && !all.any({ sky => sky != t.canvas() })
+}
+fn Test.read_and_finish(mut t: Test) needs { std.Unsafe, win.Win, Os } {
+    t.hold([VK_SHIFT], 0x52)
+    let is_reading = t.wait(8000) { => t.step_key().contains("back to the page") }
+    t.idle(1200)
+    t.shot("tour-5k-reading")
+    t.key(0x1B)
+    t.check("the reader opens on a practice page, and leaving it is the last but one", is_reading && t.until_step("Theme"), "$is_reading ${t.step()}")
+    t.idle(700)
+    t.shot("tour-5l-theme")
+
+    let before = t.canvas()
+    t.check("the practice pages have the colors of the theme", t.has_sky(), "${t.skies()} ${t.canvas()}")
+    let is_open = t.themes_from_settings()
+    for _ in 0..13u64 {
+        t.key(0x4C)
+        t.idle(60)
+    }
+    let follows = t.wait(8000) { => t.canvas() != before && t.has_sky() }
+    t.idle(600)
+    t.shot("tour-5m-themes")
+    t.check("and follow one that is only tried", is_open && follows, "${t.theme_card()} ${t.skies()} ${t.canvas()}")
+    t.key(0x1B)
+    t.check("Escape takes it back from them too", t.wait(8000) { => t.canvas() == before && t.has_sky() }, "${t.skies()} ${t.canvas()}")
+
     let finished = t.until_card(.TourEnd)
     t.idle(700)
     t.shot("tour-6-finish")
-    t.check("going back in finishes the tour", finished, "${t.scene_line()} ${t.words()}")
+    t.check("the last task finishes the tour", finished, "${t.scene_line()} ${t.words()}")
     t.resize(920, 620)
     t.shot("tour-6b-finish-small")
+    let out = t.sticks_out("Tour finished")
+    t.check("the last card fits the smallest window", t.fits_window("Tour finished") && out == "", out)
     t.resize(1280, 820)
     t.idle(1200)
     let w = t.saved("workspace-v1.json")
@@ -271,7 +355,7 @@ fn Test.end_it_early(mut t: Test) needs { std.Unsafe, win.Win, Os } {
     // --- skipping every task ---
     t.tour_from_help()
     let _ = t.expect_page(PRACTICE)
-    for _ in 0..4u64 {
+    for _ in tour.STEPS {
         t.key(0x09)
         t.idle(300)
         t.key(0x0D)

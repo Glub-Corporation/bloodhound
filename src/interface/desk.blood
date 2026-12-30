@@ -365,7 +365,7 @@ fn press_tile(mut s: face.State, pane: str) {
 fn heard(mut s: face.State, move h: ask.Heard) {
     match h {
         .Workspaces { text, is_lost } => on_workspaces(mut s, text, is_lost)
-        .History(v) => if !s.is_away() { s.visits = v.clone() }
+        .History(v) => if s.tour.is_some() { change_tour(mut s) { mut t => t.visits = v.clone() } } else if !s.is_private() { s.visits = v.clone() }
         .HistoryForgotten(ok) => {
             on_cleared(mut s, ok)
             settings_panel.heard(mut s, h)
@@ -375,8 +375,11 @@ fn heard(mut s: face.State, move h: ask.Heard) {
         .Player { page, n, said } => on_player(mut s, page, n, said)
         .Picture { page, n, picture } => on_picture(mut s, page, n, picture)
         .Reader(r) => {
+            change_tour(mut s) { mut t => t.is_reading = r == .Opened }
             let text = r.notice()
-            if text == "" { s.notice = "" } else { s.say(text, page_status.READER_NOTICE_MS) }
+            // One that closes with its page must not take away what something else said.
+            let is_its = s.notice == page_status.Reader.NoArticle.notice() || s.notice == page_status.Reader.TooLong.notice()
+            if text == "" { if is_its { s.notice = "" } } else { s.say(text, page_status.READER_NOTICE_MS) }
         }
         .Downloads(_) | .Download(_) | .DownloadGone(_) | .DownloadRefused(_) => downloads_panel.heard(mut s, h)
         .CloseHeld(count) => downloads_panel.ask_stop(mut s, count, true)

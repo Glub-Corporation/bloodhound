@@ -17,16 +17,36 @@ test "counts what happened, in order" {
     let back = Snapshot { active_page: "a", active_pane: "1", ..two.clone() }
     let typing = Snapshot { context: .Insert, is_typing: true, ..back.clone() }
     let scrolled = Snapshot { scrolls: 1, ..back.clone() }
-    let out = Snapshot { is_overview: true, ..scrolled.clone() }
-    let p = run([two.clone(), back.clone(), typing, back.clone(), scrolled.clone(), out, scrolled.clone()])
-    assert p.steps == [Done.Done, .Done, .Done, .Done]
+    let out = Snapshot { overview: .Tiles, ..scrolled.clone() }
+    let p = run([two.clone(), back.clone(), typing, back.clone(), scrolled.clone(), out.clone(), scrolled.clone()])
+    assert p.current() == .Some(.Stash) && p.learned() == 4
+    let stashed = Snapshot { panes: ["1"], stashed: 1, ..out.clone() }
+    p.observe(out)
+    p.observe(stashed.clone())
+    assert p.current() == .Some(.Workspace)
+    let new = Snapshot { area: "b", areas: 2, panes: [], active_page: "", active_pane: "", overview: .Closed, ..stashed.clone() }
+    p.observe(Snapshot { overview: .Workspaces, panel: .Name, ..stashed.clone() })
+    p.observe(new.clone())
+    assert p.current() == .Some(.History)
+    let home = Snapshot { area: "", areas: 2, overview: .Closed, ..stashed }
+    p.observe(Snapshot { panel: .History, ..new })
+    p.observe(home.clone())
+    assert p.current() == .Some(.Reader)
+    p.observe(Snapshot { is_reading: true, ..home.clone() })
+    assert p.current() == .Some(.Reader)
+    p.observe(home.clone())
+    assert p.current() == .Some(.Theme)
+    p.observe(Snapshot { panel: .Settings, ..home.clone() })
+    p.observe(Snapshot { panel: .Themes, ..home.clone() })
+    assert p.current() == .Some(.Theme)
+    p.observe(home)
     assert p.current().is_none()
-    assert p.learned() == 4
+    assert p.learned() == STEPS.len()
     assert p.task(.None, 2).is_none()
 }
 
 test "counts a later task done early, and does not mistake opening for moving" {
-    let p = run([Snapshot { is_overview: true, ..base() }, base(), Snapshot { active_pane: "2", panes: ["1", "2"], ..base() }])
+    let p = run([Snapshot { overview: .Tiles, ..base() }, base(), Snapshot { active_pane: "2", panes: ["1", "2"], ..base() }])
     assert done(p, .Open) == .Done
     assert done(p, .Move) == .Todo
     assert done(p, .Type) == .Todo
@@ -35,6 +55,11 @@ test "counts a later task done early, and does not mistake opening for moving" {
 
 test "wants letters to work as commands again after typing" {
     assert done(run([Snapshot { scrolls: 1, ..base() }]), .Type) == .Todo
+}
+
+test "tiles of another Workspace were not opened now" {
+    let p = run([Snapshot { area: "b", panes: [], active_pane: "", ..base() }, base()])
+    assert done(p, .Open) == .Todo && done(p, .Move) == .Todo
 }
 
 test "explains the two likely slips on the first task" {
@@ -67,8 +92,8 @@ test "a skipped task counts when it is done after all" {
 
 test "the practice pages lie beside each other" {
     let s = practice(2)
-    assert s.active == "trail-2"
-    assert s.roots == ["trail-2", "trail-1"]
+    assert s.active == "trail-2" && s.areas.get_cloned_str("area-1") is .Some(a) && a.title == "Pond"
+    assert s.roots == ["trail-1"] && s.nodes.get_cloned_str("trail-1") is .Some(pond) && pond.children == ["trail-2"]
     assert s.next_node == 3
     assert s.tiles.order == ["tile-column-1", "tile-column-2"]
     assert s.tiles.active == "tile-pane-2"
@@ -94,6 +119,13 @@ test "takes real pages home and leaves practice pages behind" {
     s.tiles.order.push("c")
     assert pages_to_keep(s) == ["https://example.org/"]
     assert page_panes(s).len() == 3
+    // Also what is in another Workspace by now, or in the Stash.
+    s.next_node = 10
+    let _ = s.add_area()
+    let _ = s.open_page("https://trip.example/")
+    s.nodes.insert("trail-9", trail.Node { id: "trail-9", title: "", url: "https://later.example/" })
+    s.stashed.push(trail.Stashed { id: "x", page: "trail-9", from: "area-1", at: 1 })
+    assert pages_to_keep(s) == ["https://example.org/", "https://trip.example/", "https://later.example/"]
 }
 
 test "where the other page is" {
@@ -122,7 +154,7 @@ test "what the strip says" {
     assert move_task.keys[0].keys == ["Alt", "K"]
     let stranded = p.task(.None, 1) ?? return
     assert stranded.is_stranded
-    assert stranded.text == "This task needs the practice pages, and they are closed."
+    assert stranded.text == "This task needs the practice pages, and they are not here."
     // Praise is for the last task that was done, not for one that was skipped.
     p.skip()
     let typing = p.task(.None, 1) ?? return
@@ -147,10 +179,24 @@ test "the toy and the keys of a card" {
 }
 
 test "a snapshot of the browser" {
-    let s = practice(1)
-    let now = snapshot(s, .Insert, .Action, false, 1, 0)
-    assert now.is_typing && now.active_page == "trail-1" && now.panes == ["tile-pane-1"]
-    if s.nodes.get_cloned_str("trail-1") is .Some(n) { s.nodes.insert("trail-1", trail.Node { is_start: true, ..n }) }
-    let start = snapshot(s, .Insert, .Action, false, 1, 0)
+    let s = face.new_state()
+    s.trail = practice(1)
+    s.context = .Insert
+    let t = face.Tour { home: trail.new_state() }
+    let now = snapshot(s, t)
+    assert now.is_typing && now.active_page == "trail-1" && now.panes == ["tile-pane-1"] && now.areas == 1 && now.area == "area-1"
+    let _ = s.trail.nodes.modify("trail-1") { mut n => n.is_start = true }
+    let start = snapshot(s, t)
     assert !start.is_typing && start.panes.is_empty()
+}
+
+test "every task says what to do and which keys do it" {
+    let p = Progress {}
+    p.observe(base())
+    for step in STEPS {
+        let t = p.task(.Some(.Left), 2) ?? return
+        assert t.step == step && t.title != "" && step.praise() != "" && t.keys.len() > 0 && t.at < t.keys.len()
+        p.skip()
+    }
+    assert p.current().is_none() && p.learned() == 0
 }

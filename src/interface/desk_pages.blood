@@ -57,7 +57,7 @@ fn obey(mut s: face.State, o: page_events.Outcome) {
         .AddVisit { page, from, url, how } => add_visit(mut s, page, from, url, how)
         .SetTitle { page, title } => if s.trail.set_info(page, title, "") { s.save() }
         // The history is one file, and the next visit writes it anyway.
-        .NameVisit { page, title, url } => if !s.is_away() { saved.name_visit(mut s.visits, page, url, title) }
+        .NameVisit { page, title, url } => if !s.is_private() { saved.name_visit(mut s.visits, page, url, title) }
         .SetIcon { page, icon } => if s.trail.set_info(page, "", icon) { s.save() }
         .SetTyping(on) => {
             if on && s.context == .Normal { s.context = .Insert } else if !on && s.context == .Insert { s.context = .Normal }
@@ -110,13 +110,13 @@ fn follow_link(mut s: face.State, page: str) {
     s.context = .Normal
     s.focus_page = page.clone()
 }
-/// Private mode and the tour leave no traces.
+/// Private mode leaves no traces. Neither does the tour, but its own history has something to show while it runs.
 fn add_visit(mut s: face.State, page: str, from: str, url: str, how: visits.How) {
-    if s.is_away() { return }
+    if s.is_private() { return }
     let .Some(n) = s.trail.page(page) else { return }
     let v = visits.Visit { id: "", page: page.clone(), area: s.trail.area_of(page), from: from.clone(), url: url.clone(), canonical: ""
         title: n.title.clone(), favicon: n.favicon.clone(), at: s.now, how }
-    if saved.record(mut s.visits, move v) { s.todo.push(.SaveHistory) }
+    if saved.record(mut s.visits, move v) && s.tour.is_none() { s.todo.push(.SaveHistory) }
 }
 
 // ---------- which pages live ----------
