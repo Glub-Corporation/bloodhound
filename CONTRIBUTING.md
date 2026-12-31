@@ -65,6 +65,8 @@ nobody's browsing is in them. After a change that can be seen in them:
    `window` in its place.
 4. A new theme also needs a `swatch-<id>.svg` with its colors, and its place in the README.
 
+The pictures in `docs/images/site` are frames of the film, for the landing page.
+
 The banner is drawn from the icon, the letters in `assets/fonts` and the colors of the theme Blood.
 
 ## Layout
@@ -79,6 +81,7 @@ The banner is drawn from the icon, the letters in `assets/fonts` and the colors 
 | `src/selftest` | The end-to-end test |
 | `assets` | Icon, manifest, the letters of the theme Blood, the tour's practice pages, the sites of the film, the page of the reader view, licenses |
 | `tools` | The build and the commands above, in Blood |
+| `docs` | `index.html` is the landing page, which GitHub Pages serves from this folder. It loads nothing from elsewhere and counts nobody. `FAQ.md` has the long answers. A change in what Bloodhound sends or keeps belongs in both |
 
 In `src/interface`:
 

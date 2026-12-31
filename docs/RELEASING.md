@@ -2,9 +2,12 @@
 
 Releases are published in this repository, which is where installed copies look. They can only see them while the
 repository is public. Builds are unsigned for now, so Windows SmartScreen warns when someone runs the setup file they
-downloaded. Updates from inside Bloodhound do not cause that warning.
+downloaded. Updates from inside Bloodhound do not cause that warning. The day they are signed, change what `README.md`,
+`docs/FAQ.md` and `docs/index.html` say about it.
 
 1. Set the version in `package.blood` and `src/app/brand.blood`. The build compares them.
+   `docs/FAQ.md` and `docs/index.html` name the version too. Read them again: what they say about privacy has to be true
+   of this version.
 2. Run `tools\hound.cmd check` and `tools\hound.cmd selftest`. CI runs only the first.
 3. Push. CI builds the release files with `tools\hound.cmd package`, installs and removes the setup file, and keeps the
    files as an artifact of the run.

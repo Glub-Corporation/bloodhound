@@ -1,0 +1,223 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bloodhound, a keyboard-first tiling browser for Windows</title>
+<meta name="description" content="Open a link beside the page it came from, and keep both in view. A free browser for Windows that works from the keyboard.">
+<meta name="theme-color" content="#0a0a0a">
+<meta name="color-scheme" content="dark">
+<link rel="canonical" href="https://glub-corporation.github.io/bloodhound/">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://glub-corporation.github.io/bloodhound/">
+<meta property="og:title" content="Bloodhound, a keyboard-first tiling browser for Windows">
+<meta property="og:description" content="Open a link beside the page it came from, and keep both in view.">
+<meta property="og:image" content="https://glub-corporation.github.io/bloodhound/images/site/social-preview.jpg">
+<meta property="og:image:width" content="1280">
+<meta property="og:image:height" content="640">
+<meta property="og:image:alt" content="The hound and the name Bloodhound beside its window, which shows three pages at once">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="images/site/hound.webp" type="image/webp">
+<link rel="preload" href="fonts/anton.woff2" as="font" type="font/woff2" crossorigin>
+<!-- Everything on this page comes from this folder, and nothing on it counts visitors. The page says so: keep it true. -->
+<style>
+@font-face { font-family: Anton; src: url(fonts/anton.woff2) format("woff2"); font-display: swap }
+@font-face { font-family: Mono; src: url(fonts/mono.woff2) format("woff2"); font-display: swap }
+@font-face { font-family: Mono; font-weight: 700; src: url(fonts/mono-bold.woff2) format("woff2"); font-display: swap }
+:root { --ground: #0a0a0a; --panel: #151413; --text: #f4f2ee; --quiet: #b3aea6; --red: #dc1f3a; --link: #d1bc8c; --edge: #35302d }
+* { box-sizing: border-box }
+html { scroll-behavior: smooth; -webkit-text-size-adjust: 100% }
+body { margin: 0; background: var(--ground); color: var(--text); font: 17px/1.65 "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif }
+.wide { width: min(1120px, 100% - 40px); margin-inline: auto }
+a { color: var(--link); text-underline-offset: 3px }
+a:hover { color: var(--text) }
+:focus-visible { outline: 3px solid var(--link); outline-offset: 3px }
+img { display: block; max-width: 100%; height: auto }
+h1, h2 { font-family: Anton, Impact, sans-serif; font-weight: 400; text-transform: uppercase; line-height: 1.08; margin: 0; text-wrap: balance }
+h2 { font-size: clamp(2.1rem, 5.4vw, 3.6rem) }
+h3 { font: 700 1.2rem/1.35 Mono, Consolas, monospace; margin: 0 0 8px }
+p { margin: 0 0 14px; max-width: 66ch }
+section { padding-block: clamp(56px, 9vw, 104px) }
+section > .wide > h2 + p { margin-top: 18px; color: var(--quiet) }
+kbd { font: 700 .86em/1 Mono, Consolas, monospace; background: #e8354f; color: var(--ground); padding: .24em .5em; display: inline-block }
+code { font: .92em Mono, Consolas, monospace; overflow-wrap: anywhere }
+
+header { padding-top: 22px }
+nav { display: flex; flex-wrap: wrap; gap: 6px 26px; justify-content: flex-end; font: 1rem Mono, Consolas, monospace }
+nav a { color: var(--text); text-decoration: none; padding: 8px 0 }
+nav a:hover { color: var(--link); text-decoration: underline }
+.hero { display: grid; grid-template-columns: auto 1fr; gap: 10px clamp(20px, 4vw, 52px); align-items: center; padding-block: clamp(22px, 4vw, 44px) }
+.hero img { width: clamp(88px, 19vw, 210px) }
+h1 { font-size: clamp(3.1rem, 13.2vw, 9.6rem); color: var(--red); line-height: .98 }
+.what { font: clamp(1.05rem, 2.5vw, 1.6rem)/1.4 Mono, Consolas, monospace; margin: 10px 0 0 }
+.pitch { font-size: clamp(1.15rem, 2.1vw, 1.4rem); line-height: 1.5; max-width: 44ch; margin: 0 }
+.start { display: grid; grid-template-columns: 1.15fr 1fr; gap: 26px 56px; align-items: start; padding-bottom: clamp(36px, 5vw, 60px) }
+.button { display: inline-block; background: var(--red); color: var(--ground); font: 700 1.2rem/1 Mono, Consolas, monospace; padding: 19px 26px; text-decoration: none }
+.button:hover { background: var(--text); color: var(--ground) }
+.small { font-size: .95rem; color: var(--quiet); margin: 14px 0 0 }
+.film { width: 100% }
+.shot { border: 1px solid var(--edge); width: 100% }
+
+.trust { background: var(--panel); border-block: 1px solid var(--edge) }
+.answers { display: grid; grid-template-columns: 1fr 1fr; gap: 44px 60px; margin-top: 44px }
+.answers > div { min-width: 0 }
+.answers p:last-child { margin-bottom: 0 }
+.keys { display: grid; grid-template-columns: repeat(3, 1fr); gap: 26px; margin-top: 40px }
+.keys figure, .also figure { margin: 0 }
+figcaption { margin-bottom: 12px; font-family: Mono, Consolas, monospace }
+.also { display: grid; gap: clamp(48px, 7vw, 84px) }
+.also figure { display: grid; grid-template-columns: 1fr 2.1fr; gap: 20px 48px; align-items: center }
+.also figcaption { font: inherit; margin: 0 }
+.also figcaption p { color: var(--quiet); margin: 12px 0 0 }
+.also h2 { font-size: clamp(1.8rem, 3.6vw, 2.7rem) }
+.scroll { margin: 32px 0 20px }
+table { border-collapse: collapse; width: 100% }
+th, td { text-align: left; vertical-align: top; padding: 13px 22px 13px 0; border-bottom: 1px solid var(--edge) }
+thead th { font: 700 1.05rem Mono, Consolas, monospace }
+tbody th { font-weight: 400; color: var(--quiet); width: 21% }
+.arc { margin-top: 52px }
+footer { border-top: 1px solid var(--edge); padding-block: 30px 44px; color: var(--quiet); font-size: .95rem }
+footer p { max-width: none; margin: 0 0 6px }
+@media (max-width: 800px) {
+  .start, .answers, .keys, .also figure { grid-template-columns: minmax(0, 1fr) }
+  .hero { gap: 6px 16px }
+  nav { justify-content: flex-start; gap: 0 18px; font-size: .92rem }
+  table { font-size: .9rem; line-height: 1.45 }
+  th, td { padding-right: 12px }
+}
+@media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto } }
+</style>
+</head>
+<body>
+<header class="wide">
+  <nav aria-label="On this page">
+    <a href="#trust">Can I trust it?</a>
+    <a href="#compare">Compare</a>
+    <a href="https://github.com/Glub-Corporation/bloodhound/blob/main/docs/FAQ.md">All questions</a>
+    <a href="https://github.com/Glub-Corporation/bloodhound">Source</a>
+  </nav>
+  <div class="hero">
+    <img src="images/site/hound.webp" width="302" height="320" alt="">
+    <div>
+      <h1>Bloodhound</h1>
+      <p class="what">a <kbd>KEYBOARD-FIRST</kbd> tiling browser for Windows</p>
+    </div>
+  </div>
+  <div class="start">
+    <p class="pitch">No tab strip. Open a link beside the page it came from, and keep both in view.</p>
+    <div>
+      <a class="button" href="https://github.com/Glub-Corporation/bloodhound/releases">Download the preview</a>
+      <p class="small">Free, for 64-bit Windows. The file is not signed yet, so <a href="#smartscreen">Windows will warn you</a>.</p>
+    </div>
+  </div>
+</header>
+
+<main>
+  <div class="wide">
+    <picture>
+      <source media="(prefers-reduced-motion: reduce)" srcset="images/site/tiles.webp" width="1200" height="768">
+      <img class="film" src="images/film.webp" width="1200" height="826" alt="Bloodhound at work, with the keys below the window: links open to the right and below until four pages share it, Shift+W shows them all at once, they close again, and Shift+H shows the history as a map of how each page was reached">
+    </picture>
+  </div>
+
+  <section>
+    <div class="wide">
+      <h2>One link, three keys</h2>
+      <div class="keys">
+        <figure><figcaption><kbd>f</kbd> puts letters on the links</figcaption><img class="shot" loading="lazy" src="images/site/letters.webp" width="750" height="480" alt="An article gone dim, with a red letter on each of its links"></figure>
+        <figure><figcaption><kbd>d</kbd> picks one</figcaption><img class="shot" loading="lazy" src="images/site/side.webp" width="1200" height="768" alt="The same article, and a bar that asks on which side the link should open"></figure>
+        <figure><figcaption><kbd>l</kbd> opens it on the right</figcaption><img class="shot" loading="lazy" src="images/site/beside.webp" width="1200" height="768" alt="The forecast from the link, beside the article"></figure>
+      </div>
+      <p class="small">The mouse works too. A short tour shows the rest, and <kbd>Ctrl</kbd> <kbd>/</kbd> lists the keys for where you are.</p>
+    </div>
+  </section>
+
+  <section class="trust" id="trust">
+    <div class="wide">
+      <h2>Can I trust it?</h2>
+      <p>A browser sees everything you do online, so ask. These are the answers, with the parts we do not like.</p>
+      <div class="answers">
+        <div id="smartscreen">
+          <h3>Why does Windows warn me?</h3>
+          <p>The setup file is not signed yet, and few people have downloaded it. “Windows protected your PC” means that Windows does not know the file, not that it found something bad in it.</p>
+          <p>If you decide to go on, choose <b>More info</b>, then <b>Run anyway</b>. If that is not offered, your PC blocks unsigned files. Leave that on, and wait for a signed version.</p>
+          <p><a href="https://github.com/Glub-Corporation/bloodhound/blob/main/docs/FAQ.md#windows-warns-me-about-the-setup-file-why">More about the warning</a></p>
+        </div>
+        <div>
+          <h3>Is the file really yours?</h3>
+          <p>GitHub builds it from the public source, and the log of each build is public. <code>SHA256SUMS.txt</code> in the release tells whether your download is that same file.</p>
+          <p><a href="https://github.com/Glub-Corporation/bloodhound/blob/main/docs/FAQ.md#how-do-i-know-the-file-is-the-one-you-built">How to check your download</a></p>
+        </div>
+        <div>
+          <h3>What do you know about me?</h3>
+          <p>Nothing. There is no account, no server of ours, no telemetry and no advertising. By itself Bloodhound asks GitHub for new versions and EasyList for its block lists. Your history stays on your PC.</p>
+          <p>The web engine is Microsoft’s, and it does send things to Microsoft: SmartScreen checks sites and downloads, and diagnostic data follows your setting in Windows.</p>
+          <p><a href="https://github.com/Glub-Corporation/bloodhound/blob/main/docs/FAQ.md#what-does-bloodhound-send-and-to-whom">Everything that is sent, and to whom</a></p>
+        </div>
+        <div>
+          <h3>Why WebView2?</h3>
+          <p>An engine needs security fixes all the time. WebView2 is the engine of Edge, built on Chromium, and Microsoft keeps it up to date in Windows. You do not wait for us, sites work as they do in Edge, and the download is 7 MB.</p>
+          <p>The price: only Windows, and an engine that talks to Microsoft.</p>
+          <p><a href="https://github.com/Glub-Corporation/bloodhound/blob/main/docs/FAQ.md#why-webview2">More about the engine</a></p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section>
+    <div class="wide also">
+      <figure>
+        <figcaption><h2>See how you got there</h2><p>The history is a map. Every page stays connected to the one it came from, also after you close it.</p></figcaption>
+        <img class="shot" loading="lazy" src="images/site/history.webp" width="1200" height="768" alt="The history as a map: a line goes from an article to a forecast and to an encyclopedia, and from the forecast on to a cabin">
+      </figure>
+      <figure>
+        <figcaption><h2>See everything at once</h2><p><kbd>Shift</kbd> <kbd>W</kbd> steps back from the page and shows all its tiles. Once more shows your Workspaces, each with its own pages, and the Stash, for what you want later.</p></figcaption>
+        <img class="shot" loading="lazy" src="images/site/overview.webp" width="1000" height="640" alt="Four tiles made smaller: an article, a forecast, an encyclopedia and a cabin">
+      </figure>
+    </div>
+  </section>
+
+  <section class="trust" id="compare">
+    <div class="wide">
+      <h2>Bloodhound or qutebrowser?</h2>
+      <p>qutebrowser has worked from the keyboard for more than ten years, and Bloodhound is new. Both are free software.</p>
+      <div class="scroll">
+        <table>
+          <thead><tr><td></td><th scope="col">Bloodhound 0.1.0</th><th scope="col">qutebrowser 3.7</th></tr></thead>
+          <tbody>
+            <tr><th scope="row">Pages</th><td>Tiles beside each other</td><td>Tabs and windows</td></tr>
+            <tr><th scope="row">History</th><td>A map of which page led to which</td><td>A list</td></tr>
+            <tr><th scope="row">Make it yours</th><td>Settings and themes. The keys are fixed</td><td>Nearly everything: keys, <code>config.py</code>, scripts</td></tr>
+            <tr><th scope="row">Engine</th><td>WebView2, updated by Microsoft</td><td>QtWebEngine, updated with qutebrowser on Windows</td></tr>
+            <tr><th scope="row">Systems</th><td>Windows</td><td>Linux, Windows and macOS</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p><b>Take qutebrowser</b> to change your keys, write scripts, or use Linux or a Mac. <b>Take Bloodhound</b> to read several pages at once on Windows and see how you got to them, without configuring anything first.</p>
+      <p><a href="https://github.com/Glub-Corporation/bloodhound/blob/main/docs/FAQ.md#how-does-it-differ-from-qutebrowser">The whole comparison</a></p>
+      <div class="arc">
+        <h3>And if you used Arc?</h3>
+        <p>Arc is no longer available since December 2026. If you miss Split View and Spaces, tiles and Workspaces will feel familiar. If you miss the sidebar, sync, extensions or the Mac, Bloodhound has none of them.</p>
+        <p><a href="https://github.com/Glub-Corporation/bloodhound/blob/main/docs/FAQ.md#i-used-arc-is-this-for-me">Coming from Arc</a></p>
+      </div>
+    </div>
+  </section>
+
+  <section>
+    <div class="wide">
+      <h2>Try it beside your browser</h2>
+      <p>It is a preview: there is only one window, and no sync, extensions or page translation. It installs without an administrator, leaves your other browsers as they are, and goes away like any other app.</p>
+      <a class="button" href="https://github.com/Glub-Corporation/bloodhound/releases">Download the preview</a>
+      <p class="small">Something is broken? <a href="https://github.com/Glub-Corporation/bloodhound/issues">Tell us</a>.</p>
+    </div>
+  </section>
+</main>
+
+<footer>
+  <div class="wide">
+    <p>© 2026 Glub Corporation. Free software under the <a href="https://github.com/Glub-Corporation/bloodhound/blob/main/LICENSE">GPL, version 3</a>. Not connected with Microsoft, qutebrowser or Arc.</p>
+    <p>This page has no cookies and does not count visitors. GitHub, which serves it, sees your internet address. <a href="fonts/LICENSE.txt">Licenses of the fonts</a></p>
+  </div>
+</footer>
+</body>
+</html>
