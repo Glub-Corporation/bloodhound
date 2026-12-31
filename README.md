@@ -12,7 +12,10 @@
   <a href="CONTRIBUTING.md">Contributing</a>
 </p>
 
-<img src="docs/images/window.webp" width="100%" alt="The window of Bloodhound: a page on the left, a second page on the right, and below that an empty tile that asks &quot;Where to?&quot;">
+<picture>
+  <source media="(prefers-reduced-motion: reduce)" srcset="docs/images/window.webp">
+  <img src="docs/images/film.webp" width="100%" alt="Bloodhound at work, with the keys below the window: links open to the right and below until four pages share it, Shift+W shows them all at once, they close again, and Shift+H shows the history as a map of how each page was reached">
+</picture>
 
 > [!NOTE]
 > **This is a preview.** It is for Windows only, and [some things are not built yet](#not-built-yet).

@@ -1,0 +1,169 @@
+/// `film`: the moving picture at the top of README.md, taken from the real app with real keys, on the pages of the tour.
+/// It leaves its frames in `target/selftest/film`, with what FFmpeg needs to put them together and to write the keys below
+/// them. CONTRIBUTING.md has the command.
+namespace hound.selftest
+
+const FILM: str = "target\\selftest\\film"
+/// Small enough that the interface is still readable at the width of the README.
+const FILM_WIDTH: i32 = 1000
+const FILM_HEIGHT: i32 = 640
+
+/// One surface for all frames: making a new one for each takes longer than a frame may.
+struct Film {
+    hwnd: u64, dc: u64, bmp: u64, old: u64, bits: u64, width: i32, height: i32
+    /// What the last frame that was kept looked like, and when it was taken.
+    seen: u64 = 0
+    at: u64 = 0
+    /// The clock stands still between two calls of `roll`, so waiting for a page or asking it something is not in the film.
+    past: u64 = 0
+    frames: u64 = 0
+    list: str = "ffconcat version 1.0\n"
+    keys: Vec<Pressed> = []
+}
+/// The keys below the window from this moment on. The last one is the one just pressed.
+struct Pressed { at: u64, keys: Vec<str>, does: str }
+
+fn Test.open_film(t: Test) -> Film needs { std.Unsafe, win.Win, Os } {
+    let r = window.rect_of(t.a.hwnd)
+    let width = r.right - r.left
+    let height = r.bottom - r.top
+    let screen = Os.get_dc(0)
+    let dc = Os.memory_dc(screen)
+    let info: Vec<u32> = [40, width.to_u32(), (-height).to_u32(), 1 | (32 << 16), 0, 0, 0, 0, 0, 0, 0]
+    let bits: u64 = 0
+    let bmp = Os.dib(dc, info, 0, mut bits, 0, 0)
+    let _ = Os.release_dc(0, screen)
+    Film { hwnd: t.a.hwnd, dc, bmp, old: Os.select(dc, bmp), bits, width, height }
+}
+/// Lets the app go on for this long, and keeps every frame that is not like the one before.
+fn Test.roll(t: Test, mut f: Film, ms: u64) needs { std.Unsafe, win.Win, Os } {
+    let start = win.wall_clock()
+    while true {
+        let now = win.wall_clock() - start
+        if now >= ms { break }
+        f.keep(f.past + now)
+        t.sharpen()
+        let _ = t.turn()
+    }
+    f.past += ms
+}
+fn Film.keep(mut f: Film, at: u64) needs { std.Unsafe, win.Win, Os } {
+    let _ = Os.print_window(f.hwnd, f.dc, 2)
+    let _ = Os.flush()
+    let n = (f.width * f.height * 4).to_u64()
+    let sum: u64 = 0
+    let from = std.ffi.Ptr.from_raw<u64>(f.bits)
+    for i in 0..n / 8 { sum = (sum ^ from.read_at(i)).wrapping_mul(0x9E37_79B9_7F4A_7C15) }
+    if sum == f.seen { return }
+    f.lasts_until(at)
+    f.seen = sum
+    f.at = at
+    f.frames += 1
+    let name = "${1000 + f.frames}.bmp"
+    f.name_frame()
+    // Not through `files`, which waits until all of it is on the disk.
+    let to = win.Win.create_file(win.wide("$FILM\\$name"), 0x4000_0000, 0, 0, 2, 0x80, 0)
+    let done: u32 = 0
+    let _ = win.Win.write_file(to, bmp_head(f.width, f.height).view_of(), 54, mut done, 0)
+    let _ = Os.write_from(to, f.bits, n.to_u32(), mut done, 0)
+    let _ = win.Win.close_handle(to)
+}
+/// Without the option FFmpeg counts the time of a picture in steps of 40 ms.
+fn Film.name_frame(mut f: Film) { f.list.push("file ${1000 + f.frames}.bmp\noption framerate 1000\n") }
+fn Film.lasts_until(mut f: Film, at: u64) { if f.frames > 0 { f.list.push("duration ${(at - f.at).to_f64() / 1000.0}\n") } }
+fn Film.press(mut f: Film, keys: Vec<str>, does: str) { f.keys.push(Pressed { at: f.past, keys: keys.clone(), does: does.clone() }) }
+
+/// A key that starts something, seen from its first moment.
+fn Test.film_key(t: Test, mut f: Film, mods: Vec<u64>, vk: u32, keys: Vec<str>, does: str, ms: u64) needs { std.Unsafe, win.Win, Os } {
+    f.press(keys, does)
+    t.quick(mods, vk)
+    t.roll(mut f, ms)
+}
+/// f, the letters of the link to this page, and the side.
+fn Test.film_link(mut t: Test, mut f: Film, from: view.View, file: str, side: u32, does: str, ms: u64) -> view.View needs { std.Unsafe, win.Win, Os } {
+    t.film_key(mut f, [], 0x46, ["f"], "puts letters on the links", ms)
+    let label = t.label_of(from, file)
+    t.check("$file has a label", !label.is_empty() && label != "null", page.url(from))
+    f.press(["f", std.text.lower(label)], "picks one")
+    for b in std.bytes.of_str(label) { t.key_down_up(b.to_u32()) }
+    t.roll(mut f, ms)
+    t.film_key(mut f, [], side, ["f", std.text.lower(label), if side == 0x4C { "l" } else { "j" }], does, 1500)
+    t.expect_page(file)
+}
+
+pub fn Test.film_readme(mut t: Test) needs { std.Unsafe, win.Win, Os } {
+    files.remove_tree(FILM)
+    files.make_dirs(FILM)
+    let _ = t.until_shell()
+    let _ = win.Win.set_window_pos(t.a.hwnd, 0, 0, 0, FILM_WIDTH * 2, FILM_HEIGHT * 2, 0x14)
+    t.sharpen()
+    let _ = t.skip_welcome()
+    t.type_text(page.PRACTICE_ORIGIN)
+    t.key(0x0D)
+    let pond = t.pond_page(PRACTICE)
+    let f = t.open_film()
+    t.roll(mut f, 1000)
+
+    // --- tiles ---
+    let heron = t.film_link(mut f, pond, "heron.html", 0x4C, "opens it on the right", 900)
+    let _ = t.film_link(mut f, heron, "koi.html", 0x4A, "opens it below", 550)
+    t.film_key(mut f, [VK_ALT], 0x48, ["Alt", "H"], "goes to the tile on the left", 900)
+    let _ = t.film_link(mut f, pond, "frog.html", 0x4A, "opens it below", 550)
+    t.check("four pages are open", t.are_there(4), "${t.pages().len()}")
+    t.film_key(mut f, [VK_SHIFT], 0x57, ["Shift", "W"], "shows everything at once", 1700)
+    t.film_key(mut f, [], 0x1B, ["Esc"], "and back", 900)
+
+    // --- the history ---
+    t.film_key(mut f, [VK_ALT], 0x57, ["Alt", "W"], "closes a tile", 700)
+    t.film_key(mut f, [VK_ALT], 0x4C, ["Alt", "L"], "goes to the tile on the right", 600)
+    for _ in 0..2u64 { t.film_key(mut f, [VK_ALT], 0x57, ["Alt", "W"], "closes a tile", 700) }
+    // The film starts again from here, so it has to end as it began.
+    t.check("only the pond is left", t.are_there(1) && view.is_visible(t.a, pond.id), t.scene_line())
+    t.film_key(mut f, [VK_SHIFT], 0x48, ["Shift", "H"], "shows how you got to each page, also after you close it", 2200)
+    t.check("the history map is open", t.panel() == .History, t.scene_line())
+    t.film_key(mut f, [], 0x4C, ["l"], "follows the way to the next page", 1100)
+    t.film_key(mut f, [], 0x4C, ["l"], "follows the way to the next page", 1300)
+    t.film_key(mut f, [], 0x1B, ["Esc"], "and back to the page", 900)
+    // The last picture is shown for one moment only, so that is one without keys, as at the start.
+    f.press([], "")
+    t.roll(mut f, 200)
+    t.film_end(mut f)
+}
+/// The two files that FFmpeg reads.
+fn Test.film_end(mut t: Test, mut f: Film) needs { std.Unsafe, win.Win, Os } {
+    let _ = Os.select(f.dc, f.old)
+    let _ = win.Win.delete_object(f.bmp)
+    let _ = Os.delete_dc(f.dc)
+    f.lasts_until(f.past)
+    // FFmpeg passes over how long the last file lasts, unless another one follows.
+    f.name_frame()
+    // First as many pictures as it will have, because the keys also change while the window does not.
+    let drawn: Vec<str> = ["fps=30", "pad=iw:ih+96:0:0:0x0a0a0a"]
+    for i in 0..f.keys.len() {
+        let p = f.keys[i]
+        if p.does == "" { continue }
+        let until = if i + 1 < f.keys.len() { f.keys[i + 1].at } else { f.past }
+        let when = "enable='between(t,${p.at.to_f64() / 1000.0},${(until - 1).to_f64() / 1000.0})'"
+        let x: f64 = 40.0
+        for k in 0..p.keys.len() {
+            // Those before it have been let go of, unless they are held.
+            let color: str = if k + 1 == p.keys.len() || p.keys[k].len() > 1 { "0xdc1f3a" } else { "0x5a1420" }
+            let wide: f64 = p.keys[k].len().to_f64() * LETTER + 36.0
+            drawn.push("drawbox=x=$x:y=ih-76:w=$wide:h=56:t=fill:color=$color:$when")
+            drawn.push(written(p.keys[k], "SemiBold", x + 18.0, when))
+            x += wide + 12.0
+        }
+        drawn.push(written(p.does, "", x + 12.0, when))
+    }
+    drawn.push("scale=1200:-2:flags=lanczos")
+    let ok = files.replace("$FILM\\film.ffconcat", std.bytes.of_str(f.list)) && files.replace("$FILM\\film.txt", std.bytes.of_str(std.text.join(drawn, ",\n")))
+    say("      ${f.frames} frames in ${f.past} ms")
+    // On a busy PC there are fewer, and what moves in the film stutters.
+    t.check("the film is there, with enough frames to be smooth", ok && f.frames > 145, "${f.frames}")
+}
+/// How wide a letter of the theme Blood is at the size of the line below the window.
+const LETTER: f64 = 22.48
+/// All of it stands on one line, whatever the letters are.
+fn written(text: str, weight: str, x: f64, when: str) -> str {
+    "drawtext=fontfile=assets/fonts/OpenMonoKinky-SemiCondensed$weight.ttf:text='$text':fontsize=40:x=$x:y=h-34-ascent:fontcolor=0xf4f2ee:$when"
+}
