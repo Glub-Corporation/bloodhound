@@ -88,6 +88,8 @@ pub struct Core {
     drag: drag.State
     /// Text size and width of the reader, chosen in private mode, by private profile. Never written down.
     private_looks: Map<str, str>
+    /// The jobs of `reader_work` that did not end yet.
+    articles: Vec<u64>
 }
 pub struct Layout {
     places: Vec<Place>
@@ -101,7 +103,7 @@ pub struct Place { id: u32, rect: win.Rect, width: i32, height: i32, scale: f32 
 pub struct Press { at: win.Point, w: u64 }
 
 pub fn new_core(data: str, color: Option<str>, browsers: Option<str>, updates: Option<update.Settings>, shield: blocking.State) -> Core {
-    Core { env: 0, data: data.clone(), pending: Map.new(), layout: Layout { places: [], is_overview: false }, order: [], focused: SHELL, captured: .None, hovered: .None, is_on_field: false, last_shortcut: .None, last_shortcut_at: 0, swallowed: [], ctrl_press: .None, next_popup: FIRST_POPUP, warm: 0, browser_died: false, engine_gone: false, closing: .None, placing: .None, browsers: browsers.clone(), restart: false, updates: update.new_state(updates), blocking: shield.clone(), color: color.clone(), links: [], let_go: [], closing_pages: privacy.new_state(), sleeper: sleep.new_state(), downloads: downloads.new_state(), permissions: permissions.new_state(), pointers: pointer.new_state(), drag: drag.new_state(), private_looks: Map.new() }
+    Core { env: 0, data: data.clone(), pending: Map.new(), layout: Layout { places: [], is_overview: false }, order: [], focused: SHELL, captured: .None, hovered: .None, is_on_field: false, last_shortcut: .None, last_shortcut_at: 0, swallowed: [], ctrl_press: .None, next_popup: FIRST_POPUP, warm: 0, browser_died: false, engine_gone: false, closing: .None, placing: .None, browsers: browsers.clone(), restart: false, updates: update.new_state(updates), blocking: shield.clone(), color: color.clone(), links: [], let_go: [], closing_pages: privacy.new_state(), sleeper: sleep.new_state(), downloads: downloads.new_state(), permissions: permissions.new_state(), pointers: pointer.new_state(), drag: drag.new_state(), private_looks: Map.new(), articles: [] }
 }
 
 /// What to do when the engine calls back.
@@ -309,6 +311,11 @@ fn finish(a: App, after: After, hr: i32, said: str) needs { std.Unsafe, win.Win 
                 use_answer(a, for_whom, .Failed("error $hr $said"))
                 return
             }
+            // A whole page takes too long to read here.
+            if for_whom is .ReaderFound { page, turn } {
+                reader.on_found(a, page, turn, said)
+                return
+            }
             let r = js.parse(said)
             let problem = js.get(r, "exceptionDetails")
             if problem.is_null() { use_answer(a, for_whom, .Value(js.get(js.get(r, "result"), "value"))) } else {
@@ -338,7 +345,7 @@ pub fn use_answer(a: App, for_whom: Use, move said: Said) needs { std.Unsafe, wi
         .Links { id, is_next } => if a.layer != 0 { drive.on_links(a, id, is_next, value ?? .Null) }
         .Frame { gather } => page.on_frame(a, gather, value ?? .Null)
         .ReaderReady { page, turn } => reader.on_ready(a, page, turn)
-        .ReaderFound { page, turn } => reader.on_found(a, page, turn, said)
+        .ReaderFound { page, turn } => reader.on_made(a, page, turn, if said is .Failed(why) && reader.ran_too_long(why) { .TooLong } else { .None })
         .ReaderWent { page } => reader.on_went(a, page, value ?? .Null)
         .Test { slot } => { let _ = std.hot.try_with_box_mut<Option<Said>, ()>(slot) { mut s => s = .Some(said.clone()) } }
     }

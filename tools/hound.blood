@@ -256,7 +256,7 @@ fn write_resources() needs { std.sys.Host } fails { Failed, std.sys.IoError, std
     let part = "src\\js\\reader"
     let allowed = std.sys.Fs.read_text("$part\\allowed.js")?
     write("target\\reader-page.js", "(() => {\n$allowed${std.sys.Fs.read_text("$part\\page.js")?}})()")?
-    write("target\\reader-extract.js", "(() => { let module;\n${std.sys.Fs.read_text("$part\\Readability.js")?}$allowed${std.sys.Fs.read_text("$part\\extract.js")?}return extract(); })()")?
+    write("target\\reader-extract.js", "(() => {\n${std.sys.Fs.read_text("$part\\copy.js")?}return copyPage();\n})()")?
 
     let rc = "#pragma code_page(65001)\n1 ICON ${file("assets\\icon.ico")}\n1 24 ${file("assets\\hound.manifest")}\n"
     // The order of assets.blood.

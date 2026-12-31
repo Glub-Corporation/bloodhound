@@ -1,0 +1,205 @@
+/// What a page says about its article to search engines and social networks: its title, and who wrote it. A changed version
+/// of a part of Mozilla's Readability: `readability` says how it was changed, and has its license.
+namespace page_says
+
+@derive(Eq)
+pub struct About { title: str = "", byline: str = "" }
+/// `title` is what the page calls itself.
+pub fn about(t: page_tree.Tree, title: str) -> About {
+    let found = from_script(t, title)
+    let tags = from_tags(t)
+    if found.title == "" { found.title = first(tags, ["dc:title", "dcterm:title", "og:title", "weibo:article:title", "weibo:webpage:title", "title", "twitter:title", "parsely-title"]) }
+    if found.title == "" { found.title = short_title(t, title) }
+    if found.byline == "" { found.byline = first(tags, ["dc:creator", "dcterm:creator", "author", "parsely-author"]) }
+    if found.byline == "" {
+        // Some give the address of their page there.
+        let who = first(tags, ["article:author"])
+        if (try std.url.parse(who)).is_err() { found.byline = who }
+    }
+    About { title: article_text.unescape(found.title), byline: article_text.unescape(found.byline) }
+}
+
+/// What the first of these that says something says.
+fn first(tags: Map<str, str>, keys: [str]) -> str {
+    for k in keys { if (tags.lookup(k) ?? "") != "" { return tags.lookup(k) ?? "" } }
+    ""
+}
+
+// ---------- the title of the page ----------
+
+fn is_separator(c: u8) -> bool { c == '|' || c == '-' || c == '\\' || c == '/' || c == '>' }
+/// How many bytes of a sign that parts the title from the name of the site are here. 0 when it is none.
+fn separator_at(s: str, i: u64) -> u64 { if is_separator(s.byte(i)) { 1 } else if s.byte(i) == 0xC2 && i + 1 < s.len() && s.byte(i + 1) == 0xBB { 2 } else { 0 } }
+/// Where the last ` | ` starts, and whether there is one that is mostly used for the parts of a site.
+fn last_separator(s: str) -> (Option<u64>, bool) {
+    let out: Option<u64> = .None
+    let is_path = false
+    let i: u64 = 0
+    while i + 2 < s.len() {
+        let n = if s.byte(i) == ' ' { separator_at(s, i + 1) } else { 0 }
+        if n == 0 || i + 1 + n >= s.len() || s.byte(i + 1 + n) != ' ' {
+            i += 1
+            continue
+        }
+        out = .Some(i)
+        if s.byte(i + 1) != '|' && s.byte(i + 1) != '-' { is_path = true }
+        i += n + 2
+    }
+    (out, is_path)
+}
+fn without_separators(s: str) -> str {
+    let out = std.text.Builder.new()
+    let i: u64 = 0
+    while i < s.len() {
+        let n = separator_at(s, i)
+        let d = std.text.decode_char(s, i)
+        if n == 0 { out.push_str_range(s, i, d.len) }
+        i += d.len
+    }
+    out.finish()
+}
+/// What comes after the first of them.
+fn after_separator(s: str) -> str {
+    for i in 0..s.len() {
+        let n = separator_at(s, i)
+        if n > 0 { return s[i + n..].clone() }
+    }
+    s.clone()
+}
+
+/// The title of the page without the name of the site.
+fn short_title(t: page_tree.Tree, title: str) -> str {
+    let whole = article_text.trim(title)
+    let out = whole.clone()
+    let (last, is_path) = last_separator(whole)
+    if last is .Some(i) {
+        out = whole[0..i].clone()
+        if article_text.count_words(out) < 3 { out = after_separator(whole) }
+    } else if whole.contains(": ") {
+        if !is_heading(t, whole) {
+            let first = whole.find(":") ?? 0
+            out = whole[(whole.rfind(":") ?? 0) + 1..].clone()
+            if article_text.count_words(out) < 3 { out = whole[first + 1..].clone() } else if article_text.count_words(whole[0..first].clone()) > 5 { out = whole.clone() }
+        }
+    } else if article_text.units(whole) > 150 || article_text.units(whole) < 15 {
+        let all = t.all(page_tree.TOP, [.H1])
+        if all.len() == 1 { out = t.text(all[0]) }
+    }
+    out = article_text.squeeze(out)
+    // Too little is left of it, unless only the parts of a site are gone.
+    let words = article_text.count_words(out)
+    if words <= 4 && (!is_path || words + 1 != article_text.count_words(without_separators(whole))) { whole } else { out }
+}
+fn is_heading(t: page_tree.Tree, title: str) -> bool {
+    for h in t.all(page_tree.TOP, [.H1, .H2]) { if t.length(h).trimmed() == article_text.units(title) && article_text.trim(t.text(h)) == title { return true } }
+    false
+}
+
+// ---------- <meta> ----------
+
+const PREFIXES: [str; 5] = ["article", "dcterm", "dc", "og", "twitter"]
+const KEYS: [str; 6] = ["author", "creator", "description", "published_time", "title", "site_name"]
+const NAME_PREFIXES: [str; 7] = ["dcterm", "dc", "og", "twitter", "parsely", "weibo:article", "weibo:webpage"]
+const NAMES: [str; 6] = ["author", "creator", "pub-date", "description", "title", "site_name"]
+
+fn from_tags(t: page_tree.Tree) -> Map<str, str> {
+    let out: Map<str, str> = Map.new()
+    for n in t.all(page_tree.TOP, [.Meta]) {
+        let content = t.get(n, .Content)
+        if content == "" { continue }
+        let key = property_key(t.get(n, .Property).to_owned())
+        if key == "" { key = name_key(t.get(n, .Name).to_owned()) }
+        // The last one counts.
+        if key != "" { out.insert(key, article_text.trim(content)) }
+    }
+    out
+}
+/// Finds `og:title` and the like anywhere in it, because it can be a list. "" when there is none.
+fn property_key(property: str) -> str {
+    let s = std.text.ascii_lower_str(property)
+    for i in 0..s.len() {
+        // A name starts with a letter, so this is not inside one that takes several bytes.
+        if s.byte(i) < 'a' || s.byte(i) > 'z' { continue }
+        for p in PREFIXES {
+            if !s[i..].starts_with(p) { continue }
+            let rest = article_text.trim_start(s[i + p.len()..].clone())
+            if !rest.starts_with(":") { continue }
+            rest = article_text.trim_start(rest[1..].clone())
+            for k in KEYS { if rest.starts_with(k) { return "$p:$k" } }
+        }
+    }
+    ""
+}
+/// The same for a whole name, such as `dc.title` or `author`.
+fn name_key(name: str) -> str {
+    let s = std.text.ascii_lower_str(article_text.trim(name))
+    for k in NAMES { if s == k { return s } }
+    for p in NAME_PREFIXES {
+        if !s.starts_with(p) { continue }
+        let rest = article_text.trim_start(s[p.len()..].clone())
+        if rest == "" { continue }
+        let sign = rest.byte(0)
+        if sign != '-' && sign != '.' && sign != ':' { continue }
+        rest = article_text.trim_start(rest[1..].clone())
+        for k in NAMES { if rest == k { return if sign == '-' { "$p-$k" } else { "$p:$k" } } }
+    }
+    ""
+}
+
+// ---------- JSON ----------
+
+const TYPES: [str; 18] = ["AdvertiserContentArticle", "NewsArticle", "AnalysisNewsArticle", "AskPublicNewsArticle", "BackgroundNewsArticle", "OpinionNewsArticle", "ReportageNewsArticle", "ReviewNewsArticle", "Report", "SatiricalArticle", "ScholarlyArticle", "MedicalScholarlyArticle", "SocialMediaPosting", "BlogPosting", "LiveBlogPosting", "DiscussionForumPosting", "TechArticle", "ScholarlyArticle"]
+fn is_article_type(s: str) -> bool { s.starts_with("Article") || s.ends_with("APIReference") || article_text.has_any(s, TYPES) }
+
+/// From the first script that describes an article in the words of schema.org.
+fn from_script(t: page_tree.Tree, title: str) -> About {
+    for n in t.all(page_tree.TOP, [.Script]) { if t.get(n, .Type) == "application/ld+json" { if described(t, t.text(n), title) is .Some(found) { return found } } }
+    About {}
+}
+fn described(t: page_tree.Tree, script: str, title: str) -> Option<About> {
+    let s = article_text.trim(script)
+    if s.starts_with("<![CDATA[") { s = s["<![CDATA[".len()..].clone() }
+    if s.ends_with("]]>") { s = s[0..s.len() - "]]>".len()].clone() }
+    let v = js.parse(s)
+    if v.len() > 0 && v.at_view(0).is_some() { v = first_article(v) }
+    if !is_schema(js.get(v, "@context")) { return .None }
+    if is_nothing(js.get(v, "@type")) { v = first_article(js.get(v, "@graph")) }
+    if !is_article_type(js.str(v, "@type")) { return .None }
+
+    let name = js.text(v, "name")
+    let headline = js.text(v, "headline")
+    let out = About {}
+    out.title = article_text.trim(name ?? headline ?? "")
+    if name.is_some() && headline.is_some() && name != headline {
+        // Some give their own name there. The one that is like the title of the page is the title.
+        let page = article_text.tokens(short_title(t, title))
+        out.title = name ?? ""
+        if is_like(headline ?? "", page) && !is_like(out.title, page) { out.title = headline ?? "" }
+    }
+    let author = js.get(v, "author")
+    if js.text(author, "name") is .Some(one) { out.byline = article_text.trim(one) } else if js.text(at(author, 0), "name").is_some() {
+        let all: Vec<str> = []
+        for i in 0..author.len() { if js.text(at(author, i), "name") is .Some(one) { all.push(article_text.trim(one)) } }
+        out.byline = std.text.join(all, ", ")
+    }
+    .Some(out)
+}
+fn is_like(a: str, b: article_text.Tokens) -> bool { article_text.likeness(article_text.tokens(a), b) > 0.75 }
+fn at(v: std.json.Value, i: u64) -> std.json.Value { if v.at_view(i) is .Some(x) { x.to_owned() } else { .Null } }
+/// What JavaScript takes for false.
+fn is_nothing(v: std.json.Value) -> bool { v.is_null() || v.as_str() == .Some("") || v.as_bool() == .Some(false) || v.as_f64() == .Some(0.0) }
+fn is_schema(v: std.json.Value) -> bool {
+    let said = v.as_str() ?? js.str(v, "@vocab")
+    for x in ["http://schema.org", "https://schema.org"] { if said == x || said == "$x/" { return true } }
+    false
+}
+/// The first article in a list. A type that is no text ends the search, as it did in JavaScript.
+fn first_article(list: std.json.Value) -> std.json.Value {
+    for i in 0..list.len() {
+        let one = at(list, i)
+        let type_ = js.get(one, "@type")
+        if one.is_null() || !is_nothing(type_) && type_.as_str().is_none() { return .Null }
+        if is_article_type(type_.as_str() ?? "") { return one }
+    }
+    .Null
+}

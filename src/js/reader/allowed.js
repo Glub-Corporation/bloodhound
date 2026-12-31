@@ -1,5 +1,5 @@
-// What an article may contain. Shared by extract.js, which reads the page, and page.js, which shows
-// the result: anything that is not listed here cannot reach the reader, whatever the page says.
+// What an article may contain, for page.js. `article.blood` has the same lists and has checked everything before. This is
+// the second lock: anything that is not listed here cannot reach the reader, whatever the page says.
 const TAGS = new Set(
   `a abbr b bdi bdo blockquote br caption cite code dd del details dfn div dl dt em figcaption figure
   h1 h2 h3 h4 h5 h6 hr i img ins kbd li mark ol p pre q rp rt ruby s samp section small span strong sub

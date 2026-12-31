@@ -250,6 +250,7 @@ fn on_message(a: hound.App, h: u64, m: u32, w: u64, l: u64) -> i64 needs { std.U
         _ if m == open.LINKS => hound.tell(a, .LinksCame)
         _ if m == update.NEWS => update.on_news(a)
         _ if m == blocking.NEWS => blocking.on_news(a)
+        _ if m == reader_work.NEWS => reader_work.on_news(a)
         _ if m == SMOOTHING => layer.put(a, .Smoothing)
         _ if m == RESTART && a.log != 0 => {
             hound.edit(a) { mut c => c.restart = true }

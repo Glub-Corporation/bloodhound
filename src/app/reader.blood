@@ -10,8 +10,9 @@
 /// - Here the article lands in a site of its own that has scripts turned off, a content policy that allows
 ///   only pictures and our stylesheet, and no data worth stealing.
 ///
-/// It also never crosses as HTML. `extract.js` hands over plain data and `page.js` builds listed elements
-/// from it one by one, so there is no markup that could be read differently the second time.
+/// It also never crosses as HTML. `copy.js` lists what is in the page as plain data, `page_copy` makes the article
+/// of it, and `page.js` builds listed elements from that one by one, so there is no markup that could be read
+/// differently the second time.
 namespace reader
 
 /// A reader's id is its page's id with this bit set.
@@ -42,11 +43,12 @@ pub struct State {
     turn: u64
     article: str
     url: str
-    /// Where the user was, as `page.js` counts it, for coming back to the same article.
+    look: reading.Look
+    /// Where the user was, for coming back to the same article.
     place_url: str
-    place: f64
+    place: Option<reading.Place>
 }
-pub fn new_state() -> State { State { stage: .Off, turn: 0, article: "", url: "", place_url: "", place: 0.0 } }
+pub fn new_state() -> State { State { stage: .Off, turn: 0, article: "", url: "", look: reading.Look {}, place_url: "", place: .None } }
 
 /// How the engine answers when it stopped a script at its limit. Other failures have codes of their own.
 pub fn ran_too_long(error: str) -> bool { error.contains("-32603") }
@@ -125,21 +127,21 @@ pub fn on_ready(a: hound.App, id: u32, turn: u64) needs { std.Unsafe, win.Win } 
     }
     page.exec_isolated(a, v, assets.script(assets.READER_EXTRACT), EXTRACT_LIMIT_MS, .ReaderFound { page: id, turn })
 }
-/// `said` is the article, or what went wrong.
-pub fn on_found(a: hound.App, id: u32, turn: u64, said: hound.Said) needs { std.Unsafe, win.Win } {
+/// `said` is what the engine answered: what is in the page.
+pub fn on_found(a: hound.App, id: u32, turn: u64, said: str) needs { std.Unsafe, win.Win } {
+    if current(a, id, turn).is_some() { reader_work.start(a, id, turn, said) } else { hound.tell(a, .Reader(.Closed)) }
+}
+pub fn on_made(a: hound.App, id: u32, turn: u64, made: article.Outcome) needs { std.Unsafe, win.Win } {
     let .Some(v) = current(a, id, turn) else {
         hound.tell(a, .Reader(.Closed))
         return
     }
-    let found = if said is .Value(value) { value.as_str() ?? "" } else { "" }
-    if !found.starts_with("{") {
+    let .Article(text) = made else {
         close(a, id)
-        // `extract.js` itself says "long" too.
-        let is_long = found == "long" || (said is .Failed(why) && ran_too_long(why))
-        hound.tell(a, .Reader(if is_long { .TooLong } else { .NoArticle }))
+        hound.tell(a, .Reader(if made == .TooLong { .TooLong } else { .NoArticle }))
         return
     }
-    view.edit(a, id) { mut s => s.page.reader.article = found.clone() }
+    view.edit(a, id) { mut s => s.page.reader.article = text.clone() }
     create(a, v)
     hound.tell(a, .Reader(.Opened))
 }
@@ -216,18 +218,19 @@ pub fn listen(a: hound.App, v: view.View) needs { std.Unsafe, win.Win } fails { 
 
 /// Let the page itself open a link of its article, so it goes out with the page's referrer and history.
 pub fn follow(a: hound.App, id: u32, url: str, anew: bool) needs { std.Unsafe, win.Win } {
-    if !page.is_web_url(url) { return }
-    if view.find(a, id) is .Some(v) { page.exec_isolated(a, v, "__houndFollow(${js.quote(url)}, $anew)", 0, .ReaderWent { page: id }) }
+    if view.find(a, id) is .Some(v) {
+        let url = if is_own(url) { reading.note_on(view.peek(a, id, "") { s => s.page.reader.url.clone() }, url) } else { url.clone() }
+        if page.is_web_url(url) { page.exec_isolated(a, v, "__houndFollow(${js.quote(url)}, $anew)", 0, .ReaderWent { page: id }) }
+    }
 }
 /// The page went there itself, so it is the page that should show.
 pub fn on_went(a: hound.App, id: u32, opened_new: std.json.Value) needs { std.Unsafe, win.Win } { if opened_new.as_bool() == .Some(false) { close(a, id) } }
 
 /// Text size and width chosen in private mode are never written down.
-fn look(a: hound.App, private: Option<str>) -> str needs { std.Unsafe, win.Win } {
+fn look(a: hound.App, private: Option<str>) -> reading.Look needs { std.Unsafe, win.Win } {
     let chosen: Option<str> = .None
     if private is .Some(p) { chosen = hound.peek(a) { c => c.private_looks.lookup(p) } }
-    let look = if chosen is .Some(c) { c } else { hound.files_of(a).load_reader() }
-    if look.starts_with("{") { look } else { "{\"size\":2,\"width\":2}" }
+    reading.look_of(if chosen is .Some(c) { c } else { hound.files_of(a).load_reader() })
 }
 
 /// From `page.js`. Its world is out of the article's reach, but the numbers and the link are still checked.
@@ -243,10 +246,12 @@ pub fn on_message(a: hound.App, v: view.View, m: std.json.Value) needs { std.Uns
                 close(a, id)
                 return
             }
-            let place = view.peek(a, id, 0.0) { s => if s.page.reader.place_url == s.page.reader.url { s.page.reader.place } else { 0.0 } }
+            let place = view.peek(a, id, Option<reading.Place>.None) { s => if s.page.reader.place_url == s.page.reader.url { s.page.reader.place } else { .None } }
             let article = view.peek(a, id, "") { s => s.page.reader.article.clone() }
+            let look = look(a, view.private_of(a, id))
+            view.edit(a, id) { mut s => s.page.reader.look = look }
             // As a string, so the article can only ever be data here.
-            page.exec_isolated(a, v, "__houndRead(${js.quote(article)}, ${look(a, view.private_of(a, id))}, $place)", 0, .Nobody)
+            page.exec_isolated(a, v, "__houndRead(${js.quote(article)}, ${look.css()}, ${reading.place_text(place)})", 0, .Nobody)
         }
         "ready" => {
             if stage != .Preparing { return }
@@ -266,21 +271,23 @@ pub fn on_message(a: hound.App, v: view.View, m: std.json.Value) needs { std.Uns
             hound.apply_layout(a)
         }
         "back" => back(a, id)
-        "link" => follow(a, id, js.str(m, "href"), js.is(m, "anew", true))
+        "link" => follow(a, id, js.str(m, "href"), js.num(m, "button") == 1 || ["ctrl", "shift", "meta"].to_vec().any({ key => js.is(m, key, true) }))
         "place" => {
-            let place = std.num.clamp(js.float(m, "v", 0.0), 0.0, 1000000.0)
+            let place = reading.place_of(m)
             view.edit(a, id) { mut s =>
                 s.page.reader.place_url = s.page.reader.url.clone()
                 s.page.reader.place = place
             }
         }
-        "look" => {
-            let look = js.object().num("size", step(m, "size")).num("width", step(m, "width")).end()
-            if view.private_of(a, shown.id) is .Some(p) { hound.edit(a) { mut c => c.private_looks.insert(p.clone(), look.clone()) } } else { hound.files_of(a).save_reader(look) }
+        "key" => {
+            let was = view.peek(a, id, reading.Look {}) { s => s.page.reader.look }
+            let look = was.after(js.str(m, "key"))
+            if look == was { return }
+            view.edit(a, id) { mut s => s.page.reader.look = look }
+            // The line that is being read stays where it is.
+            page.exec_isolated(a, v, "__houndLook(${look.css()}, ${reading.place_text(reading.place_of(m))})", 0, .Nobody)
+            if view.private_of(a, shown.id) is .Some(p) { hound.edit(a) { mut c => c.private_looks.insert(p.clone(), look.saved()) } } else { hound.files_of(a).save_reader(look.saved()) }
         }
         _ => {}
     }
-}
-fn step(m: std.json.Value, key: str) -> u64 {
-    if m.get_view(key) is .Some(x) { std.num.min(x.as_u64() ?? 2, 20) } else { 2 }
 }

@@ -266,6 +266,7 @@ pub extern service Win {
     @c_symbol("hound_show_file") fn on_show_file() -> std.ffi.CFn<fn(u64) -> u32>
     @c_symbol("hound_update_work") fn on_update_work() -> std.ffi.CFn<fn(u64) -> u32>
     @c_symbol("hound_blocking_work") fn on_blocking_work() -> std.ffi.CFn<fn(u64) -> u32>
+    @c_symbol("hound_reader_work") fn on_reader_work() -> std.ffi.CFn<fn(u64) -> u32>
     @c_symbol("hound_drag_enter") fn on_drag_enter() -> std.ffi.CFn<fn(u64, u64, u32, u64, u64) -> i32>
     @c_symbol("hound_drag_over") fn on_drag_over() -> std.ffi.CFn<fn(u64, u32, u64, u64) -> i32>
     @c_symbol("hound_drag_leave") fn on_drag_leave() -> std.ffi.CFn<fn(u64) -> i32>
