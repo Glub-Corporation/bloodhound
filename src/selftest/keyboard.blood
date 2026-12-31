@@ -297,6 +297,17 @@ fn Test.letters_on_a_login(mut t: Test) needs { std.Unsafe, win.Win, Os } {
     t.check("Escape at the direction forgets the link", !t.asks_side() && is_normal(t), t.scene_line())
 }
 
+/// Where a page is once it has not moved for a moment.
+fn Test.rect_at_rest(t: Test, v: view.View) -> win.Rect needs { std.Unsafe, win.Win, Os } {
+    let at = t.rect(v)
+    let since = win.Win.now()
+    let _ = t.wait(5000) { =>
+        let now = t.rect(v)
+        if now != at { at = now; since = win.Win.now() }
+        win.Win.now() - since > 300
+    }
+    at
+}
 fn Test.escape_takes_one_step(mut t: Test) needs { std.Unsafe, win.Win, Os } {
     let .Some(first) = t.page("/keyboard/login") else {
         t.check("the login page is still there", false, "")
@@ -310,7 +321,8 @@ fn Test.escape_takes_one_step(mut t: Test) needs { std.Unsafe, win.Win, Os } {
     let small = t.rect(v)
     t.hold([VK_ALT], ENTER)
     let _ = t.wait(3000) { => width(t.rect(v)) > width(small) }
-    let wide = t.rect(v)
+    // It is wider before it has all of its new place.
+    let wide = t.rect_at_rest(v)
     t.key(F)
     let n = t.letters(v, 1)
     t.key(ESC)
@@ -700,8 +712,11 @@ fn Test.one_of_several_players(mut t: Test) needs { std.Unsafe, win.Win, Os } {
     t.check("once another one is heard, the keys are for that", heard && t.is(v, "two.currentTime>8"), t.eval(v, "[one.currentTime,two.currentTime]"))
 
     // Nothing in the page plays now, but its sound goes on.
-    let _ = t.eval(v, "(one.remove(),two.remove(),radio.click(),1)")
-    let _ = t.wait(4000) { => t.plays(v) }
+    let _ = t.eval(v, "(one.remove(),two.remove(),1)")
+    // The engine tells of silence late. Until then P would still be for the players that are gone.
+    let _ = t.wait(8000) { => !t.media_card().contains("AUDIO PLAYING") }
+    let _ = t.eval(v, "(radio.click(),1)")
+    let _ = t.wait(8000) { => t.plays(v) && t.media_card().contains("AUDIO PLAYING") }
     t.key(0x50)
     let off = t.wait(3000) { => t.play_state(v) == "000" }
     let _ = t.wait(8000) { => t.media_card().contains("AUDIO PAUSED") }
