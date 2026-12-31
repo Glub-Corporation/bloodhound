@@ -126,11 +126,12 @@ fn Test.dropped(t: Test, v: view.View) -> std.json.Value needs { std.Unsafe, win
 fn nth(all: std.json.Value, i: u64) -> std.json.Value { all.at(i) ?? .Null }
 fn is_near(v: std.json.Value, n: f64) -> bool { if v.as_f64() is .Some(x) { std.f64.abs(x - n) <= 1.0 } else { false } }
 
-/// `input`: what reaches a page without the keyboard or the mouse.
+/// `input`: what reaches a page without the keyboard or the mouse, and whether letters do.
 pub fn Test.input(mut t: Test) needs { std.Unsafe, win.Win, Os } {
     let _ = t.until_shell()
     let _ = t.skip_welcome()
     t.drops()
+    t.fields()
     let target = t.drop_target()
     com.add_ref(target)
     let _ = t.close()
@@ -205,8 +206,14 @@ fn Test.file_drops(mut t: Test, left: view.View, right: view.View, note: u64) ne
     let there = t.spot(left, 450.0, 500.0)
     let effect = t.enter(site, there)
     let _ = t.let_drop(site, there)
-    com.release(site)
     t.check("so is a link", effect == 0 && t.page("/drop?left").is_some(), "$effect")
+    // Letters choose in it, but nothing can be dropped there.
+    let _ = t.eval(left, "document.body.insertAdjacentHTML('beforeend','<select id=list style=\"top:480px;left:400px;height:40px\"><option>a</select>')")
+    let on_list = t.enter(site, there)
+    let _ = t.let_drop(site, there)
+    com.release(site)
+    t.check("also on a list to choose from", t.text(left, "document.elementFromPoint(450,500).id") == "list" && on_list == 0 && t.page("/drop?left").is_some(), "$on_list")
+    let _ = t.eval(left, "list.remove()")
 }
 
 fn Test.text_drops(mut t: Test, left: view.View, right: view.View, note: u64) needs { std.Unsafe, win.Win, Os } {

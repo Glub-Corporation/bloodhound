@@ -107,7 +107,7 @@ pub fn on_message(a: hound.App, message: u32, w: u64) -> bool needs { std.Unsafe
         _ => is_down
     }
     hound.edit(a) { mut s => s.pointers.held.insert(id, Held { view: to, down, last: c.clone() }) }
-    if message == DOWN && to != hound.SHELL { page.emit(a, to, .Pressed) }
+    if message == DOWN && to != hound.SHELL { page.pressed(a, to) }
     send(a, to, message, c)
     true
 }

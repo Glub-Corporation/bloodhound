@@ -101,7 +101,7 @@ fn drop_here(a: hound.App, data: u64, keys: u32, at: u64, allowed: u32) -> u32 n
             hound.edit(a) { mut c => c.drag.over = .None }
             if result != 0 {
                 // As after a click: this is now the tile you are in.
-                page.emit(a, id, .Pressed)
+                page.pressed(a, id)
                 hound.focus(a, id)
             }
         }

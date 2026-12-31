@@ -30,7 +30,17 @@ pub struct Policy {
     excluded: Vec<str> = []
 }
 pub fn Policy.call(p: Policy) -> str {
-    "__houndPolicy({\"branch\":${p.opens_beside},\"excluded\":${js.list([js.quote(x) for x in p.excluded])}})"
+    "__houndPolicy({\"branch\":${p.opens_beside},\"stays\":${js.list([js.quote(x) for x in p.stays()])}})"
+}
+/// The websites as `guest.js` compares them. `*.pond.test`, which is a site and all below it, becomes `.pond.test`.
+fn Policy.stays(p: Policy) -> Vec<str> {
+    let out: Vec<str> = []
+    for x in p.excluded {
+        let site = address.trim(x).lower()
+        if site.starts_with("*.") { site = site[1..].clone() }
+        if site != "" && site != "." { out.push(site) }
+    }
+    out
 }
 
 /// Asks what the links and buttons of the page say, for `next_page.find`.

@@ -23,6 +23,8 @@ pub struct Info {
     /// Every frame's isolated world, and the context of the main one.
     worlds: Vec<World>
     main: Option<i64>
+    /// Frames whose world is about to come.
+    frames: frames.State
     /// Where links open.
     policy: page_scripts.Policy
     /// What is being searched for. `finder` is the page's one find object, or 0.
@@ -38,7 +40,7 @@ pub struct Info {
     reader: reader.State
 }
 pub fn new_info() -> Info {
-    Info { loaded: false, opener: 0, opener_url: "", editable: [], worlds: [], main: .None, policy: page_scripts.Policy {}, term: .None, finder: 0, last_crash: .None, documents: [], navigation: 0, pointer: win.Point { x: 0, y: 0 }, reader: reader.new_state() }
+    Info { loaded: false, opener: 0, opener_url: "", editable: [], worlds: [], main: .None, frames: frames.State {}, policy: page_scripts.Policy {}, term: .None, finder: 0, last_crash: .None, documents: [], navigation: 0, pointer: win.Point { x: 0, y: 0 }, reader: reader.new_state() }
 }
 
 pub fn is_web_url(u: str) -> bool { u == "about:blank" || open.has_prefix(u, "http://") || open.has_prefix(u, "https://") }
@@ -256,6 +258,7 @@ pub fn cdp(a: hound.App, wv: u64, session: str, method: str, params: str, move t
 /// anything is loaded.
 pub fn install_script(a: hound.App, v: view.View, move ready: hound.Ready) needs { std.Unsafe, win.Win } fails { com.Refused } {
     hear(a, v, "Runtime.bindingCalled", .Said)?
+    hear(a, v, "Page.frameNavigated", .FrameWent)?
     hear(a, v, "Runtime.executionContextCreated", .WorldCame)?
     hear(a, v, "Runtime.executionContextDestroyed", .WorldGone)?
     hear(a, v, "Runtime.executionContextsCleared", .WorldsGone)?
@@ -295,7 +298,11 @@ pub fn on_devtools(a: hound.App, on: hound.On, id: u32, args: u64) needs { std.U
     com.release(args2)
     match on {
         .Said => on_said(a, v, js.parse(js.str(e, "payload")), World { session, context: js.int(e, "executionContextId") })
-        .WorldCame => sleep.add_frame(a, id, session, e)
+        .FrameWent => view.edit(a, id) { mut s => s.page.frames.on_went(session, e) }
+        .WorldCame => {
+            sleep.add_frame(a, id, session, e)
+            on_world(a, v, session, e)
+        }
         .WorldGone => {
             let gone = World { session, context: js.int(e, "executionContextId") }
             forget_worlds(a, id, gone, false)
@@ -309,20 +316,26 @@ pub fn on_devtools(a: hound.App, on: hound.On, id: u32, args: u64) needs { std.U
         _ => {}
     }
 }
+/// The engine made the world of a script of ours in a new frame. It told of the frame itself right before.
+fn on_world(a: hound.App, v: view.View, session: str, e: std.json.Value) needs { std.Unsafe, win.Win } {
+    let has_main = main_world(a, v.id).is_some()
+    let came: Option<frames.Came> = .None
+    view.edit(a, v.id) { mut s => came = s.page.frames.on_world(session, e, WORLD, has_main) }
+    let .Some(f) = came else { return }
+    let world = World { session: session.clone(), context: f.context }
+    view.edit(a, v.id) { mut s =>
+        if f.is_top { s.page.main = .Some(f.context) }
+        s.page.worlds.push(world.clone())
+    }
+    if reader.is_reader(v.id) { return }
+    tell(a, v, world, policy_call(a, v.id))
+    blocking.style(a, v, world, f.url, f.is_top)
+}
 /// A message from `guest.js`.
 fn on_said(a: hound.App, v: view.View, m: std.json.Value, world: World) needs { std.Unsafe, win.Win } {
     if a.log != 0 { hound.note(a, .Text("page ${v.id} ${world.session} ${m.encode()}")) }
     match js.str(m, "k") {
-        "hello" => {
-            let top = js.is(m, "top", true)
-            view.edit(a, v.id) { mut s =>
-                if top { s.page.main = .Some(world.context) }
-                s.page.worlds.push(world.clone())
-            }
-            tell(a, v, world, policy_call(a, v.id))
-            blocking.style(a, v, world, m)
-        }
-        "names" => blocking.style(a, v, world, m)
+        "names" => blocking.style_names(a, v, world, m)
         "edit" => {
             let on = js.is(m, "v", true)
             view.edit(a, v.id) { mut s =>
@@ -337,6 +350,7 @@ fn on_said(a: hound.App, v: view.View, m: std.json.Value, world: World) needs { 
 /// Forget one world, or with `all` every world of that session.
 fn forget_worlds(a: hound.App, id: u32, gone: World, all: bool) needs { std.Unsafe, win.Win } {
     view.edit(a, id) { mut s =>
+        if all { s.page.frames.forget(gone.session) }
         s.page.worlds.retain({ w => !is_gone(w, gone, all) })
         s.nap.frames.retain({ w => !is_gone(w, gone, all) })
         s.page.editable.retain({ w => !is_gone(w, gone, all) })
@@ -347,6 +361,12 @@ fn forget_worlds(a: hound.App, id: u32, gone: World, all: bool) needs { std.Unsa
 fn is_gone(w: World, gone: World, all: bool) -> bool { w.session == gone.session && (all || w.context == gone.context) }
 
 pub fn is_editable(a: hound.App, id: u32) -> bool { view.peek(a, id, false) { s => !s.page.editable.is_empty() } }
+/// The mouse or a finger went down in a page. When the caret is in a field, keys go there again, also after Escape. The page
+/// is not asked: it tells of every change, and one that is busy would answer when the first letters are typed already.
+pub fn pressed(a: hound.App, id: u32) needs { std.Unsafe, win.Win } {
+    emit(a, id, .Pressed)
+    report_editable(a, id)
+}
 fn report_editable(a: hound.App, id: u32) needs { std.Unsafe, win.Win } {
     if reader.is_reader(id) { return }
     let on = is_editable(a, id)

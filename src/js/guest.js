@@ -2,45 +2,39 @@
 (() => {
   const isTop = window === window.top;
   const send = (message) => houndHost(JSON.stringify(message));
-  let policy = { branch: true, excluded: [] };
+  let policy = { branch: true, stays: [] };
+  // Not `element.matches`: a form gives the field with that name instead.
+  const is = (element, selector) =>
+    element instanceof Element && Element.prototype.matches.call(element, selector);
 
   // --- Is the caret in something you can type into? ---
-  const NOT_TEXT = new Set([
-    'button', 'checkbox', 'color', 'file', 'hidden', 'image', 'radio', 'range', 'reset', 'submit',
-  ]);
-  const isEditable = (element) =>
-    element instanceof HTMLInputElement
-      ? !NOT_TEXT.has(element.type.toLowerCase()) && !element.readOnly && !element.disabled
-      : element instanceof HTMLTextAreaElement || element instanceof HTMLSelectElement
-        ? !element.disabled
-        : element instanceof HTMLElement && element.isContentEditable;
+  // The engine knows what text can go into.
+  const TAKES_TEXT = ':read-write:not(:disabled)';
+  // Letters also choose in a list, and move the caret in a text that can only be read.
+  const TAKES_KEYS = `${TAKES_TEXT}, textarea:enabled, select:enabled`;
 
   let reported = false;
-  const report = (event) => {
+  const report = () => {
     let active = document.activeElement;
     while (active?.shadowRoot?.activeElement) active = active.shadowRoot.activeElement;
-    const target = event?.type === 'focusin' ? event.composedPath()[0] : null;
-    const editable = isEditable(active) || isEditable(target);
-    // A click always reports: Escape may have left the caret in a field that is no longer in use.
-    if (editable === reported && event?.type !== 'mousedown') return;
+    const editable = is(active, TAKES_KEYS);
+    if (editable === reported) return;
     reported = editable;
     send({ k: 'edit', v: editable });
   };
   addEventListener('focusin', report, true);
   addEventListener('focusout', () => setTimeout(report, 0), true);
-  addEventListener('mousedown', (event) => setTimeout(report, 0, event), true);
-  addEventListener('DOMContentLoaded', () => report(), { once: true });
+  // A field can stop being one while it has the caret, and nothing tells of that.
+  addEventListener('mousedown', () => setTimeout(report, 0), true);
+  addEventListener('DOMContentLoaded', report, { once: true });
 
   // --- Links open a new page beside this one ---
   // The link is pointed at a new window for the length of one click. The browser then makes the
   // request once, with its referrer, and the host shows the new window as a branch.
   const samePage = (url) => url.href.split('#')[0] === location.href.split('#')[0];
-  const isExcluded = (host) =>
-    policy.excluded.some((entry) => {
-      const domain = String(entry).trim().toLowerCase();
-      if (!domain.startsWith('*.')) return domain !== '' && host === domain;
-      return host === domain.slice(2) || host.endsWith(domain.slice(1));
-    });
+  // With a dot in front it is a site and all below it.
+  const stays = (host) =>
+    policy.stays.some((site) => (site[0] === '.' ? `.${host}`.endsWith(site) : host === site));
   const shouldBranch = (href, target) => {
     if (!policy.branch || !URL.canParse(href)) return false;
     const url = new URL(href);
@@ -49,7 +43,7 @@
     const replacesPage = isTop
       ? ['', '_self', '_top', '_parent'].includes(target.toLowerCase())
       : target.toLowerCase() === '_top';
-    return replacesPage && !(isTop && samePage(url)) && !isExcluded(url.hostname);
+    return replacesPage && !(isTop && samePage(url)) && !stays(url.hostname);
   };
   const retarget = (element) => {
     const previous = element.getAttribute('target');
@@ -144,10 +138,8 @@
     const [target] = event.composedPath();
     const element = target instanceof Element ? target : target.parentElement;
     const { types } = event.dataTransfer;
-    const takesFiles =
-      element instanceof HTMLInputElement && element.type === 'file' && !element.disabled;
-    if (types.includes('Files') && takesFiles) return;
-    if (types.some((type) => type !== 'Files') && isEditable(element)) return;
+    if (types.includes('Files') && is(element, 'input[type=file i]:enabled')) return;
+    if (types.some((type) => type !== 'Files') && is(element, TAKES_TEXT)) return;
     event.preventDefault();
     event.dataTransfer.dropEffect = 'none';
   };
@@ -172,5 +164,4 @@
     link.click();
     return branches;
   };
-  send({ k: 'hello', top: isTop, url: location.href });
 })();

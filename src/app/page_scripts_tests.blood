@@ -24,6 +24,11 @@ test "what is pressed is what was listed" {
     let link = next_page.Choice { rel: "next", says: ["\"]});alert(1)//", "", ""] }
     assert(f.press_link(3, link).code == "(() => {\nNEXT\nreturn turnPage({at: 3, says: [\"next\",\"\\\"]});alert(1)//\",\"\",\"\"]});\n})();")
 }
+test "a page is told which sites its links stay in" {
+    let p = Policy { excluded: ["Pond.test", " *.Reeds.test ", "", "*.", "a\"b"] }
+    assert(p.call() == "__houndPolicy({\"branch\":true,\"stays\":[\"pond.test\",\".reeds.test\",\"a\\\"b\"]})")
+    assert((Policy { opens_beside: false }).call() == "__houndPolicy({\"branch\":false,\"stays\":[]})")
+}
 test "zoom goes in tenths and stays within reason" {
     assert(zoom(1.0, .In) == 1.1)
     assert(zoom(1.0, .Out) == 0.9)
