@@ -8,6 +8,7 @@ test "what was typed becomes an address or a search" {
     assert(from_typed("javascript://x", s).starts_with("https://www.google.com/search"))
     assert(from_typed("file:///C:/a/b.pdf", s) == "file:///C:/a/b.pdf")
     assert(from_typed("file:///C:/a/b.exe", s).starts_with("https://www.google.com/search"))
+    assert(from_typed(" About:Blank ", s) == "about:blank" && from_typed("about:config", s).starts_with("https://www.google.com/search"))
     assert(from_typed("", s) == "https://www.google.com/search?q=")
     assert(from_typed("localhost", s).starts_with("https://www.google.com/"))
     assert(from_typed("a.b/c d", s) == "https://a.b/c d")

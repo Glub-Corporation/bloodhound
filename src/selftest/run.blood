@@ -155,6 +155,16 @@ fn Test.branching(mut t: Test) needs { std.Unsafe, win.Win, Os } {
     let closing = win.Win.now()
     while view.is_visible(t.a, popup.id) && win.Win.now() - closing < 4000 { let _ = t.turn() }
     t.check("a popup that closes itself leaves the screen", !view.is_visible(t.a, popup.id), "${popup.id}")
+
+    // --- empty ones, which their opener writes into, as for printing ---
+    let writer = t.open("/links?writer")
+    let _ = t.eval(writer, "(document.querySelector('button').onclick=()=>{const w=window.__w=open('');w.document.title='Written';w.document.body.textContent='by its opener'},1)")
+    t.click_page(writer, 60.0, 100.0)
+    // One that nobody wants is closed after two seconds.
+    t.idle(3000)
+    let shown = [t.eval(v, "document.body.textContent") for v in t.pages()]
+    t.shot("pages-written-popup")
+    t.check("a page can write into an empty window it opens", shown == ["\"by its opener\""].to_vec() && t.is(writer, "!__w.closed"), std.text.join(shown, " "))
 }
 
 /// History, zoom, find and capture. Answers with a page for a later part.
