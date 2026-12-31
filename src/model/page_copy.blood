@@ -1,0 +1,52 @@
+/// Reads what `copy.js` says about a page, and makes the article for `page.js` of it.
+namespace page_copy
+
+struct Copy {
+    url: str = ""
+    base: str = ""
+    title: str = ""
+    byline: str = ""
+    dir: str = ""
+    lang: str = ""
+    headings: Vec<str> = []
+    words: Vec<str> = []
+    texts: Vec<str> = []
+    nodes: str = ""
+}
+fn read(s: str) -> Copy fails { std.json.Bad } {
+    let c = Copy {}
+    let bytes = std.bytes.of_str(s)
+    let p = std.json.Pull.new(bytes)
+    p.enter_object()?
+    while p.next_field_key()? is .Some(k) {
+        match std.text.from_utf8(k.to_vec()) ?? "" {
+            "url" => { c.url = p.read_str()? }
+            "base" => { c.base = p.read_str()? }
+            "title" => { c.title = p.read_str()? }
+            "byline" => { c.byline = p.read_str()? }
+            "dir" => { c.dir = p.read_str()? }
+            "lang" => { c.lang = p.read_str()? }
+            "headings" => { c.headings = strings(mut p)? }
+            "words" => { c.words = strings(mut p)? }
+            "texts" => { c.texts = strings(mut p)? }
+            "nodes" => { c.nodes = p.read_str()? }
+            _ => p.skip_value()?
+        }
+    }
+    c
+}
+fn strings(mut p: std.json.Pull) -> Vec<str> fails { std.json.Bad } {
+    let out: Vec<str> = []
+    p.enter_array()?
+    while p.next_elem_kind()?.is_some() { out.push(p.read_str()?) }
+    out
+}
+
+/// `said` is what the script gave back: a page, or `long`. This can take a while, so it is not for the thread of the window.
+pub fn article_of(said: str) -> article.Outcome {
+    if said == "long" { return .TooLong }
+    let c = read(said) ?? return .None
+    let t = page_tree.read(c.words, c.texts, c.nodes) ?? return .None
+    let content = t.first_element(page_tree.TOP)
+    article.write(mut t, article.Found { content, title: c.title, byline: c.byline, dir: c.dir, lang: c.lang }, article.site(c.url, c.base), c.headings)
+}

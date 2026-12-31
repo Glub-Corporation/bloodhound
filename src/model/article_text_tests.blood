@@ -1,0 +1,18 @@
+namespace article_text
+
+test "spaces are the ones of JavaScript" {
+    assert(trim("\u{a0}\n a \u{3000}b\u{feff} ") == "a \u{3000}b")
+    assert(words_of(" a\u{a0}\n b\t") == "a b" && words_of(" \n ") == "" && trim("") == "")
+    // This one is a space for Unicode only.
+    assert(trim("\u{85}") == "\u{85}")
+}
+test "a text is cut between letters, and counted in UTF-16" {
+    assert(cut("aé\u{1f438}b", 2) == "aé" && cut("aé\u{1f438}b", 3) == "aé" && cut("aé\u{1f438}b", 4) == "aé\u{1f438}")
+    assert(cut("abc", 3) == "abc" && cut("abc", 0) == "" && units("a\u{1f438}") == 3)
+}
+test "numbers are read from the start of a text" {
+    assert(whole_number(" 12px", 100) == .Some(12) && whole_number("101", 100) == .None && whole_number("0", 100) == .None)
+    assert(whole_number("-3", 100) == .None && whole_number("", 100) == .None && whole_number("a1", 100) == .None)
+    assert(whole_number("99999999999999999999999999999999999999", 100) == .None)
+    assert(parse_int("-2") == .Some(-2.0) && parse_int("+7 rows") == .Some(7.0) && parse_int("-") == .None)
+}

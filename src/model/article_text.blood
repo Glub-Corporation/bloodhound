@@ -1,0 +1,71 @@
+/// Texts of a page, taken apart as JavaScript would: it counts in UTF-16, and has more kinds of spaces than `str.trim`.
+namespace article_text
+
+/// How long it is for JavaScript.
+pub fn units(s: str) -> u64 { page_tree.length_of(s).all }
+
+/// Without the spaces at both ends.
+pub fn trim(s: str) -> str {
+    let from: Option<u64> = .None
+    let to: u64 = 0
+    let i: u64 = 0
+    while i < s.len() {
+        let d = std.text.decode_char(s, i)
+        if !page_tree.is_space(d.c) {
+            if from.is_none() { from = .Some(i) }
+            to = i + d.len
+        }
+        i += d.len
+    }
+    if from is .Some(f) { s[f..to].clone() } else { "" }
+}
+/// The same, and with one space wherever there are several, or a line ends.
+pub fn words_of(s: str) -> str {
+    let out = std.text.Builder.new()
+    let is_gap = false
+    let i: u64 = 0
+    while i < s.len() {
+        let d = std.text.decode_char(s, i)
+        if page_tree.is_space(d.c) { is_gap = true } else {
+            if is_gap && !out.is_empty() { out.push_ascii(' ') }
+            is_gap = false
+            out.push_str_range(s, i, d.len)
+        }
+        i += d.len
+    }
+    out.finish()
+}
+/// Its start, when it is longer than `most`.
+pub fn cut(s: str, most: u64) -> str {
+    if s.len() <= most { return s.clone() }
+    let left = most
+    let i: u64 = 0
+    while i < s.len() {
+        let d = std.text.decode_char(s, i)
+        let n: u64 = if d.len == 4 { 2 } else { 1 }
+        if n > left { break }
+        left -= n
+        i += d.len
+    }
+    s[0..i].clone()
+}
+
+/// The number that a text starts with, for `parseInt`.
+pub fn parse_int(s: str) -> Option<f64> {
+    let t = trim(s)
+    let is_less = t.starts_with("-")
+    let from: u64 = if is_less || t.starts_with("+") { 1 } else { 0 }
+    let to = from
+    let n: f64 = 0.0
+    while to < t.len() && std.text.is_ascii_digit(t.byte(to)) {
+        n = n * 10.0 + (t.byte(to) - '0').to_f64()
+        to += 1
+    }
+    if to == from { return .None }
+    .Some(if is_less { -n } else { n })
+}
+/// A size or a count between 1 and `most`.
+pub fn whole_number(s: str, most: u64) -> Option<u64> {
+    let n = parse_int(s) ?? return .None
+    if n >= 1.0 && n <= most.to_f64() { .Some(n.to_u64()) } else { .None }
+}

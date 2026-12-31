@@ -1,0 +1,14 @@
+namespace page_copy
+
+const TEXT: str = "Frogs are quiet at noon, and nobody knows why. They sing again once the sun is behind the reeds. By then the herons have gone home, the water is dark, and nothing moves on it but the wind. So the pond has its evening."
+fn said(nodes: str, more: str) -> str { "{\"url\":\"https://pond.example/\",\"base\":\"https://pond.example/\",\"title\":\"Ponds\",\"headings\":[\"Ponds\"],\"words\":[\"p\",\"class\"],\"texts\":[\"$TEXT\",\"a\"],\"nodes\":\"$nodes\"$more}" }
+
+test "an article is made of what a page says" {
+    let .Article(made) = article_of(said("4 0 1 1 1 1 0 0", ",\"new\":[1,{}]")) else { fail std.NotFound {} }
+    let v = js.parse(made)
+    assert(js.str(v, "title") == "Ponds" && js.raw(v, "body") == "[[\"p\",{},\"$TEXT\"]]")
+}
+test "what is no page makes no article" {
+    assert(article_of("long") == .TooLong)
+    for s in ["", "none", "{", "{}", "[]", "null", said("4 0 0", ""), said("9", ""), said("4 0 1 1 1 1 0 0", ",\"title\":7"), said("4 0 1 1 1 1 0 0", ",\"texts\":[[]]")] { assert(article_of(s) == .None) }
+}

@@ -10,8 +10,9 @@
 /// - Here the article lands in a site of its own that has scripts turned off, a content policy that allows
 ///   only pictures and our stylesheet, and no data worth stealing.
 ///
-/// It also never crosses as HTML. `extract.js` hands over plain data and `page.js` builds listed elements
-/// from it one by one, so there is no markup that could be read differently the second time.
+/// It also never crosses as HTML. `copy.js` lists what is in the page as plain data, `page_copy` makes the article
+/// of it, and `page.js` builds listed elements from that one by one, so there is no markup that could be read
+/// differently the second time.
 namespace reader
 
 /// A reader's id is its page's id with this bit set.
@@ -125,21 +126,21 @@ pub fn on_ready(a: hound.App, id: u32, turn: u64) needs { std.Unsafe, win.Win } 
     }
     page.exec_isolated(a, v, assets.script(assets.READER_EXTRACT), EXTRACT_LIMIT_MS, .ReaderFound { page: id, turn })
 }
-/// `said` is the article, or what went wrong.
-pub fn on_found(a: hound.App, id: u32, turn: u64, said: hound.Said) needs { std.Unsafe, win.Win } {
+/// `said` is what the engine answered: what is in the page.
+pub fn on_found(a: hound.App, id: u32, turn: u64, said: str) needs { std.Unsafe, win.Win } {
+    if current(a, id, turn).is_some() { reader_work.start(a, id, turn, said) } else { hound.tell(a, .Reader(.Closed)) }
+}
+pub fn on_made(a: hound.App, id: u32, turn: u64, made: article.Outcome) needs { std.Unsafe, win.Win } {
     let .Some(v) = current(a, id, turn) else {
         hound.tell(a, .Reader(.Closed))
         return
     }
-    let found = if said is .Value(value) { value.as_str() ?? "" } else { "" }
-    if !found.starts_with("{") {
+    let .Article(text) = made else {
         close(a, id)
-        // `extract.js` itself says "long" too.
-        let is_long = found == "long" || (said is .Failed(why) && ran_too_long(why))
-        hound.tell(a, .Reader(if is_long { .TooLong } else { .NoArticle }))
+        hound.tell(a, .Reader(if made == .TooLong { .TooLong } else { .NoArticle }))
         return
     }
-    view.edit(a, id) { mut s => s.page.reader.article = found.clone() }
+    view.edit(a, id) { mut s => s.page.reader.article = text.clone() }
     create(a, v)
     hound.tell(a, .Reader(.Opened))
 }

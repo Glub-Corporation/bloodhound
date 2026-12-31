@@ -1,0 +1,98 @@
+namespace article
+
+const PAGE: str = "https://pond.example/notes/ponds?a=1#top"
+/// Long enough to be worth reading.
+fn long() -> str { "Frogs are quiet at noon, and nobody knows why. ".repeat(6) }
+/// What is made of markup, without the rest of the article.
+fn body(markup: str) -> str { body_at(markup, "https://pond.example/notes/ponds?a=1") }
+fn body_at(markup: str, base: str) -> str {
+    let t = page_tree.page("<div>$markup<p>${long()}</p></div>")
+    let done = write(mut t, Found { content: t.first(page_tree.TOP) }, site(PAGE, base), [])
+    let .Article(text) = done else { return "none" }
+    let from = "{\"body\":[[\"div\",{},"
+    let end = text.find(",[\"p\",{},\"Frogs") ?? return "nothing"
+    if text.starts_with(from) && from.len() <= end { text[from.len()..end].clone() } else { "nothing" }
+}
+fn whole(markup: str, move f: Found, headings: Vec<str>) -> std.json.Value {
+    let t = page_tree.page(markup)
+    let done = write(mut t, Found { content: t.first(page_tree.TOP), ..f }, site("https://www.pond.example/a", "https://www.pond.example/a"), headings)
+    if done is .Article(text) { js.parse(text) } else { .Null }
+}
+
+test "only what is on the list is shown" {
+    assert(body("<p onclick=\"x\" style=\"x\" class=\"x\">One <font>two</font> <b>three</b></p>") == r##"["p",{},"One ","two"," ",["b",{},"three"]]"##)
+    for name in ["script", "style", "noscript", "object", "svg:svg", "select", "textarea", "audio", "template", "button"] { assert(body("<$name>secret</$name>") == "nothing") }
+    // A form can be all there is around an article, so only its fields go.
+    assert(body("<form><input name=\"x\"><button>Go</button><p>Text</p></form>") == r##"["p",{},"Text"]"##)
+    assert(body("<math:math><math:mi>x</math:mi><math:annotation-xml>y</math:annotation-xml></math:math>") == r##"["math",{},["mi",{},"x"]]"##)
+}
+test "a link goes to a site of the web and nowhere else" {
+    assert(body("<a href=\"/b?c=1#d\">x</a>") == r##"["a",{"href":"https://pond.example/b?c=1#d"},"x"]"##)
+    assert(body_at("<a href=\"b\">x</a>", "http://other.example/c/") == r##"["a",{"href":"http://other.example/c/b"},"x"]"##)
+    for href in ["javascript:alert(1)", " JavaScript:alert(1)", "java\nscript:alert(1)", "data:text/html,x", "file:///C:/", "blob:https://pond.example/1", "about:blank", "http://", "vbscript:x"] { assert(body("<a href=\"$href\">x</a>") == r##"["a",{},"x"]"##) }
+    // To a note in the same article.
+    assert(body("<a href=\"#n%201\">x</a>") == r##"["a",{"jump":"n%201","href":"https://pond.example/notes/ponds?a=1#n%201"},"x"]"##)
+    assert(body("<a href=\"#\" name=\"back\">x</a>") == r##"["a",{"id":"back","href":"https://pond.example/notes/ponds?a=1#"},"x"]"##)
+}
+test "an address without a base still has to be whole" {
+    let s = site("nonsense", "nonsense")
+    assert(s.web_address("/b") == .None && s.web_address("https://a.example") == .Some("https://a.example/") && s.name() == "")
+}
+test "pictures" {
+    assert(body("<img src=\"a.png\" alt=\"A pond\" width=\"640px\" height=\"9\">") == r##"["img",{"src":"https://pond.example/notes/a.png","alt":"A pond","width":640,"height":9}]"##)
+    // One that counts visitors, and what is no picture.
+    for img in ["src=\"a.png\" width=\"1\"", "src=\"a.png\" height=\"2\"", "src=\"javascript:1\"", "src=\"data:text/html,x\"", "src=\"data:image/svg,x\"", "src=\"data:image/png\"", "src=\"\"", "alt=\"x\""] { assert(body("<img $img>") == "nothing") }
+    assert(body("<img src=\"data:image/PNG;base64,AA\">") == r##"["img",{"src":"data:image/PNG;base64,AA","alt":""}]"##)
+    assert(body("<img srcset=\"a.png 320w, b,c.png 640w, d.png\">").contains("/notes/b,c.png"))
+    assert(body("<picture><source srcset=\"a.png, b.png 2x\"><img></picture>").contains("/notes/b.png"))
+    assert(widest("") == "" && widest(" , ,") == "" && widest("a.png") == "a.png" && widest("a.png 1.5x,\n b.png .5x") == "a.png")
+}
+test "numbers, directions and ids are checked" {
+    assert(body("<table><tr><td colspan=\"3\" rowspan=\"2000\">x</td></tr></table>").contains(r##"["td",{"colSpan":3},"x"]"##))
+    assert(body("<ol start=\"5\"><li>x</li></ol>").contains(r##"["ol",{"start":5}"##) && body("<ol start=\"-1\"><li>x</li></ol>").contains(r##"["ol",{},"##))
+    assert(body("<p dir=\"RTL\" id=\"a&quot;b\">x</p>") == r##"["p",{"id":"a&quot;b","dir":"rtl"},"x"]"##)
+    assert(body("<p dir=\"up\" id=\"${"é".repeat(201)}\">x</p>") == r##"["p",{},"x"]"##)
+}
+test "a video becomes a link to it" {
+    let link = r##"["p",{},["a",{"href":"https://video.example/v"},"Open the video"]]"##
+    assert(body("<iframe src=\"https://video.example/v\">x</iframe>") == link)
+    assert(body("<video><source src=\"//video.example/v\"></video>") == link)
+    assert(body("<video src=\"javascript:1\"></video>") == "nothing" && body("<iframe></iframe>") == "nothing")
+}
+test "spaces stay as they are only in code" {
+    assert(body("<p>a \n\t b</p>") == r##"["p",{},"a b"]"##)
+    assert(body("<pre>a \n <b> b</b></pre>") == r##"["pre",{},"a \n ",["b",{}," b"]]"##)
+}
+test "very deep in it only the text is left" {
+    let made = body("${"<div>".repeat(300)}Deep <b>down</b>${"</div>".repeat(300)}")
+    assert(made.contains("\"Deep down\"") && !made.contains("\"b\"") && made.len() < 2000)
+}
+test "a list of links is no article, and neither is a short text" {
+    let t = page_tree.page("<div><p>Short.</p></div>")
+    assert(write(mut t, Found { content: t.first(page_tree.TOP) }, site(PAGE, PAGE), []) == .None)
+    let links = page_tree.page("<div><a href=\"/\">${long()}</a><p>Some more words that are no link.</p></div>")
+    assert(write(mut links, Found { content: links.first(page_tree.TOP) }, site(PAGE, PAGE), []) == .None)
+    let nothing = page_tree.page("")
+    assert(write(mut nothing, Found { content: 0 }, site(PAGE, PAGE), []) == .None)
+}
+test "the title leaves out the name of the site when a heading does" {
+    assert(title("Why ponds go quiet - The Pond", ["The Pond", " Why ponds\n go quiet"]) == "Why ponds go quiet")
+    assert(title(" Ponds  now ", ["Something else"]) == "Ponds now" && title("", []) == "" && title("", [""]) == "")
+    assert(title("a".repeat(900), []).len() == 500)
+}
+test "the author is not said twice" {
+    let v = whole("<div><p> By  Ann\nPond </p><p>${long()}</p><span>Ann Pond</span></div>", Found { content: 0, byline: " Ann Pond ", dir: "rtl", lang: "en" }, [])
+    assert(js.str(v, "byline") == "Ann Pond" && js.str(v, "dir") == "rtl" && js.str(v, "lang") == "en" && js.str(v, "site") == "pond.example")
+    let text = js.raw(v, "body")
+    assert(!text.contains("By") && text.contains("Ann Pond") && js.str(whole("<p>${long()}</p>", Found { content: 0, dir: "ltr" }, []), "dir") == "")
+}
+test "the second lock has the same lists" {
+    provide { std.sys.Host } {
+        let file = std.sys.Fs.read_text("src/js/reader/allowed.js") ?? ""
+        for (name, list) in [("TAGS", TAGS), ("MATH", MATH)] {
+            let start = "const $name = new Set(\n  `"
+            let from = (file.find(start) ?? 0) + start.len()
+            assert(article_text.words_of(file[from..file.find_from("`", from) ?? from].clone()) == list)
+        }
+    }
+}

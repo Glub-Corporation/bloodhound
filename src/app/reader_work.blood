@@ -1,0 +1,49 @@
+/// Makes the article of the reader view on a thread of its own: a long page takes too long for that of the window.
+namespace reader_work
+
+pub const NEWS: u32 = 0x8031
+
+/// Whoever works with it has it out of its box.
+struct Job { page: u32, turn: u64, window: u64, said: str, made: Option<article.Outcome> }
+
+/// `said` is what the engine answered to the script that reads the page. `reader.on_made` hears of the end.
+pub fn start(a: hound.App, page: u32, turn: u64, said: str) needs { std.Unsafe, win.Win } {
+    let job = std.hot.box_new_shared(Job { page, turn, window: a.hwnd, said: said.clone(), made: .None })
+    let thread = win.Win.create_thread(0, 0, win.Win.on_reader_work(), job, 0, 0)
+    if thread == 0 {
+        std.hot.box_drop<Job>(job)
+        reader.on_made(a, page, turn, .None)
+        return
+    }
+    let _ = win.Win.close_handle(thread)
+    hound.edit(a) { mut c => c.articles.push(job) }
+}
+@c_fn("hound_reader_work")
+pub fn work(job: u64) -> u32 {
+    provide { std.Unsafe, win.Win } {
+        let .Some(j) = std.hot.try_box_take<Job>(job) else { return 1 }
+        let answer = js.parse(j.said)
+        j.said = ""
+        let window = j.window
+        j.made = .Some(page_copy.article_of(js.str(js.get(answer, "result"), "value")))
+        std.hot.box_put<Job>(job, move j)
+        let _ = win.Win.post(window, NEWS, 0, 0)
+        0
+    }
+}
+/// Any program can send this message, so it only says that it is time to look.
+pub fn on_news(a: hound.App) needs { std.Unsafe, win.Win } {
+    let jobs = hound.peek(a) { c => c.articles.clone() }
+    for job in jobs {
+        // The thread still has it.
+        let .Some(j) = std.hot.try_box_take<Job>(job) else { continue }
+        let page = j.page
+        let turn = j.turn
+        let made = j.made.clone()
+        std.hot.box_put<Job>(job, move j)
+        let .Some(done) = made else { continue }
+        std.hot.box_drop<Job>(job)
+        hound.edit(a) { mut c => c.articles.retain({ x => x != job }) }
+        reader.on_made(a, page, turn, done)
+    }
+}
