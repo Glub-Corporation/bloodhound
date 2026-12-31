@@ -30,9 +30,14 @@ test "a link goes to a site of the web and nowhere else" {
     assert(body("<a href=\"/b?c=1#d\">x</a>") == r##"["a",{"href":"https://pond.example/b?c=1#d"},"x"]"##)
     assert(body_at("<a href=\"b\">x</a>", "http://other.example/c/") == r##"["a",{"href":"http://other.example/c/b"},"x"]"##)
     for href in ["javascript:alert(1)", " JavaScript:alert(1)", "java\nscript:alert(1)", "data:text/html,x", "file:///C:/", "blob:https://pond.example/1", "about:blank", "http://", "vbscript:x"] { assert(body("<a href=\"$href\">x</a>") == r##"["a",{},"x"]"##) }
-    // To a note in the same article.
-    assert(body("<a href=\"#n%201\">x</a>") == r##"["a",{"jump":"n%201","href":"https://pond.example/notes/ponds?a=1#n%201"},"x"]"##)
     assert(body("<a href=\"#\" name=\"back\">x</a>") == r##"["a",{"id":"back","href":"https://pond.example/notes/ponds?a=1#"},"x"]"##)
+}
+test "a link to a note jumps there when the article has it" {
+    let to = "\"href\":\"https://pond.example/notes/ponds?a=1#n%201\""
+    assert(body("<a href=\"#n%201\">x</a><b id=\"n 1\">y</b>") == "[\"a\",{$to,\"jump\":\"n 1\"},\"x\"],[\"b\",{\"id\":\"n 1\"},\"y\"]")
+    assert(body("<a href=\"#n%201\">x</a><b id=\"n\">y</b><script id=\"n 1\">y</script>") == "[\"a\",{$to},\"x\"],[\"b\",{\"id\":\"n\"},\"y\"]")
+    // What cannot be decoded is a name as it stands, and another page is no jump.
+    assert(body("<a href=\"#100%\">x</a><a href=\"#%ff\">x</a><a href=\"/#100%\">x</a><b id=\"100%\">y</b><b id=\"%ff\">z</b>").count("jump") == 2)
 }
 test "an address without a base still has to be whole" {
     let s = site("nonsense", "nonsense")
@@ -43,7 +48,7 @@ test "pictures" {
     // One that counts visitors, and what is no picture.
     for img in ["src=\"a.png\" width=\"1\"", "src=\"a.png\" height=\"2\"", "src=\"javascript:1\"", "src=\"data:text/html,x\"", "src=\"data:image/svg,x\"", "src=\"data:image/png\"", "src=\"\"", "alt=\"x\""] { assert(body("<img $img>") == "nothing") }
     assert(body("<img src=\"data:image/PNG;base64,AA\">") == r##"["img",{"src":"data:image/PNG;base64,AA","alt":""}]"##)
-    assert(body("<img srcset=\"a.png 320w, b,c.png 640w, d.png\">").contains("/notes/b,c.png"))
+    assert(body("<img src=\"a.png\" width=\"640\">") == r##"["img",{"src":"https://pond.example/notes/a.png","alt":""}]"## && body("<img srcset=\"a.png 320w, b,c.png 640w, d.png\">").contains("/notes/b,c.png"))
     assert(body("<picture><source srcset=\"a.png, b.png 2x\"><img></picture>").contains("/notes/b.png"))
     assert(widest("") == "" && widest(" , ,") == "" && widest("a.png") == "a.png" && widest("a.png 1.5x,\n b.png .5x") == "a.png")
 }

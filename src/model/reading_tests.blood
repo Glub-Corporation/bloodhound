@@ -1,0 +1,31 @@
+namespace reading
+
+test "keys change the look by one step, and stop at the ends" {
+    let l = Look {}
+    assert(l.css() == r#"{"size":"20px","width":"34em"}"# && l.after("x") == l)
+    assert(l.after(".").css() == r#"{"size":"22px","width":"34em"}"# && l.after(",").after(">").css() == r#"{"size":"18px","width":"41em"}"#)
+    for _ in 0..20 { l = l.after(".").after("<") }
+    assert(l.css() == r#"{"size":"32px","width":"24em"}"#)
+    for _ in 0..20 { l = l.after(",").after(">") }
+    assert(l.css() == r#"{"size":"16px","width":"50em"}"#)
+}
+test "a look is read as it was written, and anything else is the usual one" {
+    assert(look_of(r#"{"size":4,"width":1}"#) == Look { size: 4, width: 1 } && look_of(Look { size: 6, width: 0 }.saved()) == Look { size: 6, width: 0 })
+    for saved in ["", "{", "[]", "{}", r#"{"size":-1,"width":"3"}"#, r#"{"size":null}"#] { assert(look_of(saved) == Look {}) }
+    assert(look_of(r#"{"size":99999999999999,"width":7}"#).css() == r#"{"size":"32px","width":"50em"}"#)
+}
+fn measured(s: str) -> str { place_text(place_of(js.parse(s))) }
+test "a place is a paragraph and how far into it" {
+    assert(measured(r#"{"y":700.5,"block":3,"into":25,"height":100}"#) == r#"{"block":3,"part":0.25}"#)
+    // Between two paragraphs, past the last one, and at the top.
+    assert(measured(r#"{"y":1,"block":3,"into":-9,"height":100}"#) == r#"{"block":3,"part":0.0}"#)
+    assert(measured(r#"{"y":1,"block":12,"into":0,"height":0}"#) == r#"{"block":12,"part":0.0}"#)
+    assert(measured(r#"{"y":0,"block":3,"into":25,"height":100}"#) == "null" && measured("{}") == "null" && measured("") == "null")
+    assert(measured(r#"{"y":9,"block":-3,"into":1e300,"height":1e-300}"#) == r#"{"block":0,"part":0.999}"#)
+    assert(measured(r#"{"y":9,"block":99999999999999999999,"into":"x"}"#).contains("\"part\":0.0}"))
+}
+test "a link to a note leads to that note on the page" {
+    let page = "https://pond.example/a?b=1#c"
+    assert(note_on(page, "https://reader.hound.invalid/#article-n%201") == "https://pond.example/a?b=1#n%201")
+    assert(note_on(page, "https://reader.hound.invalid/") == "https://pond.example/a?b=1" && note_on("", "#article-") == "#")
+}

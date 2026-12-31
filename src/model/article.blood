@@ -71,7 +71,7 @@ pub fn write(mut t: page_tree.Tree, f: Found, s: Site, headings: Vec<str>) -> Ou
     out.push_str("{\"body\":[")
     let w = Writer { lists: lists(), out }
     w.node(t, s, f.content, 0, false)
-    let done = w.out
+    let done = w.with_jumps()
     done.push_str("]")
     let dir = if f.dir == "rtl" { "rtl" } else { "" }
     for (key, value) in [("byline", byline), ("dir", dir), ("lang", article_text.cut(f.lang, 40)), ("site", s.name()), ("title", title(f.title, headings))] {
@@ -127,7 +127,13 @@ fn lists() -> Lists {
     for x in DROPPED.split(" ") { let _ = dropped.insert(x.clone()) }
     Lists { shown, dropped }
 }
-struct Writer { lists: Lists, out: std.bytes.Bytes }
+struct Writer {
+    lists: Lists
+    out: std.bytes.Bytes
+    ids: Set<str> = Set.new()
+    /// Links to a place in the page itself: where in `out` what they say about themselves ends, and the name of the place.
+    jumps: Vec<(u64, str)> = []
+}
 /// A comma, unless this is the first in its list.
 fn Writer.next(mut w: Writer) {
     let n = w.out.len()
@@ -190,7 +196,7 @@ fn Writer.node(mut w: Writer, t: page_tree.Tree, s: Site, n: u32, depth: u64, ke
         if tag == .Img { if picture(t, s, n) is .Some(p) { said = p } else { return } }
         w.next()
         w.out.push_str("[\"$name\",")
-        w.out.push_str(attributes(t, s, n, tag, move said).end())
+        w.attributes(t, s, n, tag, move said)
     }
     let at = t.first(n)
     while at != 0 {
@@ -200,19 +206,39 @@ fn Writer.node(mut w: Writer, t: page_tree.Tree, s: Site, n: u32, depth: u64, ke
     if is_shown { w.out.push_byte(']') }
 }
 
+/// A note further down is only a jump when the article has it. Otherwise the page itself goes there.
+fn Writer.with_jumps(w: Writer) -> std.bytes.Bytes {
+    let made = w.out.view_of()
+    let out = std.bytes.Bytes.new()
+    let from: u64 = 0
+    for (at, name) in w.jumps {
+        if !w.ids.contains(name) { continue }
+        out.push_bytes(made[from..at])
+        out.push_str(",\"jump\":")
+        std.json.push_str(mut out, name)
+        from = at
+    }
+    out.push_bytes(made[from..])
+    out
+}
+
 /// What an element may say about itself, after what is already in `said`.
-fn attributes(t: page_tree.Tree, s: Site, n: u32, tag: page_tree.Tag, move said: js.Object) -> js.Object {
+fn Writer.attributes(mut w: Writer, t: page_tree.Tree, s: Site, n: u32, tag: page_tree.Tag, move said: js.Object) {
     let out = said
     let id = t.get(n, .Id)
     if id == "" && tag == .A { id = t.get(n, .Name) }
-    if id != "" && id.len() <= 800 && article_text.units(id) <= 200 { out = out.str("id", id) }
+    if id != "" && id.len() <= 800 && article_text.units(id) <= 200 {
+        out = out.str("id", id)
+        let _ = w.ids.insert(id.to_owned())
+    }
     let said = t.get(n, .Dir).to_owned()
     let dir = article_text.cut(said, 9)
     dir = dir.lower()
     if dir == "ltr" || dir == "rtl" || dir == "auto" { out = out.str("dir", dir) }
+    let jump: Option<str> = .None
     if tag == .A && t.has(n, .Href) {
         if s.web_address(t.get(n, .Href)) is .Some(href) {
-            if place_in(href, s.url) is .Some(name) { out = out.str("jump", name) }
+            jump = place_in(href, s.url)
             out = out.str("href", href)
         }
     }
@@ -222,13 +248,17 @@ fn attributes(t: page_tree.Tree, s: Site, n: u32, tag: page_tree.Tag, move said:
         _ => []
     }
     for (key, name, most) in numbers { if article_text.whole_number(t.get(n, name), most) is .Some(x) { out = out.num(key, x) } }
-    out
+    w.out.push_str(out.end())
+    if jump is .Some(name) { w.jumps.push((w.out.len() - 1, name)) }
 }
-/// The part after the `#`, when the rest is the page itself.
+/// The name after the `#`, when the rest is the page itself.
 fn place_in(href: str, page: str) -> Option<str> {
     let at = href.find("#") ?? return .None
     if href[at + 1..].is_empty() || href[0..at] != page[0..page.find("#") ?? page.len()] { return .None }
-    .Some(href[at + 1..].clone())
+    let name = ""
+    // Not encoded, so it is the name as it stands.
+    if (try std.enc.push_percent_decode(mut name, href[at + 1..])).is_err() { return .Some(href[at + 1..].clone()) }
+    .Some(name)
 }
 
 /// What is said about a picture. None when it is no picture, or one that only counts visitors.
@@ -249,9 +279,8 @@ fn picture(t: page_tree.Tree, s: Site, n: u32) -> Option<js.Object> {
     let said = t.get(n, .Alt).to_owned()
     let alt = article_text.cut(said, 2000)
     let out = js.object().str("src", src).str("alt", alt)
-    if width is .Some(x) { out = out.num("width", x) }
-    if height is .Some(x) { out = out.num("height", x) }
-    .Some(out)
+    // One of them alone says nothing about the shape.
+    if width is .Some(x) && height is .Some(y) { .Some(out.num("width", x).num("height", y)) } else { .Some(out) }
 }
 /// The largest of the files that `srcset` offers.
 fn widest(srcset: str) -> str {

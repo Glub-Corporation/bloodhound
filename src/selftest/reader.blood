@@ -126,6 +126,8 @@ pub fn Test.reader(mut t: Test) needs { std.Unsafe, win.Win, Os } {
 }
 
 const COMMENT_STATE: str = "JSON.stringify([scrollY,document.querySelector('#comment').value,history.length,innerWidth,innerHeight])"
+/// The paragraph a little below the top of the window.
+const AT_LINE: str = "[...document.querySelectorAll('article p, article li, article h2, article img')].find(e=>e.getBoundingClientRect().bottom>Math.min(120,innerHeight/4)).outerHTML.slice(0,60)"
 const LOOK: str = "(()=>{const s=getComputedStyle(document.documentElement);return s.getPropertyValue('--size')+' '+s.getPropertyValue('--width')})()"
 
 /// An article with clutter, and a half-filled form.
@@ -226,9 +228,14 @@ fn Test.reader_keys(mut t: Test, p: view.View, r: view.View) needs { std.Unsafe,
 }
 
 fn Test.reader_look(mut t: Test, p: view.View, r: view.View) needs { std.Unsafe, win.Win, Os } {
+    let _ = t.eval(r, "scrollTo({top:500,behavior:'instant'})")
+    t.idle(400)
+    let line = t.text(r, AT_LINE)
     t.key(0xBE)
     t.key(0xBE)
     t.hold([VK_SHIFT], 0xBC)
+    let same = t.text(r, AT_LINE)
+    t.check("the line that is being read stays where it is", line == same && t.number(r, "scrollY") > 100.0, "$line / $same")
     let now = t.text(r, LOOK)
     t.shot("reader-5-larger")
     t.check(". and < make the text larger and the lines shorter", now == "25px 29em", now)
@@ -334,6 +341,13 @@ fn Test.reader_links(mut t: Test, p: view.View) needs { std.Unsafe, win.Win, Os 
     t.key(0x48)
     let home = t.wait(5000) { => if t.page("/reader-article?in-place") is .Some(v) { v.id == q.id } else { false } }
     t.check("where links stay in place, the page goes there and h comes back to it", there && home && n == 2, "$there $home $n")
+
+    // --- a note, opened beside the reader ---
+    let again = t.open_reader(q)
+    if again is .Some(shown) { let _ = t.run_in(shown, "document.querySelector('a[href^=\"#\"]').dispatchEvent(new MouseEvent('auxclick',{bubbles:true,button:1,cancelable:true,composed:true}))") }
+    let noted = t.wait(5000) { => t.page("/reader-article?in-place#note1").is_some() }
+    t.check("a note opened in a new page is that note of the page", noted && t.page("hound.invalid").is_none(), std.text.join([page.url(v) for v in t.pages()], " "))
+    t.idle(500)
 }
 
 fn Test.hostile_article(mut t: Test) needs { std.Unsafe, win.Win, Os } {
