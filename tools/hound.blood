@@ -261,7 +261,7 @@ fn write_resources() needs { std.sys.Host } fails { Failed, std.sys.IoError, std
     let rc = "#pragma code_page(65001)\n1 ICON ${file("assets\\icon.ico")}\n1 24 ${file("assets\\hound.manifest")}\n"
     // The order of assets.blood.
     let id: u64 = 900
-    for f in ["src\\js\\guest.js", "target\\reader-page.js", "target\\reader-extract.js", "src\\js\\scroll.js", "src\\js\\next.js", "src\\js\\deep.js", "src\\js\\media.js", "src\\js\\hints.js"] {
+    for f in ["src\\js\\guest.js", "target\\reader-page.js", "target\\reader-extract.js", "src\\js\\next.js", "src\\js\\deep.js", "src\\js\\media.js", "src\\js\\hints.js"] {
         rc.push("$id RCDATA ${file(f)}\n")
         id += 1
     }

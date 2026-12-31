@@ -1,9 +1,9 @@
-/// What Bloodhound does inside a web page: scrolling, the letters to click with, and the players of sound and video. The
+/// What Bloodhound does inside a web page: the letters to click with, the next page, and the players of sound and video. The
 /// scripts are in `src/js`. Here is what to run when, and what the page answered.
 namespace page_scripts
 
 /// The files of `src/js`, which are in the exe.
-pub struct Files { scroll: str, next: str, deep: str, media: str, hints: str }
+pub struct Files { next: str, deep: str, media: str, hints: str }
 
 /// One script for a page.
 @derive(Eq)
@@ -33,30 +33,13 @@ pub fn Policy.call(p: Policy) -> str {
     "__houndPolicy({\"branch\":${p.opens_beside},\"excluded\":${js.list([js.quote(x) for x in p.excluded])}})"
 }
 
-@derive(Copy, Eq)
-pub enum Scroll { Down, Up, Left, Right, HalfDown, HalfUp, PageDown, PageUp, ToTop, ToBottom, ToLeftEdge, ToRightEdge }
-/// How far each step goes is in the script, because it depends on the height of the page.
-pub fn Files.scroll(f: Files, way: Scroll) -> Run {
-    let action = match way {
-        .Down => "{mode: 'by', direction: 'down'}"
-        .Up => "{mode: 'by', direction: 'up'}"
-        .Left => "{mode: 'by', direction: 'left'}"
-        .Right => "{mode: 'by', direction: 'right'}"
-        .HalfDown => "{mode: 'by', direction: 'halfDown'}"
-        .HalfUp => "{mode: 'by', direction: 'halfUp'}"
-        .PageDown => "{mode: 'by', direction: 'pageDown'}"
-        .PageUp => "{mode: 'by', direction: 'pageUp'}"
-        .ToTop => "{mode: 'to', position: 'top'}"
-        .ToBottom => "{mode: 'to', position: 'bottom'}"
-        .ToLeftEdge => "{mode: 'to', position: 'left'}"
-        .ToRightEdge => "{mode: 'to', position: 'right'}"
-    }
-    Run { code: call(f.scroll, "scroll($action)") }
-}
-/// Presses "next" or "previous" on the page.
-pub fn Files.press_next(f: Files, forward: bool) -> Run {
-    let words = if forward { "['next', 'older', 'more', 'continue', '>']" } else { "['prev', 'previous', 'newer', 'back', '<']" }
-    Run { code: call(f.next, "pressNext($words)") }
+/// Asks what the links and buttons of the page say, for `next_page.find`.
+pub fn Files.list_links(f: Files) -> Run { Run { code: call(f.next, "turnPage(null)") } }
+/// Presses the one at this place in that list, unless the page has another one there by now.
+pub fn Files.press_link(f: Files, at: u64, link: next_page.Choice) -> Run {
+    let says = [js.quote(link.rel)].to_vec()
+    for x in link.says { says.push(js.quote(x)) }
+    Run { code: call(f.next, "turnPage({at: $at, says: ${js.list(says)}})") }
 }
 fn Files.with_hints(f: Files, what: str) -> Run { Run { code: call("${f.deep}\n${f.hints}\nhints();", what), in_frames: true } }
 fn Files.with_media(f: Files, command: str, only: str) -> Run {

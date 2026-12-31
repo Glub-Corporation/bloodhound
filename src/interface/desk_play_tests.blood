@@ -221,7 +221,7 @@ fn begin(saved: str, is_known: bool = true) -> Play {
     let p = Play { s: face.new_state() }
     p.s.now = 1_798_500_000_000
     p.s.settings.is_known = is_known
-    p.s.scripts = page_scripts.Files { scroll: "SCROLL", next: "NEXT", deep: "DEEP", media: "MEDIA", hints: "HINTS" }
+    p.s.scripts = page_scripts.Files { next: "NEXT", deep: "DEEP", media: "MEDIA", hints: "HINTS" }
     start(mut p.s)
     turn(mut p)
     hear(mut p, .History(visits.State {}))

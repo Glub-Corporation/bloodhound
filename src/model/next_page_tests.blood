@@ -1,0 +1,39 @@
+namespace next_page
+
+/// The one that is pressed in a page with links that say this.
+fn pressed(all: [str], is_next: bool) -> str {
+    if find([Choice { rel: "", says: [x.clone(), "", ""] } for x in all], is_next) is .Some(i) { all[i].clone() } else { "" }
+}
+
+test "a word counts only as a whole" {
+    assert(pressed(["Send feedback", "Background", "Previous page"], false) == "Previous page")
+    assert(pressed(["Send feedback", "Our newsletter"], false) == "")
+    assert(pressed(["Context", "Furthermore"], true) == "")
+}
+test "the clearest one is pressed, wherever it is" {
+    assert(pressed(["Read more", "What comes next for the ponds of the north", "2", "Next page"], true) == "Next page")
+    assert(pressed(["Next slide", "Next >"], true) == "Next >")
+    assert(pressed(["Back to top", "Go back", "< Newer"], false) == "< Newer")
+    assert(pressed(["Read more", "More"], true) == "More")
+    // Of two that say the same, the first.
+    assert(find([Choice { rel: "", says: ["Next"] }, Choice { rel: "", says: ["Next"] }], true) == .Some(0))
+}
+test "a word that can mean something else still counts when there is no better one" {
+    assert(pressed(["Home", "Continue reading"], true) == "Continue reading")
+    assert(pressed(["1", "2", ">"], true) == ">")
+    assert(pressed(["Back"], false) == "Back")
+    assert(pressed(["Home", "About"], true) == "")
+}
+test "what a page says for programs comes first" {
+    let all: Vec<Choice> = [Choice { rel: "", says: ["Next"] }, Choice { rel: "nofollow next", says: ["Zur nächsten Seite"] }]
+    assert(find(all, true) == .Some(1))
+    // An arrow with a name.
+    assert(find([Choice { rel: "", says: ["", "Previous", ""] }], false) == .Some(0))
+}
+test "whatever a page answers can be read" {
+    let all = read(js.parse("[[\"next\",\"A\",\"B\",\"C\"],[],null,[1,\"More\"]]"))
+    assert(all.len() == 4 && all[0].rel == "next" && all[0].says == ["A", "B", "C"].to_vec())
+    assert(find(all, true) == .Some(0))
+    assert(find(read(.Null), true) == .None)
+    assert(find(read(js.parse("{\"a\":\"next\"}")), true) == .None)
+}

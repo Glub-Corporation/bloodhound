@@ -326,7 +326,7 @@ test "a link from another app opens beside the pages" {
 test "a link that Bloodhound was started with waits for the Workspaces" {
     let p = Play { s: face.new_state() }
     p.s.settings.is_known = true
-    p.s.scripts = page_scripts.Files { scroll: "", next: "", deep: "", media: "", hints: "" }
+    p.s.scripts = page_scripts.Files { next: "", deep: "", media: "", hints: "" }
     start(mut p.s)
     turn(mut p)
     hear(mut p, .LinksCame)

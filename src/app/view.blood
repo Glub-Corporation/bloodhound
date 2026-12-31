@@ -23,6 +23,8 @@ pub struct State {
     page: page.Info
     nap: sleep.Nap
     shield: blocking.Shield
+    /// How often it was scrolled by key, so that the way to an edge ends when another key comes.
+    scrolls: u64
 }
 /// The views, each with a box of its own.
 @derive(Copy)
@@ -107,7 +109,7 @@ pub fn created(a: hound.App, id: u32, comp: u64, private: Option<str>, ready: ho
     if reader.is_reader(id) { reader.listen(a, v)? } else { page.listen(a, v)? }
     com.ok(com.on(a, wv, slot.WV_ADD_PROCESS_FAILED, slot.ID_PROCESS_FAILED_EVENT_HANDLER, .Event { on: .ProcessFailed, id }))?
 
-    let state = std.hot.box_new(State { view: v, rect: win.EMPTY, width: 0, height: 0, scale: 1.0, visible: false, cursor: win.Win.load_cursor(0, 32512), private: private.clone(), window: 0, page: page.new_info(), nap: sleep.new_nap(win.Win.now()), shield: blocking.new_shield() })
+    let state = std.hot.box_new(State { view: v, rect: win.EMPTY, width: 0, height: 0, scale: 1.0, visible: false, cursor: win.Win.load_cursor(0, 32512), private: private.clone(), window: 0, page: page.new_info(), nap: sleep.new_nap(win.Win.now()), shield: blocking.new_shield(), scrolls: 0 })
     // The view must be findable by id before its first event arrives.
     std.hot.with_box_mut<All, ()>(a.views) { mut all => all.list.push(Entry { id, state }) }
     blocking.watch(a, v)

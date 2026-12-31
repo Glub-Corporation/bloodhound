@@ -47,7 +47,7 @@ const HISTORY_MS: u64 = 500
 pub fn on_engine(a: hound.App) needs { std.Unsafe, win.Win } {
     let s = hound.files_of(a)
     let saved = s.load_interface()
-    let scripts = page_scripts.Files { scroll: assets.script(assets.SCROLL), next: assets.script(assets.NEXT), deep: assets.script(assets.DEEP)
+    let scripts = page_scripts.Files { next: assets.script(assets.NEXT), deep: assets.script(assets.DEEP)
         media: assets.script(assets.MEDIA), hints: assets.script(assets.HINTS) }
     let ahead = win.ahead_of_utc()
     let icons = if a.log != 0 { "" } else { s.icons_dir() }
@@ -253,13 +253,10 @@ fn order(a: hound.App, page: str, what: face.Order) needs { std.Unsafe, win.Win 
         return
     }
     match what {
-        .Scroll(way) => {
-            let r = layer.peek(a) { l => l.state.scripts.scroll(way) }
-            run(a, id, r, .Nobody)
-        }
+        .Scroll(way) => { if view.find(a, id) is .Some(v) { scrolling.start(a, reader.in_front(a, v), way) } }
         .Turn { is_next } => {
-            let r = layer.peek(a) { l => l.state.scripts.press_next(is_next) }
-            run(a, id, r, .Nobody)
+            let r = layer.peek(a) { l => l.state.scripts.list_links() }
+            run(a, id, r, .Links { id, is_next })
         }
         .Run(r) => run(a, id, r, wait_for(a, .Letters { page: page.clone() }))
         _ => hound.order(a, id, what)
@@ -280,6 +277,13 @@ fn run(a: hound.App, id: u32, r: page_scripts.Run, move then: hound.Use) needs {
     }
     let front = if r.under_reader { v } else { reader.in_front(a, v) }
     if r.in_frames && then is .Script { n } { page.exec_frames(a, front, r.code, n) } else { page.exec(a, front, r.code, move then) }
+}
+/// What the links of a page say. The one that leads on is pressed.
+pub fn on_links(a: hound.App, id: u32, is_next: bool, said: std.json.Value) needs { std.Unsafe, win.Win } {
+    let all = next_page.read(said)
+    let .Some(i) = next_page.find(all, is_next) else { return }
+    let r = layer.peek(a) { l => l.state.scripts.press_link(i, all[i]) }
+    run(a, id, r, .Nobody)
 }
 /// What the script with this number said.
 pub fn on_script(a: hound.App, n: u64, said: Option<std.json.Value>) {

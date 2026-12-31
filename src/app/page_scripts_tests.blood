@@ -2,7 +2,7 @@ namespace page_scripts
 
 const LOOK: Letters = Letters { paper: 0xdc1f3a, ink: 0x0a0a0a, is_ink: true }
 const PAGE: str = "https://pond.example/"
-fn files() -> Files { Files { scroll: "SCROLL", next: "NEXT", deep: "DEEP", media: "MEDIA", hints: "HINTS" } }
+fn files() -> Files { Files { next: "NEXT", deep: "DEEP", media: "MEDIA", hints: "HINTS" } }
 /// Runs what was asked with these answers, one a script, and says which scripts ran.
 fn play(ask: Ask, answers: Vec<str>, url: str) -> (Answer, Vec<Run>) {
     let t = new_task(files(), ask)
@@ -17,13 +17,12 @@ fn play(ask: Ask, answers: Vec<str>, url: str) -> (Answer, Vec<Run>) {
     (.Failed, runs)
 }
 
-test "each press of a key scrolls in its own way" {
+test "what is pressed is what was listed" {
     let f = files()
-    assert(f.scroll(.Down) == Run { code: "(() => {\nSCROLL\nreturn scroll({mode: 'by', direction: 'down'});\n})();" })
-    assert(f.scroll(.HalfUp).code.contains("'halfUp'"))
-    assert(f.scroll(.ToBottom).code.contains("{mode: 'to', position: 'bottom'}"))
-    assert(f.press_next(true).code.contains("pressNext(['next', 'older', 'more', 'continue', '>'])"))
-    assert(f.press_next(false).code.contains("'previous'"))
+    assert(f.list_links() == Run { code: "(() => {\nNEXT\nreturn turnPage(null);\n})();" })
+    // What the page said stays a text.
+    let link = next_page.Choice { rel: "next", says: ["\"]});alert(1)//", "", ""] }
+    assert(f.press_link(3, link).code == "(() => {\nNEXT\nreturn turnPage({at: 3, says: [\"next\",\"\\\"]});alert(1)//\",\"\",\"\"]});\n})();")
 }
 test "zoom goes in tenths and stays within reason" {
     assert(zoom(1.0, .In) == 1.1)
