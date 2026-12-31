@@ -9,6 +9,7 @@
   <a href="#get-it">Get it</a> ·
   <a href="#keys">Keys</a> ·
   <a href="#themes">Themes</a> ·
+  <a href="docs/FAQ.md">Questions</a> ·
   <a href="CONTRIBUTING.md">Contributing</a>
 </p>
 
@@ -116,14 +117,26 @@ A short tour starts with Bloodhound the first time. You can skip it, and take it
 For 64-bit Windows:
 
 1. Download `Bloodhound-Setup-…-x64.exe` from [the newest release](https://github.com/Glub-Corporation/bloodhound/releases).
-2. Open it. The file is not signed yet, so Windows SmartScreen warns about it. **More info** and then **Run anyway** open
-   it all the same. `SHA256SUMS.txt`, next to it, tells whether the download is whole.
+2. Open it. The file is not signed yet, so Windows says that it does not know it. **More info** and then **Run anyway**
+   open it all the same. [Why that is, and how to check the file](docs/FAQ.md#windows-warns-me-about-the-setup-file-why).
 
 Setup lets you choose the folder, bring bookmarks over from another browser and add a shortcut to the desktop. It does not
 need an administrator. Your other browsers stay as they are, and a short tour shows how Bloodhound works.
 
 Bloodhound tells you about a new version and downloads it when you say so. You remove it like any other app, in the
 settings of Windows. Your Workspaces and history stay unless you choose to delete them too.
+
+### Before you trust it
+
+- **What it sends:** Bloodhound has no account, no telemetry and no server of its own. It asks GitHub for new versions and
+  EasyList for its block lists. The web engine is Microsoft's, and does send things to Microsoft.
+  [Everything, and to whom](docs/FAQ.md#what-does-bloodhound-send-and-to-whom).
+- **Where the file comes from:** GitHub builds it from this source, in public.
+  [How to check yours](docs/FAQ.md#how-do-i-know-the-file-is-the-one-you-built).
+- **Why WebView2:** Microsoft keeps the engine safe, so you do not wait for us. The price is that it only runs on Windows.
+  [More](docs/FAQ.md#why-webview2).
+- **Instead of what:** how it compares with [qutebrowser](docs/FAQ.md#how-does-it-differ-from-qutebrowser),
+  [Vimium](docs/FAQ.md#why-not-chrome-or-firefox-with-vimium) and [Arc](docs/FAQ.md#i-used-arc-is-this-for-me).
 
 ### Build it yourself
 
