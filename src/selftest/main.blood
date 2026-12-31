@@ -43,6 +43,7 @@ pub extern service Os {
     fn select(dc: u64, o: u64) -> u64 = "SelectObject"
     fn print_window(hwnd: u64, dc: u64, how: u32) -> i32 = "PrintWindow"
     fn flush() -> i32 = "GdiFlush"
+    fn write_from(file: u64, from: u64, n: u32, mut done: u32, overlapped: u64) -> i32 = "WriteFile"
     fn top_window(parent: u64) -> u64 = "GetTopWindow"
     fn next_window(hwnd: u64, how: u32) -> u64 = "GetWindow"
     fn class_name(hwnd: u64, @ptr mut to: [u16], n: i32) -> i32 = "GetClassNameW"
@@ -137,6 +138,7 @@ fn on_this_desktop(args: Vec<str>) -> u8 needs { std.Unsafe, win.Win, Os } {
         "memory" => { t.memory() }
         "readme" => { t.readme() }
         "dialogs" => { t.dialogs() }
+        "film" => { t.film_readme() }
         "links" => { t.links_alone() }
         "update" => { t.update() }
         "permissions" => { t.permissions() }
@@ -240,13 +242,18 @@ pub fn picture(hwnd: u64) -> Picture needs { std.Unsafe, win.Win, Os } {
     let _ = Os.release_dc(0, screen)
     Picture { width, height, pixels }
 }
+/// What a file of such pixels begins with.
+fn bmp_head(width: i32, height: i32) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    let n = (width * height * 4).to_u32()
+    out.push_str("BM")
+    for word in [54 + n, 0, 54, 40, width.to_u32(), (-height).to_u32(), 1 | (32 << 16), 0, n, 0, 0, 0, 0] { out.push_u32_le(word) }
+    out
+}
 pub fn Test.shot(t: Test, name: str) needs { std.Unsafe, win.Win, Os } { shot_of(t.a.hwnd, name) }
 pub fn shot_of(hwnd: u64, name: str) needs { std.Unsafe, win.Win, Os } {
     let p = picture(hwnd)
-    let out = std.bytes.Bytes.new()
-    let n = p.pixels.len().to_u32()
-    out.push_str("BM")
-    for word in [54 + n, 0, 54, 40, p.width.to_u32(), (-p.height).to_u32(), 1 | (32 << 16), 0, n, 0, 0, 0, 0] { out.push_u32_le(word) }
+    let out = bmp_head(p.width, p.height)
     out.push_bytes(p.pixels.view_of())
     files.make_dirs("target\\selftest")
     let _ = files.replace("target\\selftest\\$name.bmp", out.view_of())

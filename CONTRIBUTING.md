@@ -20,8 +20,8 @@ It needs Blood 0.0.28, LLVM (`scoop install llvm`), and the Windows SDK with the
 
 - A part of the self-test that fails runs once more, alone. A check that only fails while the PC is busy passes then.
 - The self-test leaves what it said and its pictures in `target/selftest`. Look at the pictures too.
-- Four more parts are not in a whole run. `pictures` makes the pictures of the public docs and `memory` shows what
-  sleeping pages save: both use real sites, so they need the internet. `readme` and `dialogs` make the
+- Five more parts are not in a whole run. `pictures` makes the pictures of the public docs and `memory` shows what
+  sleeping pages save: both use real sites, so they need the internet. `readme`, `dialogs` and `film` make the
   pictures of the README.
 - The exe is its own installer: a copy named `Bloodhound-Setup-…` opens the window of setup, where people choose the
   folder, bring bookmarks over from another browser and add a shortcut. The usual folder is
@@ -44,15 +44,26 @@ It needs Blood 0.0.28, LLVM (`scoop install llvm`), and the Windows SDK with the
 
 ### The pictures of the README
 
-They are the real app, on the practice pages of the tour, so nobody's browsing is in them. After a change that can be
-seen in them:
+They are the real app, on the practice pages of the tour or, in the film, on the made-up sites in `assets/film`, so
+nobody's browsing is in them. After a change that can be seen in them:
 
 1. `tools\hound.cmd selftest readme dialogs` writes `readme-*.bmp` and `dialog-*.bmp` in `target/selftest`. Look at
    them. `dialogs` needs the internet, for the block lists that Settings tells about.
 2. Make them smaller and save them as WebP in `docs/images`, under the names that are there: 1800 wide for `window`,
    1600 for `history`, the dialogs and the themes, 1000 for the three of `link`. Of `history`, the
-   dialogs and the first two of `link` only the part that matters is kept. All pictures together stay below 2 MB.
-3. A new theme also needs a `swatch-<id>.svg` with its colors, and its place in the README.
+   dialogs and the first two of `link` only the part that matters is kept. Without the film, all pictures together stay
+   below 2 MB.
+3. `tools\hound.cmd selftest film` plays the film at the top with real keys. It leaves about 2 GB of frames in
+   `target/selftest/film`, and the two files that tell FFmpeg what to do with them. From the root of the repository:
+
+   ```
+   ffmpeg -y -f concat -safe 0 -i target/selftest/film/film.ffconcat -filter_script:v target/selftest/film/film.txt -fps_mode vfr -c:v libwebp_anim -quality 82 -compression_level 6 -loop 0 docs/images/film.webp
+   ```
+
+   Watch it to the end: it has to stop where it began, and no new tile may flash white. That happens when the PC is
+   busy, so play it again then. A lower quality leaves blocks in the dark parts. Who asks for less motion sees
+   `window` in its place.
+4. A new theme also needs a `swatch-<id>.svg` with its colors, and its place in the README.
 
 The banner is drawn from the icon, the letters in `assets/fonts` and the colors of the theme Blood.
 
@@ -66,7 +77,7 @@ The banner is drawn from the icon, the letters in `assets/fonts` and the colors 
 | `src/interface` | What the user sees and what each key does |
 | `src/js` | The JavaScript that has to run inside a page. `guest.js` runs in every page, out of the page's reach |
 | `src/selftest` | The end-to-end test |
-| `assets` | Icon, manifest, the letters of the theme Blood, the tour's practice pages, the page of the reader view, licenses |
+| `assets` | Icon, manifest, the letters of the theme Blood, the tour's practice pages, the sites of the film, the page of the reader view, licenses |
 | `tools` | The build and the commands above, in Blood |
 
 In `src/interface`:
