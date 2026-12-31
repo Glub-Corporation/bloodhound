@@ -345,6 +345,7 @@ fn on_said(a: hound.App, v: view.View, m: std.json.Value, world: World) needs { 
             }
             report_editable(a, v.id)
         }
+        "closed" => closed_parts.look(a, v, world)
         _ => reader.on_message(a, v, m)
     }
 }

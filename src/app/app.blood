@@ -192,6 +192,8 @@ pub enum After {
     /// A question to a page that may go to sleep.
     Sleep { round: u64, step: sleep.Step }
     PermissionSet { origin: str, permission: site.Permission }
+    /// The way into a part of a page that is closed to scripts.
+    Closed { id: u32, world: page.World, step: closed_parts.Step }
     /// How large a page is, which is to be scrolled.
     Measured { id: u32, nth: u64, way: scrolling.Way }
     /// `n` of the steps to the edge of a page are on screen.
@@ -327,6 +329,7 @@ fn finish(a: App, after: After, hr: i32, said: str) needs { std.Unsafe, win.Win 
         .Captured { of, stream } => page.on_captured(a, of, stream, hr)
         .Icon { .. } => {}
         .Sleep { round, step } => sleep.on_answer(a, round, step, hr, said)
+        .Closed { id, world, step } => closed_parts.on_answer(a, id, world, step, if hr >= 0 { said } else { "" })
         .Measured { id, nth, way } => { if hr >= 0 { scrolling.on_measured(a, id, nth, way, said) } }
         .Wheeled { id, nth, turn, n } => { if hr >= 0 { scrolling.go_on(a, id, nth, turn, n) } }
         .PermissionSet { origin, permission } => permissions.on_set(a, origin, permission, hr >= 0)

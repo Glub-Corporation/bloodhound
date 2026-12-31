@@ -2,9 +2,10 @@
 namespace hound.selftest
 
 /// What pages said of their fields since `forget_notes`.
-fn Test.said_of_fields(t: Test) -> u64 {
+fn Test.said_of_fields(t: Test) -> u64 { t.said("\"k\":\"edit\"") }
+fn Test.said(t: Test, what: str) -> u64 {
     let n: u64 = 0
-    for x in t.notes() { if x is .Text(s) && s.starts_with("page ") && s.contains("\"k\":\"edit\"") { n += 1 } }
+    for x in t.notes() { if x is .Text(s) && s.starts_with("page ") && s.contains(what) { n += 1 } }
     n
 }
 fn Test.is_insert(t: Test, wanted: bool) -> bool needs { std.Unsafe, win.Win, Os } { t.wait(3000) { => (mode_of(t) == .Insert) == wanted } }
@@ -12,6 +13,7 @@ fn Test.is_insert(t: Test, wanted: bool) -> bool needs { std.Unsafe, win.Win, Os
 pub fn Test.fields(mut t: Test) needs { std.Unsafe, win.Win, Os } {
     t.kinds_of_fields()
     t.clicks_on_a_field()
+    t.fields_in_closed_parts()
     t.scripts_in_frames()
     t.sites_that_links_stay_in()
 }
@@ -66,6 +68,35 @@ fn Test.clicks_on_a_field(mut t: Test) needs { std.Unsafe, win.Win, Os } {
     let _ = t.eval(p, "i.readOnly=true")
     t.click_page(p, 500.0, 400.0)
     t.check("a field that is none any more lets go at the next click", t.is_insert(false), "")
+}
+
+/// A component whose inside is closed to scripts, with another one in it.
+const CLOSED_PART: str = r##"(()=>{class A extends HTMLElement{constructor(){super();const r=this.attachShadow({mode:'closed'});r.innerHTML=this.localName=='x-in'?'<textarea id=t></textarea>':'<input id=f style="position:absolute;left:20px;top:300px;width:200px;height:30px"><button id=b>b</button><x-in></x-in>';(window.__in??={})[this.localName]=r}}customElements.define('x-in',class extends A{});customElements.define('x-out',class extends A{});document.body.append(document.createElement('x-out'));return 1})()"##
+fn Test.fields_in_closed_parts(mut t: Test) needs { std.Unsafe, win.Win, Os } {
+    let p = t.open("/keys?closed")
+    t.click_page(p, 500.0, 400.0)
+    let _ = t.eval(p, CLOSED_PART)
+    let wrong: Vec<str> = []
+    // From one to the next inside it, the page outside hears of nothing.
+    for (to, wanted) in [("__in['x-out'].getElementById('f')", true), ("__in['x-out'].getElementById('b')", false), ("__in['x-out'].getElementById('f')", true), ("__in['x-in'].getElementById('t')", true), ("__in['x-out'].getElementById('b')", false)] {
+        let _ = t.eval(p, "($to.focus(),1)")
+        if !t.is_insert(wanted) { wrong.push("$to $wanted") }
+        // Nor may it change its mind when the answer is there.
+        t.idle(200)
+        if (mode_of(t) == .Insert) != wanted { wrong.push("$to not $wanted for long") }
+    }
+    t.check("letters go to a field in a closed part of a page, and are commands on a button there", wrong.is_empty(), std.text.join(wrong, ", "))
+    t.click_page(p, 60.0, 315.0)
+    let typing = t.is_insert(true)
+    t.key_down_up(0x4A)
+    let came = t.wait(3000) { => t.text(p, "__in['x-out'].getElementById('f').value") == "j" }
+    t.check("and what is typed there after a click arrives", typing && came, "$typing ${t.eval(p, "__in['x-out'].getElementById('f').value")}")
+    let _ = t.eval(p, "(document.querySelector('x-out').remove(),i.focus(),i.blur(),document.body.insertAdjacentHTML('beforeend','<div id=d tabindex=0>d</div>'),1)")
+    let _ = t.is_insert(false)
+    t.forget_notes()
+    let _ = t.eval(p, "(d.focus(),1)")
+    t.idle(500)
+    t.check("an element without one is asked about once", mode_of(t) == .Normal && t.said("\"k\":\"closed\"") == 1 && t.said_of_fields() == 0, "${t.said("\"k\":\"closed\"")}")
 }
 
 /// What a script says in the world of `guest.js` in each frame.

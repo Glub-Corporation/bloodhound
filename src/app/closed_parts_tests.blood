@@ -1,0 +1,10 @@
+namespace closed_parts
+
+fn node(roots: str) -> i64 { closed_root(js.parse("{\"nodeName\":\"X-A\",\"shadowRoots\":$roots}")) }
+test "only a root that is closed is opened" {
+    assert(node("[{\"backendNodeId\":7,\"shadowRootType\":\"closed\"}]") == 7)
+    assert(node("[{\"backendNodeId\":7,\"shadowRootType\":\"open\"}]") == 0)
+    assert(node("[{\"backendNodeId\":7,\"shadowRootType\":\"user-agent\"}]") == 0)
+    for odd in ["[]", "null", "7", "[null]", "[{}]", "[{\"shadowRootType\":\"closed\"}]"] { assert(node(odd) == 0) }
+    assert(closed_root(.Null) == 0)
+}

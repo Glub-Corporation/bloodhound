@@ -13,20 +13,57 @@
   // Letters also choose in a list, and move the caret in a text that can only be read.
   const TAKES_KEYS = `${TAKES_TEXT}, textarea:enabled, select:enabled`;
 
+  // A component can close its inside to every script, this one too. Then only the element around it has the
+  // focus, and the host is asked for what is inside. These are the elements that can have an inside.
+  const CAN_CLOSE = /-|^(article|aside|blockquote|div|footer|h[1-6]|header|main|nav|p|section|span)$/;
+  const opened = new WeakMap();
+  const followed = new WeakSet();
+  let asked = null;
+  let askAgain = false;
   let reported = false;
-  const report = () => {
+  const report = (mayAsk) => {
     let active = document.activeElement;
-    while (active?.shadowRoot?.activeElement) active = active.shadowRoot.activeElement;
+    let root;
+    while ((root = active?.shadowRoot ?? opened.get(active))) {
+      follow(root);
+      if (!root.activeElement) break;
+      active = root.activeElement;
+    }
     const editable = is(active, TAKES_KEYS);
+    if (mayAsk && !editable && !root && CAN_CLOSE.test(active?.localName)) {
+      // One question at a time, however fast a page moves the focus.
+      if (asked) askAgain = true;
+      else {
+        asked = active;
+        send({ k: 'closed' });
+      }
+    }
     if (editable === reported) return;
     reported = editable;
     send({ k: 'edit', v: editable });
   };
-  addEventListener('focusin', report, true);
-  addEventListener('focusout', () => setTimeout(report, 0), true);
+  const watchFocus = (root) => {
+    root.addEventListener('focusin', () => report(true), true);
+    root.addEventListener('focusout', () => setTimeout(report, 0), true);
+  };
+  // From one field to the next inside a component, nothing is told outside it.
+  const follow = (root) => {
+    if (followed.has(root)) return;
+    followed.add(root);
+    watchFocus(root);
+  };
+  globalThis.__houndAsked = () => asked;
+  globalThis.__houndOpened = (root) => {
+    if (root) opened.set(asked, root);
+    const again = askAgain || Boolean(root);
+    asked = null;
+    askAgain = false;
+    report(again);
+  };
+  watchFocus(globalThis);
   // A field can stop being one while it has the caret, and nothing tells of that.
   addEventListener('mousedown', () => setTimeout(report, 0), true);
-  addEventListener('DOMContentLoaded', report, { once: true });
+  addEventListener('DOMContentLoaded', () => report(), { once: true });
 
   // --- Links open a new page beside this one ---
   // The link is pointed at a new window for the length of one click. The browser then makes the
