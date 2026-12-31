@@ -1,8 +1,11 @@
-/// `film`: the moving picture at the top of README.md, taken from the real app with real keys, on the pages of the tour.
-/// It leaves its frames in `target/selftest/film`, with what FFmpeg needs to put them together and to write the keys below
-/// them. CONTRIBUTING.md has the command.
+/// `film`: the moving picture at the top of README.md, taken from the real app with real keys. Its sites are made up and
+/// lie in `assets/film`, so nothing in it is from the internet or from somebody's browsing. It leaves its frames in
+/// `target/selftest/film`, with what FFmpeg needs to put them together and to write the keys below them. CONTRIBUTING.md
+/// has the command.
 namespace hound.selftest
 
+const SITES: str = "assets\\film"
+const ARTICLE: str = "http://outbound.example/where-the-sky-is-still-dark"
 const FILM: str = "target\\selftest\\film"
 /// Small enough that the interface is still readable at the width of the README.
 const FILM_WIDTH: i32 = 1000
@@ -91,24 +94,47 @@ fn Test.film_link(mut t: Test, mut f: Film, from: view.View, file: str, side: u3
     t.expect_page(file)
 }
 
+/// What the test's own server says when it is asked as one of the sites of the film. Each is one page, whatever comes after
+/// its name.
+fn film_file(request: str, path: str) -> Option<Vec<u8>> needs { std.Unsafe, win.Win } {
+    let rest = request[(request.find("\r\nHost: ") ?? return .None) + 8..].clone()
+    let site = rest[0..rest.find(".example") ?? return .None].clone()
+    let is_photo = path.ends_with(".jpg")
+    let body = files.read("$SITES\\${if is_photo { path.replace("/", "") } else { "$site.html" }}") ?? return .None
+    let out = std.bytes.of_str("HTTP/1.1 200 OK\r\nContent-Type: ${if is_photo { "image/jpeg" } else { "text/html; charset=utf-8" }}\r\nContent-Length: ${body.len()}\r\nConnection: close\r\n\r\n")
+    for b in body { out.push(b) }
+    .Some(out)
+}
+/// Starts Bloodhound again in a way that every name ending in `.example` leads to the test's own server.
+fn Test.with_sites(mut t: Test) needs { std.Unsafe, win.Win, Os } {
+    let port = std.hot.with_box<Site, u32>(t.site) { s => s.port }
+    let given = com.lend("--host-resolver-rules=\"MAP *.example 127.0.0.1:$port\"")
+    let _ = Os.set_variable(win.wide(ARGUMENTS), given)
+    win.Win.free(given)
+    t.relaunch()
+    let _ = Os.set_variable(win.wide(ARGUMENTS), 0)
+}
+
 pub fn Test.film_readme(mut t: Test) needs { std.Unsafe, win.Win, Os } {
     files.remove_tree(FILM)
     files.make_dirs(FILM)
     let _ = t.until_shell()
+    let _ = t.skip_welcome()
+    t.with_sites()
     let _ = win.Win.set_window_pos(t.a.hwnd, 0, 0, 0, FILM_WIDTH * 2, FILM_HEIGHT * 2, 0x14)
     t.sharpen()
-    let _ = t.skip_welcome()
-    t.type_text(page.PRACTICE_ORIGIN)
+    let _ = t.until_start_field()
+    t.type_text(ARTICLE)
     t.key(0x0D)
-    let pond = t.pond_page(PRACTICE)
+    let article = t.pond_page("outbound.example")
     let f = t.open_film()
-    t.roll(mut f, 1000)
+    t.roll(mut f, 1200)
 
     // --- tiles ---
-    let heron = t.film_link(mut f, pond, "heron.html", 0x4C, "opens it on the right", 900)
-    let _ = t.film_link(mut f, heron, "koi.html", 0x4A, "opens it below", 550)
-    t.film_key(mut f, [VK_ALT], 0x48, ["Alt", "H"], "goes to the tile on the left", 900)
-    let _ = t.film_link(mut f, pond, "frog.html", 0x4A, "opens it below", 550)
+    let forecast = t.film_link(mut f, article, "clearnights.example/juniper-flat", 0x4C, "opens it on the right", 900)
+    let _ = t.film_link(mut f, forecast, "cabinfolk.example/juniper-flat", 0x4A, "opens it below", 650)
+    t.film_key(mut f, [VK_ALT], 0x48, ["Alt", "H"], "goes to the tile on the left", 800)
+    let _ = t.film_link(mut f, article, "almanac.example/milky-way", 0x4A, "opens it below", 650)
     t.check("four pages are open", t.are_there(4), "${t.pages().len()}")
     t.film_key(mut f, [VK_SHIFT], 0x57, ["Shift", "W"], "shows everything at once", 1700)
     t.film_key(mut f, [], 0x1B, ["Esc"], "and back", 900)
@@ -118,7 +144,7 @@ pub fn Test.film_readme(mut t: Test) needs { std.Unsafe, win.Win, Os } {
     t.film_key(mut f, [VK_ALT], 0x4C, ["Alt", "L"], "goes to the tile on the right", 600)
     for _ in 0..2u64 { t.film_key(mut f, [VK_ALT], 0x57, ["Alt", "W"], "closes a tile", 700) }
     // The film starts again from here, so it has to end as it began.
-    t.check("only the pond is left", t.are_there(1) && view.is_visible(t.a, pond.id), t.scene_line())
+    t.check("only the article is left", t.are_there(1) && view.is_visible(t.a, article.id), t.scene_line())
     t.film_key(mut f, [VK_SHIFT], 0x48, ["Shift", "H"], "shows how you got to each page, also after you close it", 2200)
     t.check("the history map is open", t.panel() == .History, t.scene_line())
     t.film_key(mut f, [], 0x4C, ["l"], "follows the way to the next page", 1100)

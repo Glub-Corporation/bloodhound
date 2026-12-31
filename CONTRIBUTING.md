@@ -44,8 +44,8 @@ It needs Blood 0.0.28, LLVM (`scoop install llvm`), and the Windows SDK with the
 
 ### The pictures of the README
 
-They are the real app, on the practice pages of the tour, so nobody's browsing is in them. After a change that can be
-seen in them:
+They are the real app, on the practice pages of the tour or, in the film, on the made-up sites in `assets/film`, so
+nobody's browsing is in them. After a change that can be seen in them:
 
 1. `tools\hound.cmd selftest readme dialogs` writes `readme-*.bmp` and `dialog-*.bmp` in `target/selftest`. Look at
    them. `dialogs` needs the internet, for the block lists that Settings tells about.
@@ -57,11 +57,12 @@ seen in them:
    `target/selftest/film`, and the two files that tell FFmpeg what to do with them. From the root of the repository:
 
    ```
-   ffmpeg -y -f concat -safe 0 -i target/selftest/film/film.ffconcat -filter_script:v target/selftest/film/film.txt -fps_mode vfr -c:v libwebp_anim -quality 86 -compression_level 6 -loop 0 docs/images/film.webp
+   ffmpeg -y -f concat -safe 0 -i target/selftest/film/film.ffconcat -filter_script:v target/selftest/film/film.txt -fps_mode vfr -c:v libwebp_anim -quality 82 -compression_level 6 -loop 0 docs/images/film.webp
    ```
 
-   Watch it to the end: it has to stop where it began. A lower quality leaves blocks in the dark parts. Who asks
-   for less motion sees `window` in its place.
+   Watch it to the end: it has to stop where it began, and no new tile may flash white. That happens when the PC is
+   busy, so play it again then. A lower quality leaves blocks in the dark parts. Who asks for less motion sees
+   `window` in its place.
 4. A new theme also needs a `swatch-<id>.svg` with its colors, and its place in the README.
 
 The banner is drawn from the icon, the letters in `assets/fonts` and the colors of the theme Blood.
@@ -76,7 +77,7 @@ The banner is drawn from the icon, the letters in `assets/fonts` and the colors 
 | `src/interface` | What the user sees and what each key does |
 | `src/js` | The JavaScript that has to run inside a page. `guest.js` runs in every page, out of the page's reach |
 | `src/selftest` | The end-to-end test |
-| `assets` | Icon, manifest, the letters of the theme Blood, the tour's practice pages, the page of the reader view, licenses |
+| `assets` | Icon, manifest, the letters of the theme Blood, the tour's practice pages, the sites of the film, the page of the reader view, licenses |
 | `tools` | The build and the commands above, in Blood |
 
 In `src/interface`:

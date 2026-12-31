@@ -115,6 +115,10 @@ fn prepare(site: u64, mut v: Visitor, request: str) needs { std.Unsafe, win.Win,
         v.pause = if path.contains("slow") { 500 } else { 50 }
         return
     }
+    if film_file(request, path) is .Some(answer) {
+        v.answer = answer
+        return
+    }
     if path.starts_with("/data/") {
         v.answer = std.bytes.of_str(data_reply(path, request))
         return
