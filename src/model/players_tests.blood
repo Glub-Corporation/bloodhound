@@ -1,0 +1,98 @@
+namespace players
+
+/// A film in the middle of its page, paused, that nobody has started.
+const FILM: Player = Player { n: 1, area: 40_000.0, has_source: true, is_playing: false, is_started: false, is_muted: false }
+fn frame(id: str, all: Vec<Player>) -> Frame { Frame { id: id.clone(), area: 100_000.0, is_top: id == "top", players: all.clone() } }
+fn meant_of(all: Vec<Player>, held: Vec<u64>) -> u64 {
+    if frame("top", all).meant([Held { frame: "top", players: held.clone() }]) is .Some(p) { p.n } else { 0 }
+}
+const BUTTON: Button = Button { n: 1, says: [], at_box: .None, is_shown: true, is_in_bar: false, has_key: false }
+/// The number of the button that is found around a film of 100, or 0.
+fn found(m: Media, boxes: Vec<f64>, buttons: Vec<Button>) -> u64 {
+    let a = Around { id: "top", boxes: boxes.clone(), buttons: buttons.clone() }
+    if a.find(m, .Some(Player { area: 100.0, ..FILM })) is .Some(b) { b.n } else { 0 }
+}
+fn button(n: u64, text: str) -> Button { Button { n, says: [text.clone(), "", ""], ..BUTTON } }
+
+test "the player that is meant is the one that is heard, then the one that was, then the main one" {
+    let small = Player { n: 2, area: 100.0, ..FILM }
+    assert(meant_of([small, FILM], []) == 1)
+    assert(meant_of([FILM, Player { is_started: true, ..small }], []) == 2)
+    assert(meant_of([Player { is_started: true, ..FILM }, small], [2]) == 2)
+    // A film without sound that decorates the page changes nothing about that.
+    let silent = Player { n: 3, is_playing: true, is_started: true, is_muted: true, ..FILM }
+    assert(meant_of([FILM, small, silent], [2]) == 2)
+    assert(meant_of([FILM, small, silent], []) == 3)
+    // One that was paused a while ago is over once another one is heard.
+    assert(meant_of([Player { is_playing: true, is_muted: false, ..silent }, small], [2]) == 3)
+    assert(meant_of([Player { has_source: false, ..FILM }], []) == 0)
+    // Of two that are the same, the first.
+    assert(meant_of([FILM, Player { n: 9, ..FILM }], []) == 1)
+}
+test "the frame that is meant is the one with that player, or the page itself" {
+    let all: Vec<Frame> = [frame("ad", []), frame("top", []), frame("film", [FILM])]
+    assert(meant(all, []) == .Some(2))
+    assert(meant([frame("ad", []), frame("top", [])], []) == .Some(1))
+    assert(meant([frame("ad", [])], []) == .None)
+    assert(meant([], []) == .None)
+    let two: Vec<Frame> = [frame("top", [FILM]), frame("film", [FILM])]
+    assert(meant(two, [Held { frame: "film", players: [1] }]) == .Some(1))
+    // A number of another frame is another player.
+    assert(meant(two, [Held { frame: "gone", players: [1] }]) == .Some(0))
+}
+test "what is held is what was paused last in each frame, as long as it is there" {
+    let on = Player { is_playing: true, ..FILM }
+    let held: Vec<Held> = [Held { frame: "top", players: [1, 8] }, Held { frame: "gone", players: [1] }]
+    assert(hold(held, [frame("top", [FILM]), frame("film", [Player { n: 4, ..on }])]) == [Held { frame: "top", players: [1] }, Held { frame: "film", players: [4] }].to_vec())
+    assert(hold(held, [frame("top", [FILM, Player { n: 2, ..on }, Player { n: 3, ..on }])]) == [Held { frame: "top", players: [2, 3] }].to_vec())
+}
+
+test "the button nearest to the player is pressed" {
+    // The arrow of a list comes first in the page, but it is further away.
+    assert(found(.Next, [120.0, 150.0], [Button { at_box: .Some(1), ..button(1, "Next") }, Button { n: 2, at_box: .Some(0), ..button(1, "Next") }]) == 2)
+    // In the same box, the first.
+    assert(found(.Next, [120.0], [Button { at_box: .Some(0), ..button(1, "Next") }, Button { n: 2, at_box: .Some(0), ..button(1, "Next") }]) == 1)
+    // What is around it is all of the page, so this belongs to something else.
+    assert(found(.Next, [120.0, 301.0, 200.0], [Button { at_box: .Some(2), ..button(1, "Next") }]) == 0)
+    assert(found(.Next, [300.0], [Button { at_box: .Some(0), ..button(1, "Next") }]) == 1)
+}
+test "without one near it, a bar that calls itself a player will do" {
+    assert(found(.Next, [], [button(1, "Next"), Button { n: 2, is_in_bar: true, ..button(1, "Next") }]) == 2)
+    assert(found(.Next, [], [Button { is_in_bar: true, is_shown: false, ..button(1, "Next") }]) == 0)
+    // A player without a size, such as one that is only heard, has nothing near it.
+    let a = Around { id: "top", boxes: [0.0], buttons: [Button { at_box: .Some(0), ..button(1, "Next") }] }
+    assert(a.find(.Next, .Some(Player { area: 0.0, ..FILM })).is_none() && a.find(.Next, .None).is_none())
+}
+test "a hidden button counts only with a key of its own" {
+    let hidden = Button { at_box: .Some(0), is_shown: false, ..button(1, "Next (SHIFT+n)") }
+    assert(found(.Next, [120.0], [hidden.clone()]) == 0)
+    assert(found(.Next, [120.0], [Button { has_key: true, ..hidden.clone() }]) == 1)
+    assert(found(.Next, [120.0], [Button { has_key: true, ..hidden.clone() }, Button { n: 2, at_box: .None, is_shown: true, is_in_bar: true, ..hidden.clone() }]) == 2)
+}
+test "a button does what its name begins with" {
+    for t in ["Next", "NEXT: a song", "Skip next", "skip to next track", "Next (SHIFT+n)"] { assert(says(t, .Next)) }
+    for t in ["Nextdoor", "What is next", "Skip ad", "next_page", "", "Next2"] { assert(!says(t, .Next)) }
+    for t in ["Prev", "Previous", "Skip previous", "Skip back previous", "Skip to previous", "Skip back to previous"] { assert(says(t, .Previous)) }
+    for t in ["Preview", "Skip back", "Back"] { assert(!says(t, .Previous)) }
+    assert(says("Pause (k)", .Pause) && !says("Paused", .Pause) && !says("Play", .Pause))
+    for t in ["Play", "resume", "Play (k)", "Play (Leertaste)", "PLAY (Пробел)"] { assert(says(t, .Play)) }
+    for t in ["Play all", "Play ()", "Play (a very long explanation)", "Play (k) now", "Playlist", "Resume reading"] { assert(!says(t, .Play)) }
+    assert(says("Pause", .Stop) && !says("Stop", .Stop))
+}
+
+test "whatever a page answers can be read" {
+    let said: Vec<std.json.Value> = [js.parse("{\"id\":\"a\",\"isTop\":true,\"area\":9.5,\"players\":[{\"n\":3,\"area\":2,\"hasSource\":true,\"isPlaying\":true,\"isStarted\":true,\"isMuted\":true},null]}"), js.parse("null"), js.parse("[1]"), js.parse("{\"id\":\"b\",\"players\":7}")]
+    let all = read(said)
+    assert(all.len() == 2 && all[0].is_top && all[0].area == 9.5 && all[0].is_playing() && all[0].playing() == [3u64].to_vec())
+    assert(all[0].players[0] == Player { n: 3, area: 2.0, has_source: true, is_playing: true, is_started: true, is_muted: true })
+    assert(all[1] == Frame { id: "b", area: 0.0, is_top: false, players: [] })
+    let around = read_around([js.parse("{\"id\":\"a\",\"boxes\":[4,5.5],\"buttons\":[{\"n\":2,\"box\":1,\"says\":[\"Next\",1],\"isShown\":true},{\"n\":3,\"box\":-1,\"hasKey\":true,\"isInBar\":true}]}"), .Null])
+    assert(around.len() == 1 && around[0].boxes == [4.0f64, 5.5f64].to_vec())
+    assert(around[0].buttons[0] == Button { n: 2, says: ["Next", ""], at_box: .Some(1), is_shown: true, is_in_bar: false, has_key: false })
+    assert(around[0].buttons[1] == Button { n: 3, says: [], at_box: .None, is_shown: false, is_in_bar: true, has_key: true })
+}
+test "what a page said stays a text in what it is told" {
+    let order = Order { id: "a\"b", press: .Some(button(5, "\"]});alert(1)//")), rewind: [1, 2] }
+    assert(write([order]) == "{\"a\\\"b\":{\"press\":5,\"says\":[\"\\\"]});alert(1)//\",\"\",\"\"],\"rewind\":[1,2],\"play\":[]}}")
+    assert(write([Order { id: "x", play: [3] }, Order { id: "y" }]) == "{\"x\":{\"press\":0,\"says\":[],\"rewind\":[],\"play\":[3]},\"y\":{\"press\":0,\"says\":[],\"rewind\":[],\"play\":[]}}")
+}

@@ -60,7 +60,14 @@ pub struct State {
     /// The number that the host gave the view of each page. Downloads say with it where they came from.
     views: std.Map<str, u64> = std.Map.new()
 }
-struct Player { n: u64, task: page_scripts.Task }
+struct Player {
+    n: u64
+    /// What is asked of it now.
+    task: Option<player_task.Task>
+    /// Next and previous wait for the one before, so a fast second press counts too.
+    waiting: Vec<players.Media> = []
+    held: Vec<players.Held> = []
+}
 const NO_PAGE: str = "-"
 
 // ---------- the keyboard ----------

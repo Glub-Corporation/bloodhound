@@ -251,12 +251,14 @@ test "the sound of a page is played, paused and stopped from Page Control" {
     }
     assert(x.page == "trail-1" && x.is_playing && x.url == "https://music.example.com")
     p.asked = []
-    for m in [page_scripts.Media.Previous, .Pause, .Next, .Stop] { control_sound(mut p.s, m) }
+    for m in [players.Media.Previous, .Pause, .Next, .Stop] { control_sound(mut p.s, m) }
     turn(mut p)
     let ran = scripts_of(p)
-    assert(ran.len() == 4 && ran[1].contains("'pause'") && ran[3].contains("'stop'"))
+    assert(ran.len() == 4 && ran[0].contains("listPlayers(false)") && ran[1].contains("listPlayers(true)") && ran[3].contains("listPlayers(true)"))
 }
 /// What pages were asked to run for their players.
+/// A page with one player, which plays.
+const PLAYS: str = "[{\"id\":\"top\",\"isTop\":true,\"area\":100,\"players\":[{\"n\":7,\"area\":10,\"hasSource\":true,\"isPlaying\":true}]}]"
 fn scripts_of(p: Play) -> Vec<str> {
     let out: Vec<str> = []
     for q in p.asked { if q is .Player { page: "trail-1", run, .. } && run.under_reader && run.in_frames { out.push(run.code.clone()) } }
@@ -272,8 +274,8 @@ test "Page Control finds a page that played before it opened" {
     let p = with_page("youtube.com/watch?v=test")
     assert(sound(p.s).is_none())
     presses(mut p, ["T"])
-    assert(scripts_of(p).any({ x => x.contains("probe") }))
-    answer_player(mut p, "[{\"hasMedia\":true,\"isPlaying\":true}]")
+    assert(scripts_of(p).any({ x => x.contains("listPlayers(false)") }))
+    answer_player(mut p, PLAYS)
     let .Some(x) = sound(p.s) else {
         assert(false)
         return
@@ -284,22 +286,67 @@ test "a paused page stays in Page Control, and a stopped one does not" {
     let p = with_page("music.example.com")
     emit(mut p, "trail-1", .Sound(true))
     presses(mut p, ["T"])
-    answer_player(mut p, "[{\"hasMedia\":true,\"isPlaying\":true}]")
+    answer_player(mut p, PLAYS)
     control_sound(mut p.s, .Pause)
     turn(mut p)
-    answer_player(mut p, "[{\"status\":\"paused\"}]")
+    answer_player(mut p, PLAYS)
     assert(sound(p.s) is .Some(x) && !x.is_playing)
     control_sound(mut p.s, .Stop)
     turn(mut p)
-    answer_player(mut p, "[{\"status\":\"stopped\"}]")
+    answer_player(mut p, PLAYS)
+    // Back to the start with it.
+    assert(scripts_of(p).any({ x => x.contains("\"rewind\":[7]") }))
+    answer_player(mut p, "[{\"isPlaying\":false,\"isPressed\":false}]")
     assert(sound(p.s).is_none())
+}
+test "what was paused is what goes on" {
+    let p = with_page("music.example.com")
+    emit(mut p, "trail-1", .Sound(true))
+    control_sound(mut p.s, .Pause)
+    turn(mut p)
+    answer_player(mut p, "[{\"id\":\"top\",\"isTop\":true,\"area\":100,\"players\":[{\"n\":6,\"area\":90,\"hasSource\":true},{\"n\":7,\"area\":10,\"hasSource\":true,\"isPlaying\":true}]}]")
+    // Looking for sound in between changes nothing about it.
+    ask_for_sound(mut p.s)
+    turn(mut p)
+    answer_player(mut p, "[{\"id\":\"top\",\"isTop\":true,\"area\":100,\"players\":[{\"n\":6,\"area\":90,\"hasSource\":true},{\"n\":7,\"area\":10,\"hasSource\":true}]}]")
+    control_sound(mut p.s, .Play)
+    turn(mut p)
+    answer_player(mut p, "[{\"id\":\"top\",\"isTop\":true,\"area\":100,\"players\":[{\"n\":6,\"area\":90,\"hasSource\":true},{\"n\":7,\"area\":10,\"hasSource\":true}]}]")
+    let ran = scripts_of(p)
+    assert(ran[ran.len() - 1].contains("\"play\":[7]"))
+    answer_player(mut p, "[{\"isPlaying\":true,\"isPressed\":false}]")
+    assert(sound(p.s) is .Some(x) && x.is_playing)
+}
+test "a fast second skip waits for the first, and pausing does not" {
+    let p = with_page("music.example.com")
+    emit(mut p, "trail-1", .Sound(true))
+    p.asked = []
+    for m in [players.Media.Next, .Previous] { control_sound(mut p.s, m) }
+    turn(mut p)
+    assert(scripts_of(p).len() == 1)
+    // The first has no button to press. Then it is the turn of the second, which goes back to the start.
+    answer_player(mut p, PLAYS)
+    answer_player(mut p, "[{\"id\":\"top\",\"boxes\":[],\"buttons\":[]}]")
+    assert(corner(p) == "This page has no next button" && scripts_of(p).len() == 3)
+    answer_player(mut p, PLAYS)
+    answer_player(mut p, "[{\"id\":\"top\",\"boxes\":[],\"buttons\":[]}]")
+    assert(scripts_of(p)[4].contains("\"rewind\":[7]"))
+    control_sound(mut p.s, .Next)
+    control_sound(mut p.s, .Pause)
+    turn(mut p)
+    // The one that waited is given up with the rest.
+    let ran = scripts_of(p)
+    assert(ran.len() == 6 && ran[5].contains("listPlayers(true)"))
+    answer_player(mut p, PLAYS)
+    assert(scripts_of(p).len() == 6 && sound(p.s) is .Some(x) && !x.is_playing)
 }
 test "a page without a player says so" {
     let p = with_page("music.example.com")
     emit(mut p, "trail-1", .Sound(true))
     control_sound(mut p.s, .Pause)
     turn(mut p)
-    answer_player(mut p, "[{\"status\":\"unavailable\"}]")
+    answer_player(mut p, "[{\"id\":\"top\",\"isTop\":true,\"players\":[]}]")
+    answer_player(mut p, "[{\"id\":\"top\",\"boxes\":[],\"buttons\":[]}]")
     assert(corner(p) == "Nothing to pause here")
 }
 test "Alt+M mutes the page in use, and tells it once" {

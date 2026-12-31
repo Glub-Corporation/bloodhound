@@ -1,0 +1,176 @@
+/// Which player of a page is meant, and which of its buttons. `media.js` says what there is in each frame and does as it is
+/// told: `player_task` has the steps.
+namespace players
+
+@derive(Copy, Eq)
+pub enum Media { Next, Previous, Play, Pause, Stop }
+
+/// `n` names it for as long as its page is there.
+@derive(Copy, Eq)
+pub struct Player { n: u64, area: f64, has_source: bool, is_playing: bool, is_started: bool, is_muted: bool }
+@derive(Eq)
+pub struct Frame { id: str, area: f64, is_top: bool, players: Vec<Player> }
+/// `at_box` is the first of `Around.boxes` that it is in.
+@derive(Eq)
+pub struct Button { n: u64, says: Vec<str>, at_box: Option<u64>, is_shown: bool, is_in_bar: bool, has_key: bool }
+/// The buttons of a frame. `boxes` is how large everything around its player is, from the inside out.
+@derive(Eq)
+pub struct Around { id: str, boxes: Vec<f64>, buttons: Vec<Button> }
+/// What Bloodhound paused in a frame, to go on with later.
+@derive(Eq)
+pub struct Held { frame: str, players: Vec<u64> }
+
+// ---------- what the frames say ----------
+
+/// A frame that failed says nothing, and is left out.
+pub fn read(all: Vec<std.json.Value>) -> Vec<Frame> {
+    [Frame { id: js.str(v, "id"), area: js.float(v, "area", 0.0), is_top: js.is(v, "isTop", true), players: [read_player(x) for x in items(v, "players")] } for v in all if js.str(v, "id") != ""]
+}
+fn read_player(v: std.json.Value) -> Player {
+    Player { n: js.num(v, "n"), area: js.float(v, "area", 0.0), has_source: js.is(v, "hasSource", true), is_playing: js.is(v, "isPlaying", true)
+        is_started: js.is(v, "isStarted", true), is_muted: js.is(v, "isMuted", true) }
+}
+pub fn read_around(all: Vec<std.json.Value>) -> Vec<Around> {
+    [Around { id: js.str(v, "id"), boxes: [x.as_f64() ?? 0.0 for x in items(v, "boxes")], buttons: [read_button(x) for x in items(v, "buttons")] } for v in all if js.str(v, "id") != ""]
+}
+fn read_button(v: std.json.Value) -> Button {
+    let at = js.int(v, "box")
+    Button { n: js.num(v, "n"), says: [x.as_str() ?? "" for x in items(v, "says")], at_box: if at >= 0 { .Some(at.to_u64()) } else { .None }
+        is_shown: js.is(v, "isShown", true), is_in_bar: js.is(v, "isInBar", true), has_key: js.is(v, "hasKey", true) }
+}
+fn items(v: std.json.Value, key: str) -> Vec<std.json.Value> {
+    let list = js.get(v, key)
+    [list.at(i) ?? .Null for i in 0..list.len()]
+}
+
+// ---------- the player ----------
+
+pub fn Frame.is_playing(f: Frame) -> bool { f.players.any({ p => p.is_playing }) }
+/// Those of them that play.
+pub fn Frame.playing(f: Frame) -> Vec<u64> { [p.n for p in f.players if p.is_playing] }
+/// Those that were paused in it and are still there.
+pub fn Frame.held(f: Frame, held: Vec<Held>) -> Vec<u64> {
+    for h in held { if h.frame == f.id { return [p.n for p in f.players if h.players.contains(p.n)] } }
+    []
+}
+
+/// A page can hold many videos. The one meant is the one that is heard, then the one that was, else the main one.
+fn worth(p: Player, f: Frame, held: Vec<u64>) -> f64 {
+    let out: f64 = 1.0
+    if p.is_playing && !p.is_muted { out += 2000.0 }
+    if held.contains(p.n) { out += 1000.0 }
+    if p.is_playing { out += 500.0 }
+    if p.is_started { out += 100.0 }
+    if !p.is_muted { out += 50.0 }
+    out + std.num.min(40.0, p.area / (if f.area > 0.0 { f.area } else { 1.0 }) * 40.0)
+}
+/// The player that is meant in a frame, and what it is worth.
+fn best(f: Frame, held: Vec<Held>) -> (Option<Player>, f64) {
+    let mine = f.held(held)
+    let found: Option<Player> = .None
+    let most = 0.0
+    for p in f.players {
+        if !p.has_source { continue }
+        let n = worth(p, f, mine)
+        if n > most {
+            most = n
+            found = .Some(p)
+        }
+    }
+    (found, most)
+}
+pub fn Frame.meant(f: Frame, held: Vec<Held>) -> Option<Player> { best(f, held).0 }
+/// The frame with the player that is meant. The page itself when there is none: it can still have buttons.
+pub fn meant(all: Vec<Frame>, held: Vec<Held>) -> Option<u64> {
+    let found: Option<u64> = .None
+    let most = 0.0
+    for i in 0..all.len() {
+        let (player, n) = best(all[i], held)
+        let n = if player.is_some() { n } else if all[i].is_top { 0.5 } else { 0.0 }
+        if n > most {
+            most = n
+            found = .Some(i)
+        }
+    }
+    found
+}
+/// What is held after everything was paused that plays in these frames.
+pub fn hold(held: Vec<Held>, all: Vec<Frame>) -> Vec<Held> {
+    let out: Vec<Held> = []
+    for f in all {
+        let playing = f.playing()
+        let now = if playing.is_empty() { f.held(held) } else { playing }
+        if !now.is_empty() { out.push(Held { frame: f.id.clone(), players: now }) }
+    }
+    out
+}
+
+// ---------- its buttons ----------
+
+/// How much larger than the player its surroundings are at most.
+const NEAR: f64 = 3.0
+
+/// The button that does it: for players that keep their sound out of reach, and for moving between titles.
+pub fn Around.find(a: Around, m: Media, player: Option<Player>) -> Option<Button> {
+    let named = a.buttons.filter { b => b.says.any({ text => says(text, m) }) }
+    let shown = named.filter { b => b.is_shown }
+    // The arrows of a list beside the player say "next" too.
+    if a.nearest(shown, player) is .Some(b) { return .Some(b) }
+    for b in shown { if b.is_in_bar { return .Some(b.clone()) } }
+    // A small player hides the button for lack of room. If it has a key of its own, it still works.
+    a.nearest(named.filter { b => b.has_key }, player)
+}
+fn Around.nearest(a: Around, all: Vec<Button>, player: Option<Player>) -> Option<Button> {
+    let .Some(p) = player else { return .None }
+    if p.area <= 0.0 { return .None }
+    for i in 0..a.boxes.len() {
+        if a.boxes[i] > p.area * NEAR { return .None }
+        for b in all { if b.at_box == .Some(i) { return .Some(b.clone()) } }
+    }
+    .None
+}
+/// How the name of a button begins that does this, in small letters.
+pub fn words(m: Media) -> Vec<str> {
+    match m {
+        .Next => ["next", "skip next", "skip to next"]
+        .Previous => ["prev", "previous", "skip previous", "skip back previous", "skip to previous", "skip back to previous"]
+        .Play => ["play", "resume"]
+        // Bloodhound goes back to the start by itself.
+        .Pause | .Stop => ["pause"]
+    }
+}
+/// Whether the name of a button says that it does this.
+fn says(text: str, m: Media) -> bool {
+    let t = text.lower()
+    words(m).any({ x =>
+        if !t.starts_with(x) { false } else if t.len() == x.len() { true }
+        // "Play all" and "Resume reading" are something else, so there only its key may follow.
+        else if m == .Play { is_key(t[x.len()..t.len()]) }
+        // "Nextdoor" is not "next".
+        else { !is_letter(t.byte(x.len())) }
+    })
+}
+fn is_letter(b: u8) -> bool { b >= 'a' && b <= 'z' || b >= '0' && b <= '9' || b == '_' }
+/// " (k)", as in "Play (k)".
+fn is_key(text: str) -> bool {
+    let count: u64 = 0
+    for _ in text.chars() { count += 1 }
+    text.starts_with(" (") && text.ends_with(")") && count >= 4 && count <= 19
+}
+
+// ---------- what they are told ----------
+
+/// What the frame `id` is to do.
+@derive(Eq)
+pub struct Order { id: str, press: Option<Button> = .None, rewind: Vec<u64> = [], play: Vec<u64> = [] }
+/// As the JSON that `tellPlayers` takes.
+pub fn write(all: Vec<Order>) -> str {
+    let out: Vec<str> = []
+    for o in all {
+        let (press, says): (u64, Vec<str>) = if o.press is .Some(b) { (b.n, b.says.clone()) } else { (0, []) }
+        let what = js.object().num("press", press).raw("says", js.list([js.quote(x) for x in says])).raw("rewind", numbers(o.rewind)).raw("play", numbers(o.play)).end()
+        out.push("${js.quote(o.id)}:$what")
+    }
+    "{${std.text.join(out, ",")}}"
+}
+fn numbers(all: Vec<u64>) -> str { js.list(["$n" for n in all]) }
