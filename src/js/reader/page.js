@@ -121,7 +121,6 @@
   // Not a timer: those never run in a page that has scripts turned off.
   addEventListener('scrollend', () => send({ k: 'place', ...measure() }));
 
-  send({ k: 'hello', top: true });
   // Not sooner: without the stylesheet the text would flash, and the reading place would be wrong.
   addEventListener('load', () => send({ k: 'load' }), { once: true });
 })();

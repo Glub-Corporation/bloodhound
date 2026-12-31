@@ -18,10 +18,17 @@ pub fn start(a: hound.App, page: u32, turn: u64, said: str) needs { std.Unsafe, 
     let _ = win.Win.close_handle(thread)
     hound.edit(a) { mut c => c.articles.push(job) }
 }
+/// The window may just be looking whether it is done.
+fn take(job: u64) -> Job needs { win.Win } {
+    loop {
+        if std.hot.try_box_take<Job>(job) is .Some(j) { return j }
+        win.Win.sleep(1)
+    }
+}
 @c_fn("hound_reader_work")
 pub fn work(job: u64) -> u32 {
     provide { std.Unsafe, win.Win } {
-        let .Some(j) = std.hot.try_box_take<Job>(job) else { return 1 }
+        let j = take(job)
         let answer = js.parse(j.said)
         j.said = ""
         let window = j.window

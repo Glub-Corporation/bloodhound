@@ -261,7 +261,7 @@ pub struct Tree {
 }
 /// The whole page, above its first element.
 pub const TOP: u32 = 1
-/// An ordinary page takes less than a million. This many are about as long as a page may keep somebody waiting.
+/// An ordinary page takes a few million at most. This many are about as long as a page may keep somebody waiting.
 pub const MOST_WORK: u64 = 300_000_000
 /// So many nodes fit in 32 bits with room for all that is added.
 const MOST_NODES: u64 = 4_000_000
@@ -311,6 +311,8 @@ pub fn read(words: Vec<str>, texts: Vec<str>, nodes: str) -> Tree fails { std.Ma
                     let text = number(nodes, mut at)? + 1
                     if a >= t.words.len() || text >= t.texts.len() { fail std.Malformed { at } }
                     t.attributes.push(Attribute { name: t.words[a].attribute, text: text.to_u32() })
+                    // Many elements can share one long text, which is read again for each of them.
+                    let _ = t.works(t.texts[text].len())
                 }
                 let w = t.words[name].tag
                 inside = t.add(inside, Node { kind: .Element, tag: w, is_html: t.words[name].is_html, word: name.to_u32(), from, count: count.to_u32(), ..Node {} })

@@ -46,3 +46,13 @@ test "a page that is made to take for ever is called too long" {
     let said = js.object().str("url", "").str("base", "").str("title", "").raw("words", "[\"html\",\"body\",\"div\"]").raw("texts", js.list([js.quote(TEXT)])).str("nodes", nodes.finish()).end()
     assert(article_of(said) == .TooLong)
 }
+test "and so is one where each element has the same very long name" {
+    // It comes over once, but would be read for each of them.
+    let nodes = std.text.Builder.new()
+    nodes.push_str("4 0 0 4 1 0 ")
+    for _ in 0..2000u64 { nodes.push_str("4 2 1 3 0 1 1 0 ") }
+    nodes.push_str("0 0")
+    let texts = js.list([js.quote("pond ".repeat(200_000)), js.quote(TEXT)])
+    let said = js.object().str("url", "").str("base", "").str("title", "").raw("words", "[\"html\",\"body\",\"p\",\"class\"]").raw("texts", texts).str("nodes", nodes.finish()).end()
+    assert(article_of(said) == .TooLong)
+}
