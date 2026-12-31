@@ -1,0 +1,88 @@
+/// Part of `keyboard`: many letters at once, on links that scroll in a box of their own under a header.
+namespace hound.selftest
+
+const PAGE_MANY: str = r##"<!doctype html><title>Many</title><style>body{margin:0;font:16px/20px sans-serif}#head{position:fixed;z-index:1;left:0;top:0;right:0;height:50px;background:#cdf}#head a{position:absolute;left:40px;top:15px}#box{position:absolute;inset:0;overflow:auto}#in{position:relative;height:3000px}#in a{position:absolute;width:75px}</style>
+            <div id=head><a href='/target?home'>Home</a></div><div id=box><div id=in></div></div><script>
+            for(let i=0;i<300;i++){const a=document.createElement('a');a.href='/target?carp='+i;a.textContent='Carp '+i;a.style.left=40+i%5*110+'px';a.style.top=60+Math.floor(i/5)*30+'px';box.firstChild.append(a)}</script>"##
+
+/// The link each letter stands at, as the page is now, for `LETTERS_KEPT`.
+const LETTERS_NOTED: str = r##"(()=>{window.__of={};const links=[...document.links];for(const m of document.querySelectorAll('[data-hound-hint]')){const b=m.getBoundingClientRect();const a=links.find(a=>{const r=a.getBoundingClientRect();return Math.abs(b.right+2-r.left)<1.5&&Math.abs(b.top+b.bottom-r.top-r.bottom)<3});window.__of[m.dataset.houndHint]=a?a.search:''}return Object.values(window.__of).filter(x=>!x).length})()"##
+/// How many letters still stand at the same link, how many are hidden with theirs under the header, and which are wrong.
+const LETTERS_KEPT: str = r##"(()=>{let at=0,under=0;const wrong=[];for(const m of document.querySelectorAll('[data-hound-hint]')){const a=[...document.links].find(a=>a.search===window.__of[m.dataset.houndHint]);const b=m.getBoundingClientRect(),r=a.getBoundingClientRect();const inHead=head.contains(a);const isShown=b.width>0;if(!inHead&&r.bottom<=50){if(isShown)wrong.push(m.dataset.houndHint);else under++}else if(inHead||r.top>=50){if(isShown&&Math.abs(b.right+2-r.left)<1.5&&Math.abs(b.top+b.bottom-r.top-r.bottom)<3)at++;else wrong.push(m.dataset.houndHint)}}return [at,under,wrong.join()]})()"##
+/// Whether only the letters that start with A are bright.
+const ONLY_A_IS_BRIGHT: str = r##"[...document.querySelectorAll('[data-hound-hint]')].every(m=>getComputedStyle(m).opacity===(m.dataset.houndHint[0]==='A'?'1':'0.25'))"##
+const LETTER_WIDTHS: str = r##"[...document.querySelectorAll('[data-hound-hint]')].map(m=>m.dataset.houndHint+' '+m.getBoundingClientRect().width).join()"##
+
+/// The labels that the page draws wider or narrower than Bloodhound counts on. Some pairs, such as AV, are a little closer.
+fn Test.wrong_widths(t: Test, v: view.View, is_ink: bool) -> Vec<str> needs { std.Unsafe, win.Win, Os } {
+    let out: Vec<str> = []
+    let all = js.parse(t.eval(v, LETTER_WIDTHS)).as_str() ?? ""
+    for x in all.split(",") {
+        let at = x.find(" ") ?? { continue }
+        let wide = std.num.parse_f64(x[at + 1..]) ?? 0.0
+        if std.f64.abs(wide - page_letters.cap_wide(x[0..at], is_ink)) > 2.0 { out.push("$x") }
+    }
+    if all == "" { out.push("no letters") }
+    out
+}
+
+fn Test.letters_on_many_links(mut t: Test) needs { std.Unsafe, win.Win, Os } {
+    let v = t.open("/keyboard/many")
+    t.idle(500)
+    t.key(F)
+    let n = t.letters(v, 26)
+    let astray = t.eval(v, LETTERS_NOTED)
+    t.shot("keyboard-1-many")
+    t.check("more links than letters get two each, and every one stands at its link", n > 26 && astray == "0", "$n $astray")
+    let wrong = t.wrong_widths(v, true)
+    t.check("a letter is as wide as Bloodhound counts on", wrong.is_empty(), seen(wrong))
+    t.key(0x41)
+    t.check("after the first letter the others fade", t.wait(2000) { => t.eval(v, ONLY_A_IS_BRIGHT) == "true" }, "")
+    // The first three rows are under the header then.
+    let _ = t.eval(v, "box.scrollTo({top:95,behavior:'instant'})")
+    let is_kept = t.wait(3000) { => t.eval(v, LETTERS_KEPT).ends_with(",15,\"\"]") }
+    t.shot("keyboard-1-many-scrolled")
+    t.check("letters keep to their links in a box that scrolls, and hide under the header", is_kept, t.eval(v, LETTERS_KEPT))
+    t.check("and what was typed still counts", t.eval(v, ONLY_A_IS_BRIGHT) == "true", "")
+    let _ = t.eval(v, "box.scrollTo({top:0,behavior:'instant'})")
+    let is_back = t.wait(3000) { => t.eval(v, LETTERS_KEPT).ends_with(",0,\"\"]") }
+    t.check("they come back with them", is_back, t.eval(v, LETTERS_KEPT))
+    let link = js.parse(t.eval(v, "window.__of.AM")).as_str() ?? ""
+    let _ = t.eval(v, "box.scrollTo({top:35,behavior:'instant'})")
+    t.idle(300)
+    t.key(0x4D)
+    let asks = t.wait(3000) { => t.asks_side() }
+    t.check("a letter picked after that opens its own link", asks && link != "" && t.waiting_url().ends_with(link), "$link ${t.waiting_url()}")
+    t.key(ESC)
+    t.back_to_normal()
+    // The page is larger then, and so are the letters. All of it is in the pixels of the page.
+    t.hold([VK_SHIFT], 0xBB)
+    t.idle(500)
+    t.key(F)
+    let _ = t.letters(v, 26)
+    t.shot("keyboard-1-many-zoomed")
+    let astray = t.eval(v, LETTERS_NOTED)
+    let factor = zoom_factor(v)
+    t.check("they stand at their links on a larger page too", factor > 1.0 && astray == "0", "$factor $astray")
+    t.key(ESC)
+    t.key(0xBB)
+}
+
+/// The other themes have letters of another kind, and each is as wide as it is.
+fn Test.letters_in_another_theme(mut t: Test) needs { std.Unsafe, win.Win, Os } {
+    let before = t.canvas()
+    let is_open = t.themes_from_settings() && t.go_to_theme("glub")
+    t.key(ENTER)
+    t.idle(500)
+    let v = t.open("/keyboard/many?glub")
+    t.idle(500)
+    t.key(F)
+    let _ = t.letters(v, 26)
+    t.shot("keyboard-12-another-theme")
+    let wrong = t.wrong_widths(v, false)
+    t.check("letters of another theme are as wide as Bloodhound counts on", is_open && t.canvas() != before && wrong.is_empty(), seen(wrong))
+    t.key(ESC)
+    let _ = t.themes_from_settings() && t.go_to_theme("blood")
+    t.key(ENTER)
+    t.idle(300)
+}

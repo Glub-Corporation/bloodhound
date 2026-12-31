@@ -84,6 +84,7 @@ fn keyboard_page(path: str, port: u32) -> str {
         }
         "/keyboard/music" => filled(PAGE_MUSIC, port)
         "/keyboard/video" => PAGE_VIDEO
+        "/keyboard/many" => PAGE_MANY
         "/keyboard/player" => PAGE_PLAYER
         "/keyboard/players" => PAGE_PLAYERS
         _ => ""

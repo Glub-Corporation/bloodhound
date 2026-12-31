@@ -363,7 +363,7 @@ test "Escape leaves the choice of a side" {
 }
 test "tiles are chosen and closed with keys, and closed pages stay in the history" {
     let p = with_page("root.test")
-    p.picks = [link("https://right.test")]
+    p.leads = ["https://right.test"]
     presses(mut p, ["f", "a", "l"])
     assert(here(p) == "https://right.test")
     presses(mut p, ["Alt+h"])
@@ -410,7 +410,7 @@ test "what a key did goes away again" {
 }
 test "each column has rows of its own" {
     let p = with_page("root.test")
-    p.picks = [link("https://below.test"), link("https://right.test")]
+    p.leads = ["https://below.test", "https://right.test"]
     presses(mut p, ["f", "a", "j"])
     assert(here(p) == "https://below.test")
     presses(mut p, ["Alt+k"])
@@ -424,7 +424,7 @@ test "each column has rows of its own" {
 fn near(a: f64, b: f64) -> bool { (a - b).abs() < 0.0001 }
 test "tiles are sized with keys, and Escape leaves full screen after the letters" {
     let p = with_page("root.test")
-    p.picks = [link("https://right.test"), link("https://down.test")]
+    p.leads = ["https://right.test", "https://down.test"]
     presses(mut p, ["f", "a", "l", "Alt+Shift+H"])
     assert(near(place(p, "trail-1")[2], 0.435))
     assert(near(place(p, "trail-2")[0], 0.435) && near(place(p, "trail-2")[2], 0.565))
@@ -453,7 +453,7 @@ test "a page that wants the whole screen gets the whole window" {
 /// Three more pages that open one after the other on this side.
 fn chain(side: str) -> Play {
     let p = with_page("root.test")
-    p.picks = [link("https://one.test"), link("https://two.test"), link("https://three.test")]
+    p.leads = ["https://one.test", "https://two.test", "https://three.test"]
     for _ in 0..3u64 { presses(mut p, ["f", "a", side.clone()]) }
     p
 }

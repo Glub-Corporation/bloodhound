@@ -1,0 +1,307 @@
+/// What `hints.js` tells of a page or one of its frames: the elements that may get a letter, what of them can be seen, and
+/// what a click there reaches. All of it is in the page's own pixels. A page can say what it likes, so nothing here trusts it.
+namespace page_sheet
+
+@derive(Copy, Eq, Show)
+pub struct Box { left: f64, top: f64, right: f64, bottom: f64 }
+pub fn Box.wide(b: Box) -> f64 { b.right - b.left }
+pub fn Box.high(b: Box) -> f64 { b.bottom - b.top }
+/// More than the edges have to lie over each other.
+pub fn Box.overlaps(a: Box, b: Box) -> bool {
+    std.num.min(a.right, b.right) - std.num.max(a.left, b.left) > 5.0 && std.num.min(a.bottom, b.bottom) - std.num.max(a.top, b.top) > 3.0
+}
+
+pub const NONE: u64 = 0xffff_ffff_ffff_ffff
+/// As many things get a letter on a page with all of its frames. Each is compared with the others on the thread of the
+/// window, so a page with any number of them could hold up Bloodhound.
+const MOST: u64 = 2000
+/// The engine reads no page that is deeper than this. A script can still make one, and every way up would take long.
+const DEEPEST: u64 = 512
+/// An element, or one around it. `up` is the number of its parent, which comes before it.
+pub struct Node {
+    up: u64
+    box: Box
+    /// How many are around it.
+    depth: u64 = 0
+    is_see_through: bool = false
+    /// The mouse reaches what is under it.
+    lets_through: bool = false
+    /// The page it leads to, or "".
+    href: str = ""
+}
+@derive(Copy, Eq)
+pub enum Kind { Own, Text, Inside, Picture }
+/// A part of an element that is not cut off.
+pub struct Part {
+    kind: Kind
+    /// The element that it is the box or the text of.
+    of: u64
+    box: Box
+    /// What a click reaches in the middle, at the bottom and at the top, and then perhaps in the corners. `NONE` for nothing.
+    hits: Vec<u64>
+}
+/// What kind of element it is, as far as it matters for typing.
+@derive(Eq)
+pub struct Field { tag: str = "", kind: str = "", is_rich: bool = false, is_read_only: bool = false, is_disabled: bool = false }
+/// A title that a link may lie over.
+pub struct Title { n: u64, parts: Vec<Part> = [] }
+pub struct Thing {
+    n: u64
+    /// It leads on. `Node.href` says where, unless only its page knows.
+    leads: bool = false
+    /// It is made to be pressed. Of any other only the mouse pointer says so.
+    is_sure: bool = false
+    /// The Tab key stops at it.
+    is_stop: bool = false
+    /// It has no background.
+    is_bare: bool = false
+    field: Field = Field {}
+    /// The field that a label is for, or `NONE`, and the kind of it.
+    control: u64 = NONE
+    control_kind: str = ""
+    labels: Vec<u64> = []
+    parts: Vec<Part> = []
+    titles: Vec<Title> = []
+}
+/// Something that has a letter already: what the letter stands for, or nothing when that is gone.
+pub struct Again { label: str, things: Vec<Thing>, title: Option<Title> }
+pub struct Sheet {
+    /// The name of the frame for this one time.
+    id: str = ""
+    /// It is the page itself.
+    is_top: bool = false
+    wide: f64
+    high: f64
+    nodes: Vec<Node>
+    things: Vec<Thing> = []
+    again: Vec<Again> = []
+    /// The frames in it, of which each fades itself.
+    frames: Vec<Title> = []
+}
+
+// ---------- reading it ----------
+
+/// What all frames tell that did answer.
+pub fn read_all(frames: Vec<std.json.Value>) -> Vec<Sheet> {
+    let out: Vec<Sheet> = []
+    let left = MOST
+    for v in frames {
+        let .Some(s) = read(v) else { continue }
+        s.things.truncate(left)
+        left -= s.things.len()
+        out.push(s)
+    }
+    out
+}
+/// Nothing when the frame did not answer.
+fn read(v: std.json.Value) -> Option<Sheet> {
+    if !v.is_object() { return .None }
+    let nodes: Vec<Node> = []
+    if v.get_view("things") is .Some(all) {
+        for i in 0..all.len() { if all.at_view(i) is .Some(x) { nodes.push(read_node(x, nodes)) } }
+    }
+    let count = nodes.len()
+    let things: Vec<Thing> = []
+    let again: Vec<Again> = []
+    if v.get_view("found") is .Some(all) {
+        for i in 0..all.len() {
+            let .Some(x) = all.at_view(i) else { continue }
+            if x.get_view("label") is .Some(label) {
+                let parts = read_things(x, "parts", count)
+                again.push(Again { label: label.as_str() ?? "", things: parts, title: if x.get_view("title") is .Some(t) { read_title(t, count) } else { .None } })
+            } else if read_thing(x, count) is .Some(t) { things.push(t.clone()) }
+        }
+    }
+    .Some(Sheet { id: js.str(v, "id"), is_top: js.is(v, "isTop", true), wide: js.float(v, "wide", 0.0), high: js.float(v, "high", 0.0), nodes, things, again, frames: read_titles(v, "frames", count) })
+}
+fn number(v: std.json.Value, i: u64) -> f64 { if v.at_view(i) is .Some(x) { x.as_f64() ?? 0.0 } else { 0.0 } }
+fn text(v: std.json.Value, i: u64) -> str { if v.at_view(i) is .Some(x) { x.as_str() ?? "" } else { "" } }
+fn flag(v: std.json.Value, i: u64) -> bool { if v.at_view(i) is .Some(x) { x.as_bool() ?? false } else { false } }
+fn read_box(v: std.json.Value, from: u64) -> Box { Box { left: number(v, from), top: number(v, from + 1), right: number(v, from + 2), bottom: number(v, from + 3) } }
+/// The number of a node there is, or `NONE`.
+fn index(v: std.json.Value, count: u64) -> u64 {
+    let n = v.as_u64() ?? NONE
+    if n < count { n } else { NONE }
+}
+fn index_of(v: std.json.Value, key: str, count: u64) -> u64 { if v.get_view(key) is .Some(x) { index(x, count) } else { NONE } }
+fn read_node(v: std.json.Value, before: Vec<Node>) -> Node {
+    let flags = if v.at_view(1) is .Some(x) { x.as_u64() ?? 0 } else { 0 }
+    // Parents come first, so that no way up can go in circles.
+    let up = if v.at_view(0) is .Some(x) { index(x, before.len()) } else { NONE }
+    let depth: u64 = 0
+    if up != NONE { depth = before[up].depth + 1 }
+    if depth > DEEPEST {
+        up = NONE
+        depth = 0
+    }
+    Node { up, depth, box: read_box(v, 3), is_see_through: flags & 1 != 0, lets_through: flags & 2 != 0, href: text(v, 2) }
+}
+fn read_things(v: std.json.Value, key: str, count: u64) -> Vec<Thing> {
+    let out: Vec<Thing> = []
+    let .Some(all) = v.get_view(key) else { return out }
+    for i in 0..all.len() { if all.at_view(i) is .Some(x) { if read_thing(x, count) is .Some(t) { out.push(t.clone()) } } }
+    out
+}
+fn read_thing(v: std.json.Value, count: u64) -> Option<Thing> {
+    let n = index_of(v, "number", count)
+    if n == NONE { return .None }
+    let labels: Vec<u64> = []
+    if v.get_view("labels") is .Some(all) { for i in 0..all.len() { if all.at_view(i) is .Some(x) { labels.push(index(x, count)) } } }
+    .Some(Thing {
+        n
+        leads: js.is(v, "leads", true)
+        is_sure: js.is(v, "isSure", true)
+        is_stop: js.is(v, "isStop", true)
+        is_bare: js.is(v, "isBare", true)
+        field: if v.get_view("kind") is .Some(k) { read_field(k) } else { Field {} }
+        control: index_of(v, "control", count)
+        control_kind: js.str(v, "controlKind")
+        labels
+        parts: read_parts(v, count)
+        titles: read_titles(v, "titles", count)
+    })
+}
+pub fn read_field(v: std.json.Value) -> Field {
+    Field { tag: text(v, 0), kind: text(v, 1), is_rich: flag(v, 2), is_read_only: flag(v, 3), is_disabled: flag(v, 4) }
+}
+fn read_titles(v: std.json.Value, key: str, count: u64) -> Vec<Title> {
+    let out: Vec<Title> = []
+    let .Some(all) = v.get_view(key) else { return out }
+    for i in 0..all.len() { if all.at_view(i) is .Some(x) { if read_title(x, count) is .Some(t) { out.push(t.clone()) } } }
+    out
+}
+fn read_title(v: std.json.Value, count: u64) -> Option<Title> {
+    let n = index_of(v, "number", count)
+    if n == NONE { .None } else { .Some(Title { n, parts: read_parts(v, count) }) }
+}
+fn read_parts(v: std.json.Value, count: u64) -> Vec<Part> {
+    let out: Vec<Part> = []
+    let .Some(all) = v.get_view("boxes") else { return out }
+    for i in 0..all.len() {
+        let .Some(x) = all.at_view(i) else { continue }
+        let kind: Kind = match text(x, 0) {
+            "text" => .Text
+            "box" => .Inside
+            "picture" => .Picture
+            _ => .Own
+        }
+        let hits: Vec<u64> = []
+        for h in 6..x.len() { if x.at_view(h) is .Some(hit) { hits.push(index(hit, count)) } }
+        out.push(Part { kind, of: if x.at_view(1) is .Some(n) { index(n, count) } else { NONE }, box: read_box(x, 2), hits })
+    }
+    out
+}
+
+// ---------- asking it ----------
+
+/// Something that takes typing.
+pub fn Field.is_editable(f: Field) -> bool {
+    if f.is_rich { return true }
+    match f.tag {
+        "TEXTAREA" | "SELECT" => !f.is_disabled
+        "INPUT" => match f.kind {
+            "button" | "checkbox" | "color" | "file" | "hidden" | "image" | "radio" | "range" | "reset" | "submit" => false
+            _ => !f.is_read_only && !f.is_disabled
+        }
+        _ => false
+    }
+}
+/// It draws itself, and has nothing in it.
+pub fn Field.is_input(f: Field) -> bool { f.tag is "INPUT" | "SELECT" | "TEXTAREA" }
+/// The engine knows what to do when it is clicked.
+pub fn Field.is_native(f: Field) -> bool { f.is_input() || f.tag is "A" | "BUTTON" | "SUMMARY" }
+
+pub fn Sheet.is_inside(s: Sheet, n: u64, around: u64) -> bool {
+    let at = n
+    while at != NONE {
+        if at == around { return true }
+        at = s.nodes[at].up
+    }
+    false
+}
+/// Nothing is to be seen of it. `shown` are those that show from now on, because they have a letter.
+pub fn Sheet.is_see_through(s: Sheet, n: u64, shown: Vec<u64>) -> bool {
+    let at = n
+    while at != NONE {
+        if s.nodes[at].is_see_through && !shown.contains(at) { return true }
+        at = s.nodes[at].up
+    }
+    false
+}
+/// Many cards have a link stretched over all of them, on top of the title that leads there too.
+fn Sheet.leads_to_same(s: Sheet, hit: u64, n: u64) -> bool {
+    if s.nodes[n].href == "" { return false }
+    let at = hit
+    while at != NONE {
+        if s.nodes[at].href != "" { return is_same_address(s.nodes[at].href, s.nodes[n].href) }
+        at = s.nodes[at].up
+    }
+    false
+}
+/// A slash at the end of the path makes no difference.
+pub fn is_same_address(a: str, b: str) -> bool { a == b || without_slash(a) == without_slash(b) }
+fn without_slash(href: str) -> str {
+    let end = std.num.min(href.find("?") ?? href.len(), href.find("#") ?? href.len())
+    if end == 0 || href.byte(end - 1) != '/' { return href.clone() }
+    "${href[0..end - 1]}${href[end..]}"
+}
+
+/// Whether a click there would reach the element, and not something that lies over it.
+pub fn Sheet.is_reached(s: Sheet, t: Thing, p: Part) -> bool {
+    // The floating name of a field, or the drawn box over a real one, is the same thing to the reader.
+    let (wider, higher) = if t.field.is_input() { (80.0f64, 48.0f64) } else { (24.0f64, 24.0f64) }
+    let own = s.nodes[t.n].box
+    for i in 0..p.hits.len() {
+        // The bottom and the top are for `uncovered`.
+        if i == 1 || i == 2 { continue }
+        let hit = p.hits[i]
+        if hit == NONE { continue }
+        if s.is_inside(hit, t.n) || s.leads_to_same(hit, t.n) { return true }
+        if s.nodes[t.n].lets_through {
+            if !s.is_see_through(t.n, []) { return true }
+            continue
+        }
+        if s.is_inside(t.n, hit) { continue }
+        if t.labels.any({ l => l != NONE && s.is_inside(hit, l) }) { return true }
+        let shared = s.nodes[hit].up
+        while shared != NONE && !s.is_inside(t.n, shared) { shared = s.nodes[shared].up }
+        if shared == NONE { continue }
+        let around = s.nodes[shared].box
+        if around.wide() <= own.wide() + wider && around.high() <= own.high() + higher { return true }
+    }
+    false
+}
+/// The part of a box that nothing lies over, such as the fixed header of the page.
+pub fn Sheet.uncovered(s: Sheet, n: u64, p: Part) -> Box {
+    if p.hits.len() < 3 { return p.box }
+    let covers = [s.covers(hit, n) for hit in p.hits]
+    if !covers[1] && !covers[2] { return p.box }
+    let b = p.box
+    // One place that can be seen, to go to the edges from.
+    let seen = if !covers[0] { (b.top + b.bottom) / 2.0 } else if !covers[1] { b.bottom - 1.0 } else if !covers[2] { b.top + 1.0 } else { return b }
+    let x = (b.left + b.right) / 2.0
+    if covers[1] { b.bottom = s.edge(p.hits[1], n, x, b.bottom, seen) }
+    if covers[2] { b.top = s.edge(p.hits[2], n, x, b.top, seen) }
+    b
+}
+fn Sheet.covers(s: Sheet, hit: u64, n: u64) -> bool { hit != NONE && !s.is_inside(hit, n) && !s.is_inside(n, hit) }
+/// Where what lies over it ends, on the way from `from` to `seen`. That can be a header around what the click reached.
+fn Sheet.edge(s: Sheet, hit: u64, n: u64, x: f64, from: f64, seen: f64) -> f64 {
+    let is_down = seen > from
+    let out = from
+    let at = hit
+    while at != NONE && !s.is_inside(n, at) {
+        let b = s.nodes[at].box
+        let end = if is_down { b.bottom } else { b.top }
+        let is_over = !s.nodes[at].lets_through && b.left <= x && b.right >= x
+        if is_over && (if is_down { end > out && end <= seen } else { end < out && end >= seen }) { out = end }
+        at = s.nodes[at].up
+    }
+    out
+}
+/// What can be seen in an element: its text and the boxes in it.
+pub fn Sheet.contents(s: Sheet, parts: Vec<Part>, shown: Vec<u64>) -> Vec<Part> { [p.clone() for p in parts if p.kind is .Text | .Inside && !s.is_see_through(p.of, shown)] }
+pub fn Sheet.is_in_view(s: Sheet, n: u64) -> bool {
+    let b = s.nodes[n].box
+    b.wide() > 0.0 && b.high() > 0.0 && b.bottom > 0.0 && b.right > 0.0 && b.top < s.high && b.left < s.wide
+}

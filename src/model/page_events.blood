@@ -27,6 +27,8 @@ pub enum Event {
     Found { text: str, matches: i64, active: i64 }
     /// The mouse went down in it.
     Pressed
+    /// It scrolled or changed its size, and has letters on it.
+    LettersMoved
     ClosedItself
     BecameDownload
 }

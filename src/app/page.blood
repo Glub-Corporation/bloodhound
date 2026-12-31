@@ -336,6 +336,7 @@ fn on_said(a: hound.App, v: view.View, m: std.json.Value, world: World) needs { 
     if a.log != 0 { hound.note(a, .Text("page ${v.id} ${world.session} ${m.encode()}")) }
     match js.str(m, "k") {
         "names" => blocking.style_names(a, v, world, m)
+        "moved" => emit(a, v.id, .LettersMoved)
         "edit" => {
             let on = js.is(m, "v", true)
             view.edit(a, v.id) { mut s =>

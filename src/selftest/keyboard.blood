@@ -136,10 +136,12 @@ pub fn Test.keyboard(mut t: Test) needs { std.Unsafe, win.Win, Os } {
     t.letters_on_a_login()
     t.escape_takes_one_step()
     t.controls_that_wait_for_the_mouse()
+    t.letters_on_many_links()
     t.dialogs_without_a_mouse()
     t.dialogs_and_what_is_around_them()
     t.sound_by_letter()
     t.one_of_several_players()
+    t.letters_in_another_theme()
 }
 
 fn Test.letters_only_where_they_lead(mut t: Test) needs { std.Unsafe, win.Win, Os } {
