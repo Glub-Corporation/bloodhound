@@ -19,7 +19,35 @@ pub fn trim(s: str) -> str {
     }
     if from is .Some(f) { s[f..to].clone() } else { "" }
 }
-/// The same, and with one space wherever there are several, or a line ends.
+pub fn trim_start(s: str) -> str {
+    let i: u64 = 0
+    while i < s.len() {
+        let d = std.text.decode_char(s, i)
+        if !page_tree.is_space(d.c) { break }
+        i += d.len
+    }
+    s[i..].clone()
+}
+/// Without them, and with one space wherever there are several. A single line end stays.
+pub fn squeeze(s: str) -> str {
+    let t = trim(s)
+    let out = std.text.Builder.new()
+    let from: u64 = 0
+    let gap: u64 = 0
+    let i: u64 = 0
+    while i < t.len() {
+        let d = std.text.decode_char(t, i)
+        if page_tree.is_space(d.c) { gap += 1 } else {
+            if gap > 1 { out.push_ascii(' ') } else if gap == 1 { out.push_str(t[from..i]) }
+            out.push_str_range(t, i, d.len)
+            gap = 0
+            from = i + d.len
+        }
+        i += d.len
+    }
+    out.finish()
+}
+/// The same, where a line end becomes a space too.
 pub fn words_of(s: str) -> str {
     let out = std.text.Builder.new()
     let is_gap = false
@@ -34,6 +62,20 @@ pub fn words_of(s: str) -> str {
         i += d.len
     }
     out.finish()
+}
+/// How many words it has for `split(/\s+/)`, which also counts the nothing before and after spaces at the ends.
+pub fn count_words(s: str) -> u64 {
+    let n: u64 = 1
+    let is_gap = false
+    let i: u64 = 0
+    while i < s.len() {
+        let d = std.text.decode_char(s, i)
+        let is_space = page_tree.is_space(d.c)
+        if is_space && !is_gap { n += 1 }
+        is_gap = is_space
+        i += d.len
+    }
+    n
 }
 /// Its start, when it is longer than `most`.
 pub fn cut(s: str, most: u64) -> str {
@@ -68,4 +110,92 @@ pub fn parse_int(s: str) -> Option<f64> {
 pub fn whole_number(s: str, most: u64) -> Option<u64> {
     let n = parse_int(s) ?? return .None
     if n >= 1.0 && n <= most.to_f64() { .Some(n.to_u64()) } else { .None }
+}
+
+/// Whether one of these words is anywhere in it.
+pub fn has_any(s: str, words: [str]) -> bool {
+    for w in words { if s.contains(w) { return true } }
+    false
+}
+/// Whether `c` can be in the middle of a word: `\w`.
+pub fn is_word(c: u8) -> bool { std.text.is_ascii_alnum(c) || c == '_' }
+
+/// The words of a text in small letters, in the order of the alphabet, for `likeness`.
+pub struct Tokens { sorted: Vec<str>, all: Vec<str>, length: u64 }
+pub fn tokens(s: str) -> Tokens {
+    let low = s.lower()
+    let all: Vec<str> = []
+    let from: u64 = 0
+    for i in 0..=low.len() {
+        if i < low.len() && is_word(low.byte(i)) { continue }
+        // Everything between is a letter, so nothing is cut in two.
+        if i > from { all.push(low[from..i].clone()) }
+        from = i + 1
+        while from < low.len() && !low.is_char_boundary(from) { from += 1 }
+    }
+    let length: u64 = 0
+    for w in all { length += w.len() + 1 }
+    let sorted = all.clone()
+    sorted.sort()
+    Tokens { sorted, all, length: if length > 0 { length - 1 } else { 0 } }
+}
+/// How much of `b` is also in `a`, between 0 and 1.
+pub fn likeness(a: Tokens, b: Tokens) -> f64 {
+    if a.all.is_empty() || b.all.is_empty() { return 0.0 }
+    let other: u64 = 0
+    for w in b.all { if (try a.sorted.binary_search(w)).is_err() { other += w.len() + 1 } }
+    if other > 0 { other -= 1 }
+    1.0 - other.to_f64() / b.length.to_f64()
+}
+
+/// Turns what stands for a letter, such as `&amp;` and `&#8217;`, into that letter.
+pub fn unescape(s: str) -> str {
+    if !s.contains("&") { return s.clone() }
+    // `&amp;lt;` is `&lt;` in the end: each look goes on behind what it replaced.
+    replace_entities(replace_entities(s, sign_of), letter_of)
+}
+fn sign_of(body: str) -> str {
+    match body {
+        "quot" => "\""
+        "amp" => "&"
+        "apos" => "'"
+        "lt" => "<"
+        "gt" => ">"
+        _ => ""
+    }
+}
+/// `with` gives "" for what it does not know.
+fn replace_entities(s: str, with: str -> str) -> str {
+    let out = std.text.Builder.new()
+    let at: u64 = 0
+    while at < s.len() {
+        let amp = s.find_from("&", at) ?? s.len()
+        out.push_str(s[at..amp])
+        if amp == s.len() { break }
+        // The longest number that means a letter has seven digits, but zeros can stand before it.
+        let end = amp + 1
+        while end < s.len() && end - amp < 40 && (std.text.is_ascii_alnum(s.byte(end)) || s.byte(end) == '#') { end += 1 }
+        let new = if end < s.len() && s.byte(end) == ';' { with(s[amp + 1..end].clone()) } else { "" }
+        if new == "" {
+            out.push_ascii('&')
+            at = amp + 1
+        } else {
+            out.push_str(new)
+            at = end + 1
+        }
+    }
+    out.finish()
+}
+fn letter_of(body: str) -> str {
+    if !body.starts_with("#") || body.len() < 2 { return "" }
+    let is_hex = body.byte(1) == 'x' || body.byte(1) == 'X'
+    let digits = body[if is_hex { 2 } else { 1 }..]
+    if digits.is_empty() { return "" }
+    let n: u64 = 0
+    for i in 0..digits.len() {
+        let c = std.text.ascii_lower(digits.byte(i))
+        let d: u64 = if std.text.is_ascii_digit(c) { (c - '0').to_u64() } else if is_hex && c >= 'a' && c <= 'f' { (c - 'a').to_u64() + 10 } else { return "" }
+        n = std.num.min(n * (if is_hex { 16 } else { 10 }) + d, 0x11_0000)
+    }
+    if n > 0 && std.text.Char.check(n.to_u32()) is .Some(c) { std.text.from_scalar(c) } else { "\u{fffd}" }
 }

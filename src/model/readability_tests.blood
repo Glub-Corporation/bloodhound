@@ -1,0 +1,88 @@
+namespace readability
+
+const TEXT: str = "Frogs are quiet at noon, and nobody knows why. They sing again once the sun is behind the reeds. By then the herons have gone home, the water is dark, and nothing moves on it but the wind. So the pond has its evening."
+fn long() -> str { TEXT.repeat(3) }
+/// What is found in a page with this body, without the two boxes around it.
+fn found(body: str) -> str {
+    let (t, f) = find(page_tree.page("<html><head></head><body>$body</body></html>"), "Ponds")
+    let .Some(it) = f else { return "none" }
+    assert(t.get(it.content, .Id) == "readability-content" && t.get(t.first(it.content), .Id) == "readability-page-1")
+    page_tree.shown(t, t.first(it.content))
+}
+/// What is left of this beside a long text.
+fn left(markup: str) -> str { found("<div><p>${long()}</p>$markup</div>").replace(long(), "…").replace("<div><p>…</p>", "").replace("</div>", "") }
+fn about(body: str) -> article.Found {
+    let (_, f) = find(page_tree.page("<html dir=\"rtl\" lang=\"he\"><head></head><body>$body</body></html>"), "Ponds")
+    f ?? article.Found { content: 0 }
+}
+
+test "the text is found among menus, comments and what is hidden" {
+    let page = "<div class=\"menu\">Home</div><article><p>${long()}</p><p hidden=\"\">One</p><p is_hidden=\"\">Two</p><p aria-hidden=\"true\">Three</p><div role=\"dialog\" aria-modal=\"true\">Four</div></article><div class=\"comments\"><p>$TEXT</p></div><div role=\"navigation\">Five</div>"
+    assert(found(page) == "<article><p>${long()}</p></article>")
+}
+test "with too little text more is allowed" {
+    // Everything here is named as a comment. Without the second look there would be nothing.
+    assert(found("<div class=\"comment\"><p>$TEXT</p></div>") == "<p>$TEXT</p>")
+    assert(found("") == "none" && found("<div> </div>") == "none")
+}
+test "paragraphs are made of loose text and of several line breaks" {
+    assert(left("<div>One pond.<br> <br>Two <b>ponds</b>. <br></div>") == "<div><p>One pond.</p><p> Two <b>ponds</b>. </p>")
+    let t = page_tree.page("<body>a<br> <br>b <i>c</i><br>d<br><br><div>e</div>f<br><!--x--><br></body>")
+    replace_breaks(mut t, t.first(page_tree.TOP))
+    assert(page_tree.shown(t, t.first(page_tree.TOP)) == "a<p> b <i>c</i><br></br>d</p><p></p><div>e</div>f<br></br><br></br>")
+}
+test "a box in a box is one box, and an empty one is none" {
+    let made = found("<div><div id=\"a\"><section><div class=\"x\"><p>${long()}</p><p>$TEXT</p></div></section></div><div> <br></div><section></section></div>")
+    assert(made == "<div><p>${long()}</p><p>$TEXT</p></div>")
+}
+test "boxes of links, forms and buttons go, and lists of text stay" {
+    assert(left("<div><p><a href=\"/a\">One more pond</a></p><p><a href=\"/b\">And another</a></p></div>") == "")
+    assert(left("<ul><li>One pond is deep.</li><li>Another one is not.</li></ul>") == "<ul><li>One pond is deep.</li><li>Another one is not.</li></ul>")
+    let made = left("<form><input type=\"text\"><button>Send</button></form><button>More</button><iframe src=\"https://ads.example/\"></iframe><aside>Beside</aside><footer>Below</footer>")
+    for gone in ["Send", "More", "iframe", "Beside", "Below"] { assert(!made.contains(gone)) }
+}
+test "only frames with a video of a well-known site stay" {
+    let t = page_tree.page("<iframe src=\"https://www.youtube.com/embed/1\"></iframe><iframe data-x=\"//player.vimeo.com/1\"></iframe><iframe src=\"https://example.com/youtube.com\"></iframe><iframe src=\"youtube.com\"></iframe><iframe src=\"https:///www.YouTube.com\"></iframe>")
+    assert([is_video(t, n) for n in t.elements(page_tree.TOP)] == [true, true, false, false, true].to_vec())
+}
+fn data(table: str) -> bool { is_data(page_tree.page(table), 2) }
+test "tables of data stay whole, and a table with one cell is its text" {
+    let rows = "<tr><td>One</td><td><a href=\"/\">Two</a></td></tr>"
+    assert(left("<table><thead><tr><th>Week</th></tr></thead><tbody>$rows</tbody></table>").contains("<a>Two</a>"))
+    assert(left("<table><tbody><tr><td>A cell that is only there for its looks, with <b>words</b></td></tr></tbody></table>") == "<p>A cell that is only there for its looks, with <b>words</b></p>")
+    assert(data("<table>${rows.repeat(6)}</table>") && !data("<table>${rows.repeat(2)}</table>") && !data("<table role=\"presentation\"><th>x</th></table>"))
+    assert(data("<table><tr rowspan=\"${"9".repeat(400)}\"><td>a</td><td>b</td></tr></table>") && !data("<table></table>") && !data("<table><tr rowspan=\"-5\"><td colspan=\"x\"></td></tr></table>"))
+}
+/// The address of the picture that is made of this.
+fn src(img: str) -> str {
+    let t = page_tree.page("<div>$img</div>")
+    show_lazy_pictures(mut t, page_tree.TOP)
+    let n = t.find(page_tree.TOP, [.Img])
+    article_text.trim("${t.get(n, .Src)} ${t.get(n, .Srcset)}")
+}
+test "pictures that load late are shown" {
+    assert(src("<img data-src=\"a.jpg\">") == "a.jpg" && src("<img data-x=\"a.jpg 640w, b.jpg 2x\">") == "a.jpg 640w, b.jpg 2x")
+    // Some pages leave the address empty until then.
+    assert(src("<img src=\"\" data-src=\"/é.jpg\">") == "/é.jpg" && src("<img src=\"b.gif\" data-src=\"a.jpg\">") == "b.gif" && src("<img class=\"Lazy\" src=\"b.gif\" data-src=\"a.jpg\">") == "a.jpg")
+    assert(src("<img src=\"data:image/gif;base64,R0lGOD\" data-src=\"a.jpg\">") == "a.jpg" && src("<img src=\"data:image/svg+xml;base64,R0lGOD\" data-src=\"a.jpg\">") == "data:image/svg+xml;base64,R0lGOD")
+    assert(src("<img src=\"data:image/gif;base64,R0lGOD\">") == "data:image/gif;base64,R0lGOD" && src("<img style=\"x.jpg\" alt=\"y.jpg\" data-z=\"two words.jpg\">") == "")
+    assert(src("<figure data-src=\"a.jpg\"></figure>") == "a.jpg" && src("<img data-x=\".jpg\">") == "" && src("<img data-x=\"é.jpg \">") == "é.jpg")
+}
+test "the author and the direction come from the page" {
+    let f = about("<div><p class=\"byline\">By <span itemprop=\"name\"> Ann Reed </span></p><p>${long()}</p></div>")
+    assert(f.byline == "Ann Reed" && f.dir == "rtl" && f.lang == "he" && f.title == "Ponds")
+    assert(about("<div dir=\"ltr\"><p>${long()}</p><p>$TEXT</p></div>").dir == "ltr" && about("<div><p class=\"byline\">${long()}</p></div>").byline == "")
+}
+test "links that run a script become text" { assert(left("<p>$TEXT <a href=\"javascript:x()\">one</a> and <a href=\"javascript:x()\"><b>two</b></a></p>") == "<p>$TEXT one and <span><b>two</b></span></p>") }
+test "names are read as the words in them" {
+    for name in ["share", "x share-y", "_share_", "sharedaddy", "a SHARE"] { assert is_to_share(name) }
+    for name in ["shared", "ashare", "shares", "sharedaddyx", ""] { assert !is_to_share(name) }
+    for text in ["Ad", " LOADING… ", "Werbung", "Реклама", "cargando..."] { assert is_only_an_ad(text) }
+    for text in ["Ads", "", "loading.", "Add"] { assert !is_only_an_ad(text) }
+}
+test "a page without a body, or with parts in the wrong places, does not end Bloodhound" {
+    for markup in ["", "text", "<p>x</p>", "<html></html>", "<html><head></head></html>", "<body>$TEXT</body>", "<html hidden=\"\"><body><p>${long()}</p></body></html>", "<html><body hidden=\"\"><p>${long()}</p></body></html>", "<html><frameset>${long()}</frameset></html>", "<svg:svg><svg:body><p>${long()}</p></svg:body></svg:svg>", "<html><body><body><p>${long()}</p></body></body></html>", "<html><body><table><p>${long()}</p></table><tr><td>$TEXT</td></tr></body></html>"] {
+        let (t, _) = find(page_tree.page(markup), "x")
+        assert !t.is_too_much()
+    }
+}

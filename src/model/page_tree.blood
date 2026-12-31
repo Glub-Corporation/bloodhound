@@ -183,6 +183,8 @@ pub fn Length.then(a: Length, b: Length) -> Length {
     let gap: u64 = if a.after + b.before > 0 { 1 } else { 0 }
     Length { all, before: a.before, after: b.after, core: a.core + gap + b.core, commas: a.commas + b.commas, all_commas: a.all_commas + b.all_commas }
 }
+/// What `trim` leaves of it.
+pub fn Length.trimmed(l: Length) -> u64 { l.all - l.before - l.after }
 /// What JavaScript takes for a space.
 pub fn is_space(c: std.text.Char) -> bool { c == 0xFEFF || c != 0x85 && std.text.is_whitespace(c) }
 fn is_other_comma(c: u32) -> bool {
@@ -339,12 +341,15 @@ fn number(s: str, mut at: u64) -> u64 fails { std.Malformed } {
 
 pub fn Tree.parent(t: Tree, n: u32) -> u32 { t.nodes[n].parent }
 pub fn Tree.first(t: Tree, n: u32) -> u32 { t.nodes[n].first }
+pub fn Tree.last(t: Tree, n: u32) -> u32 { t.nodes[n].last }
 /// The one beside it, or none when this page has taken too much work.
 pub fn Tree.next(t: Tree, n: u32) -> u32 { if t.works(1) { t.nodes[n].after } else { 0 } }
 pub fn Tree.is_element(t: Tree, n: u32) -> bool { t.nodes[n].kind == .Element }
 pub fn Tree.is_text(t: Tree, n: u32) -> bool { t.nodes[n].kind == .Text }
 /// The tag of any element, also of a drawing.
 pub fn Tree.any_tag(t: Tree, n: u32) -> Tag { t.nodes[n].tag }
+/// The tag of an element of HTML, and `Other` for the rest.
+pub fn Tree.tag(t: Tree, n: u32) -> Tag { if t.nodes[n].is_html { t.nodes[n].tag } else { .Other } }
 /// The name of an element, or "".
 pub fn Tree.name(t: Tree, n: u32) -> view str { if t.is_element(n) { t.words[t.nodes[n].word].name } else { t.texts[0] } }
 /// The text of a node that is one, or "".
@@ -396,6 +401,16 @@ pub fn Tree.elements(t: Tree, n: u32) -> Vec<u32> {
     }
     out
 }
+/// How many elements are directly in it, but not more than `most`.
+pub fn Tree.count(t: Tree, n: u32, most: u64) -> u64 {
+    let out: u64 = 0
+    let at = t.first_element(n)
+    while at != 0 && out < most {
+        out += 1
+        at = t.next_element(at)
+    }
+    out
+}
 /// Every element inside `root` with one of these tags, in the order of the document.
 pub fn Tree.all(t: Tree, root: u32, tags: [Tag]) -> Vec<u32> {
     let out: Vec<u32> = []
@@ -416,6 +431,11 @@ pub fn Tree.find(t: Tree, root: u32, tags: [Tag]) -> u32 {
     while at != 0 && !(t.is_element(at) && is_one_of(t.nodes[at].tag, tags)) { at = t.follow(at, root) }
     at
 }
+pub fn Tree.is_inside(t: Tree, n: u32, root: u32) -> bool {
+    let at = t.parent(n)
+    while at != 0 && at != root && t.works(1) { at = t.parent(at) }
+    at == root && root != 0
+}
 
 /// How long all of the text in it is.
 pub fn Tree.length(t: Tree, n: u32) -> Length {
@@ -426,6 +446,23 @@ pub fn Tree.length(t: Tree, n: u32) -> Length {
         at = t.follow(at, n)
     }
     out
+}
+/// Whether there is more in it than spaces.
+pub fn Tree.has_text(t: Tree, n: u32) -> bool {
+    let at = n
+    while at != 0 {
+        if t.is_text(at) && t.lengths[t.nodes[at].word].core > 0 { return true }
+        at = t.follow(at, n)
+    }
+    false
+}
+/// Nothing but spaces in this node itself. True for an element.
+pub fn Tree.is_blank(t: Tree, n: u32) -> bool {
+    match t.nodes[n].kind {
+        .Text => t.lengths[t.nodes[n].word].core == 0
+        .Comment => t.nodes[n].word == 0
+        .Nothing | .Document | .Element => true
+    }
 }
 /// All of the text in it.
 pub fn Tree.text(t: Tree, n: u32) -> str {
@@ -467,6 +504,65 @@ fn Tree.add_text(mut t: Tree, parent: u32, text: u32) -> u32 {
     if t.lengths[text].all == 0 { t.lengths[text] = length_of(t.texts[text]) }
     t.add(parent, Node { kind: .Text, word: text, ..Node {} })
 }
+fn Tree.word_for(mut t: Tree, name: str) -> u32 {
+    let i = t.words.find_index({ w => w.is_html && w.name == name }) ?? t.words.len()
+    if i == t.words.len() { t.words.push(word(name)) }
+    i.to_u32()
+}
+/// A new element of HTML that is nowhere yet.
+pub fn Tree.new_element(mut t: Tree, name: str) -> u32 {
+    let w = t.word_for(name)
+    t.add(0, Node { kind: .Element, tag: t.words[w].tag, is_html: true, word: w, ..Node {} })
+}
+/// Makes another element of it, with the same attributes and the same things in it.
+pub fn Tree.rename(mut t: Tree, n: u32, name: str) {
+    if !t.is_element(n) { return }
+    let w = t.word_for(name)
+    t.nodes[n].word = w
+    t.nodes[n].tag = t.words[w].tag
+    t.nodes[n].is_html = true
+}
+pub fn Tree.set(mut t: Tree, n: u32, name: Name, value: str) {
+    if !t.is_element(n) { return }
+    let text = t.texts.len().to_u32()
+    t.texts.push(value.clone())
+    t.lengths.push(Length {})
+    t.put(n, Attribute { name, text })
+}
+fn Tree.put(mut t: Tree, n: u32, a: Attribute) {
+    let i = t.find_attribute(n, a.name) ?? t.attributes(n)
+    t.own_attributes(n)
+    let at = t.nodes[n].from.to_u64() + i
+    if i == t.attributes(n) {
+        t.attributes.push(a)
+        t.nodes[n].count += 1
+    } else { t.attributes[at] = a }
+}
+pub fn Tree.unset(mut t: Tree, n: u32, name: Name) {
+    let .Some(i) = t.find_attribute(n, name) else { return }
+    t.own_attributes(n)
+    let at = t.nodes[n].from.to_u64() + i
+    // The last ones in the list are its own now.
+    let _ = try t.attributes.remove(at)
+    t.nodes[n].count -= 1
+}
+/// Writes its attributes once more, at the end of the list, because a clone reads the same ones.
+fn Tree.own_attributes(mut t: Tree, n: u32) {
+    let from = t.nodes[n].from.to_u64()
+    t.nodes[n].from = t.attributes.len().to_u32()
+    for i in from..from + t.attributes(n) {
+        let a = t.attributes[i]
+        t.attributes.push(a)
+    }
+}
+/// Gives `to` everything that `from` says about itself, in place of what it said.
+pub fn Tree.take_attributes(mut t: Tree, to: u32, from: u32) {
+    for i in 0..t.attributes(from) {
+        let a = t.attributes[t.nodes[from].from.to_u64() + i]
+        // What has no name here is not looked at after this, and there can be several of it.
+        if a.name != .Other && a.name != .Look { t.put(to, a) }
+    }
+}
 
 /// Takes it out of the page. What is in it stays in it.
 pub fn Tree.remove(mut t: Tree, n: u32) {
@@ -488,3 +584,46 @@ pub fn Tree.append(mut t: Tree, parent: u32, n: u32) {
     if last != 0 { t.nodes[last].after = n } else { t.nodes[parent].first = n }
     t.nodes[parent].last = n
 }
+/// Puts `new` where `old` is.
+pub fn Tree.replace(mut t: Tree, old: u32, new: u32) {
+    if old == 0 || new == 0 || old == new { return }
+    t.remove(new)
+    let node = t.nodes[old]
+    if node.parent == 0 { return }
+    t.nodes[new].parent = node.parent
+    t.nodes[new].before = node.before
+    t.nodes[new].after = node.after
+    if node.before != 0 { t.nodes[node.before].after = new } else { t.nodes[node.parent].first = new }
+    if node.after != 0 { t.nodes[node.after].before = new } else { t.nodes[node.parent].last = new }
+    t.nodes[old].parent = 0
+    t.nodes[old].before = 0
+    t.nodes[old].after = 0
+}
+/// Puts everything that is in `from` at the end of `to`.
+pub fn Tree.move_all(mut t: Tree, from: u32, to: u32) {
+    let at = t.first(from)
+    while at != 0 {
+        let after = t.next(at)
+        t.append(to, at)
+        at = after
+    }
+}
+/// A second one of it with everything in it, that is nowhere yet.
+pub fn Tree.clone_of(mut t: Tree, n: u32) -> u32 {
+    let made = t.add(0, alone(t.nodes[n]))
+    // The node before this one, and its clone. The parent of this one is that or is around it.
+    let from = n
+    let to = made
+    let at = t.follow(n, n)
+    while at != 0 {
+        while from != t.parent(at) {
+            from = t.parent(from)
+            to = t.parent(to)
+        }
+        to = t.add(to, alone(t.nodes[at]))
+        from = at
+        at = t.follow(at, n)
+    }
+    made
+}
+fn alone(node: Node) -> Node { Node { parent: 0, first: 0, last: 0, before: 0, after: 0, ..node } }

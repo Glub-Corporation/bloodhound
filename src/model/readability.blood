@@ -1,0 +1,739 @@
+/// Finds the article in a page. This is a changed version of Mozilla's Readability 0.6.0, rewritten in Blood from its
+/// JavaScript, which itself is based on readability.js of Arc90. What Bloodhound changed: it works on the copy of a page in
+/// `page_tree`, it looks only for what the reader view shows, and it never makes markup to read it again. `page_says` is
+/// the other half of it.
+///
+/// Copyright (c) 2010 Arc90 Inc
+///
+/// Licensed under the Apache License, Version 2.0 (the "License"); you may not use this file except in compliance with the
+/// License. You may obtain a copy of the License at http://www.apache.org/licenses/LICENSE-2.0
+///
+/// Unless required by applicable law or agreed to in writing, software distributed under the License is distributed on an
+/// "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the License for the
+/// specific language governing permissions and limitations under the License.
+///
+/// Years of real pages made its rules what they are. So they are kept as they were, also where another would do as well,
+/// and lengths and scores come out as they do in JavaScript.
+namespace readability
+
+/// An article with less text than this is looked for again, with fewer rules.
+const SHORT: u64 = 500
+const TOP_CANDIDATES: u64 = 5
+/// So many others that score nearly as well have to share a parent for that to be the article.
+const SHARED: u64 = 3
+
+const UNLIKELY: [str; 31] = ["-ad-", "ai2html", "banner", "breadcrumbs", "combx", "comment", "community", "cover-wrap", "disqus", "extra", "footer", "gdpr", "header", "legends", "menu", "related", "remark", "replies", "rss", "shoutbox", "sidebar", "skyscraper", "social", "sponsor", "supplemental", "ad-break", "agegate", "pagination", "pager", "popup", "yom-remote"]
+const MAYBE: [str; 7] = ["and", "article", "body", "column", "content", "main", "shadow"]
+const POSITIVE: [str; 13] = ["article", "body", "content", "entry", "hentry", "h-entry", "main", "page", "pagination", "post", "text", "blog", "story"]
+const NEGATIVE: [str; 24] = ["-ad-", "hidden", "banner", "combx", "comment", "com-", "contact", "footer", "gdpr", "masthead", "media", "meta", "outbrain", "promo", "related", "scroll", "share", "shoutbox", "sidebar", "skyscraper", "sponsor", "shopping", "tags", "widget"]
+const BYLINE: [str; 5] = ["byline", "author", "dateline", "writtenby", "p-author"]
+const UNLIKELY_ROLES: [str; 7] = ["menu", "menubar", "complementary", "navigation", "alert", "alertdialog", "dialog"]
+const PICTURE_ENDS: [str; 4] = [".jpg", ".jpeg", ".png", ".webp"]
+/// Said by a box that holds nothing but an advertisement, or that is still loading.
+const AD_WORDS: [str; 10] = ["ad", "advertising", "advertisement", "pub", "publicité", "werb", "werbung", "广告", "реклама", "anuncio"]
+const LOADING_WORDS: [str; 5] = ["loading", "正在加载", "загрузка", "chargement", "cargando"]
+const VIDEO_SITES: [str; 8] = ["dailymotion.com", "youtube.com", "youtube-nocookie.com", "player.vimeo.com", "v.qq.com", "archive.org", "upload.wikimedia.org", "player.twitch.tv"]
+
+fn is_one_of(tag: page_tree.Tag, tags: [page_tree.Tag]) -> bool {
+    for x in tags { if x == tag { return true } }
+    false
+}
+fn is_block(tag: page_tree.Tag) -> bool { is_one_of(tag, [.Blockquote, .Dl, .Div, .Img, .Ol, .P, .Pre, .Table, .Ul]) }
+fn is_scored(tag: page_tree.Tag) -> bool { is_one_of(tag, [.Section, .H2, .H3, .H4, .H5, .H6, .P, .Td, .Pre]) }
+fn is_phrase(tag: page_tree.Tag) -> bool {
+    match tag {
+        .Abbr | .Audio | .B | .Bdo | .Br | .Button | .Cite | .Code | .Data | .Datalist | .Dfn | .Em | .Embed | .I | .Img | .Input | .Kbd | .Label | .Mark | .Math | .Meter | .Noscript | .Object | .Output | .Progress | .Q | .Ruby | .Samp | .Script | .Select | .Small | .Span | .Strong | .Sub | .Sup | .Textarea | .Time | .Var | .Wbr => true
+        _ => false
+    }
+}
+
+struct Attempt { content: u32, length: u64 }
+struct Search {
+    t: page_tree.Tree
+    /// What an element is worth, once it had something to do with a paragraph.
+    scores: Map<u32, f64> = Map.new()
+    data_tables: Set<u32> = Set.new()
+    title: article_text.Tokens
+    byline: str
+    lang: str = ""
+    dir: str = ""
+    // The rules that are left out one after another while too little is found.
+    strips: bool = true
+    weighs: bool = true
+    cleans: bool = true
+    attempts: Vec<Attempt> = []
+}
+
+/// Takes the article out of the page, into an element with nothing around it. `title` is what the page calls itself.
+pub fn find(move page: page_tree.Tree, title: str) -> (page_tree.Tree, Option<article.Found>) {
+    let t = page
+    // A placeholder for a picture that none of its attributes names.
+    for img in t.all(page_tree.TOP, [.Img]) { if !names_picture(t, img) { t.remove(img) } }
+    let said = page_says.about(t, title)
+    for x in t.all(page_tree.TOP, [.Script]) { t.remove(x) }
+    let body = body_of(t)
+    if body == 0 { return (t, .None) }
+    replace_breaks(mut t, body)
+    for x in t.all(page_tree.TOP, [.Font]) { t.rename(x, "span") }
+    let s = Search { t, title: article_text.tokens(said.title), byline: said.byline.clone() }
+    let content = s.grab(body)
+    if content == 0 { return (s.t, .None) }
+    s.drop_script_links(content)
+    s.simplify(content)
+    let found = article.Found { content, title: said.title, byline: s.byline.clone(), dir: s.dir.clone(), lang: s.lang.clone() }
+    (s.t, .Some(found))
+}
+fn body_of(t: page_tree.Tree) -> u32 {
+    let html = t.first_element(page_tree.TOP)
+    let at = t.first_element(html)
+    while at != 0 && !is_one_of(t.tag(at), [.Body, .Frameset]) { at = t.next_element(at) }
+    at
+}
+fn is_picture_name(value: str) -> bool { article_text.has_any(std.text.ascii_lower_str(value), PICTURE_ENDS) }
+fn names_picture(t: page_tree.Tree, n: u32) -> bool {
+    for i in 0..t.attributes(n) {
+        let (name, value) = t.attribute(n, i)
+        if name == .Src || name == .Srcset || name == .DataSrc || name == .DataSrcset || is_picture_name(value) { return true }
+    }
+    false
+}
+
+// ---------- small questions ----------
+
+/// The next element inside `root`. With `skips` it is past everything in `n`.
+fn element_after(t: page_tree.Tree, n: u32, root: u32, skips: bool) -> u32 {
+    let at = if skips { t.skip(n, root) } else { t.follow(n, root) }
+    while at != 0 && !t.is_element(at) { at = t.follow(at, root) }
+    at
+}
+fn remove_and_go_on(mut t: page_tree.Tree, n: u32, root: u32) -> u32 {
+    let at = element_after(t, n, root, true)
+    t.remove(n)
+    at
+}
+/// This node, or the first after it that is an element or says something.
+fn solid(t: page_tree.Tree, n: u32) -> u32 {
+    let at = n
+    while at != 0 && !t.is_element(at) && t.is_blank(at) { at = t.next(at) }
+    at
+}
+fn is_gap(t: page_tree.Tree, n: u32) -> bool { t.is_text(n) && t.is_blank(n) || t.tag(n) == .Br }
+/// Whether it can be a part of a sentence.
+fn is_phrasing(t: page_tree.Tree, n: u32) -> bool {
+    let at = n
+    while at != 0 {
+        if t.is_text(at) || is_phrase(t.tag(at)) { at = t.skip(at, n) } else if is_one_of(t.tag(at), [.A, .Del, .Ins]) { at = t.follow(at, n) } else { return false }
+    }
+    true
+}
+fn are_phrasing(t: page_tree.Tree, parent: u32) -> bool {
+    let at = t.first(parent)
+    while at != 0 {
+        if !is_phrasing(t, at) { return false }
+        at = t.next(at)
+    }
+    true
+}
+/// Whether one element with this tag is all there is in it.
+fn has_only(t: page_tree.Tree, n: u32, tag: page_tree.Tag) -> bool {
+    if t.count(n, 2) != 1 || t.tag(t.first_element(n)) != tag { return false }
+    let at = t.first(n)
+    while at != 0 {
+        // A text that ends in a space counts as nothing here.
+        if t.is_text(at) && t.length(at).core > 0 && t.length(at).after == 0 { return false }
+        at = t.next(at)
+    }
+    true
+}
+fn is_empty(t: page_tree.Tree, n: u32) -> bool {
+    if t.has_text(n) { return false }
+    let children = t.count(n, u64.MAX)
+    children == 0 || children == t.all(n, [.Br, .Hr]).len()
+}
+fn has_block(t: page_tree.Tree, n: u32) -> bool {
+    let at = t.follow(n, n)
+    while at != 0 && !is_block(t.tag(at)) { at = t.follow(at, n) }
+    at != 0
+}
+/// Whether one of the four elements around it has this tag.
+fn is_near(t: page_tree.Tree, n: u32, tag: page_tree.Tag) -> bool {
+    let at = t.parent(n)
+    for _ in 0..4 {
+        if t.tag(at) == tag { return true }
+        at = t.parent(at)
+    }
+    false
+}
+fn ratio(a: u64, b: u64) -> f64 { if b == 0 { 0.0 } else { a.to_f64() / b.to_f64() } }
+/// How much of its text is in links, between 0 and 1. One to a place in the same page counts less.
+fn link_density(t: page_tree.Tree, n: u32) -> f64 {
+    let all = t.length(n).core
+    if all == 0 { return 0.0 }
+    let linked: f64 = 0.0
+    for a in t.all(n, [.A]) {
+        let href = t.get(a, .Href)
+        let weight = if href.len() > 1 && href.byte(0) == '#' && href.byte(1) != '\n' && href.byte(1) != '\r' { 0.3 } else { 1.0 }
+        linked += t.length(a).core.to_f64() * weight
+    }
+    linked / all.to_f64()
+}
+/// How much of its text is in elements with these tags. What is in two of them counts twice.
+fn density_of(t: page_tree.Tree, n: u32, tags: [page_tree.Tag]) -> f64 {
+    let all = t.length(n).core
+    if all == 0 { return 0.0 }
+    let inside: u64 = 0
+    for x in t.all(n, tags) { inside += t.length(x).core }
+    ratio(inside, all)
+}
+fn is_visible(t: page_tree.Tree, n: u32) -> bool { !t.has(n, .IsHidden) && !t.has(n, .Hidden) && (t.get(n, .AriaHidden) != "true" || t.get(n, .Class).contains("fallback-image")) }
+/// Whether its class or its id has one of these in it.
+fn is_named(t: page_tree.Tree, n: u32, words: [str]) -> bool {
+    for name in [page_tree.Name.Class, .Id] { if t.get(n, name) != "" && article_text.has_any(lower(t, n, name), words) { return true } }
+    false
+}
+fn lower(t: page_tree.Tree, n: u32, name: page_tree.Name) -> str {
+    let said = t.get(n, name).to_owned()
+    std.text.ascii_lower_str(said)
+}
+fn is_video(t: page_tree.Tree, n: u32) -> bool {
+    for i in 0..t.attributes(n) {
+        let (_, value) = t.attribute(n, i)
+        let said = value.to_owned()
+        let low = std.text.ascii_lower_str(said)
+        let from: u64 = 0
+        while (try low.find_from("//", from)).ok() is .Some(at) {
+            from = at + 1
+            let site = if low[at + 2..].starts_with("www.") { at + 6 } else { at + 2 }
+            for x in VIDEO_SITES { if low[site..].starts_with(x) { return true } }
+        }
+    }
+    false
+}
+/// "share" as a word of its own, for which `_` is a space too.
+fn is_to_share(name: str) -> bool {
+    let low = std.text.ascii_lower_str(name)
+    let from: u64 = 0
+    while (try low.find_from("share", from)).ok() is .Some(at) {
+        let end = at + "share".len()
+        if (at == 0 || is_edge(low.byte(at - 1))) && (ends_word(low, end) || low[end..].starts_with("daddy") && ends_word(low, end + "daddy".len())) { return true }
+        from = end
+    }
+    false
+}
+fn is_edge(c: u8) -> bool { !article_text.is_word(c) || c == '_' }
+fn ends_word(s: str, at: u64) -> bool { at == s.len() || is_edge(s.byte(at)) }
+
+/// Two or more `<br>` in a row are the end of a paragraph.
+fn replace_breaks(mut t: page_tree.Tree, body: u32) {
+    for br in t.all(body, [.Br]) {
+        let is_replaced = false
+        let next = solid(t, t.next(br))
+        while t.tag(next) == .Br {
+            is_replaced = true
+            let after = t.next(next)
+            t.remove(next)
+            next = solid(t, after)
+        }
+        if !is_replaced || t.parent(br) == 0 { continue }
+        let p = t.new_element("p")
+        t.replace(br, p)
+        next = t.next(p)
+        while next != 0 && is_phrasing(t, next) {
+            if t.tag(next) == .Br && t.tag(solid(t, t.next(next))) == .Br { break }
+            let after = t.next(next)
+            t.append(p, next)
+            next = after
+        }
+        trim_end(mut t, p)
+        if t.tag(t.parent(p)) == .P { t.rename(t.parent(p), "div") }
+    }
+}
+fn trim_end(mut t: page_tree.Tree, n: u32) { while t.last(n) != 0 && is_gap(t, t.last(n)) { t.remove(t.last(n)) } }
+
+// ---------- the search ----------
+
+fn Search.grab(mut s: Search, body: u32) -> u32 {
+    let whole = s.t.clone_of(body)
+    loop {
+        let paragraphs = s.prepare()
+        let candidates = s.score(paragraphs)
+        let (is_made, top) = s.best(candidates, body)
+        let around = s.t.parent(top)
+        let content = s.join(top)
+        s.clean(content)
+        let page = top
+        if !is_made {
+            page = s.t.new_element("div")
+            s.t.move_all(content, page)
+            s.t.append(content, page)
+        }
+        s.t.set(page, .Id, "readability-page-1")
+
+        let length = s.t.length(content).core
+        s.dir = direction(s.t, around, top)
+        if length >= SHORT || s.t.is_too_much() { return content }
+        s.attempts.push(Attempt { content, length })
+        if s.strips { s.strips = false } else if s.weighs { s.weighs = false } else if s.cleans { s.cleans = false } else {
+            // No rule is left to leave out, so it is the longest of them.
+            let best = Attempt { content: 0, length: 0 }
+            for a in s.attempts { if a.length > best.length { best = Attempt { content: a.content, length: a.length } } }
+            return best.content
+        }
+        while s.t.first(body) != 0 { s.t.remove(s.t.first(body)) }
+        let again = s.t.clone_of(whole)
+        s.t.move_all(again, body)
+    }
+}
+/// Which way it is read, as the closest element around it says.
+fn direction(t: page_tree.Tree, around: u32, top: u32) -> str {
+    for n in [around, top] { if t.get(n, .Dir) != "" { return t.get(n, .Dir).to_owned() } }
+    let at = t.parent(around)
+    while at != 0 && t.get(at, .Dir) == "" && t.works(1) { at = t.parent(at) }
+    t.get(at, .Dir).to_owned()
+}
+
+/// Takes out what is surely no part of the article, and makes paragraphs of what is used as one. Returns what to score.
+fn Search.prepare(mut s: Search) -> Vec<u32> {
+    let out: Vec<u32> = []
+    let has_title = false
+    let top = page_tree.TOP
+    let n = s.t.first_element(top)
+    while n != 0 {
+        let tag = s.t.tag(n)
+        if tag == .Html { s.lang = s.t.get(n, .Lang).to_owned() }
+        if !is_visible(s.t, n) || s.t.get(n, .AriaModal) == "true" && s.t.get(n, .Role) == "dialog" || s.takes_byline(n) {
+            n = remove_and_go_on(mut s.t, n, top)
+            continue
+        }
+        if !has_title && s.is_title(n) {
+            has_title = true
+            n = remove_and_go_on(mut s.t, n, top)
+            continue
+        }
+        if s.strips && is_unlikely(s.t, n) || is_one_of(tag, [.Div, .Section, .Header, .H1, .H2, .H3, .H4, .H5, .H6]) && is_empty(s.t, n) {
+            n = remove_and_go_on(mut s.t, n, top)
+            continue
+        }
+        if is_scored(tag) { out.push(n) }
+        if tag == .Div {
+            n = make_paragraphs(mut s.t, n)
+            if s.t.tag(n) == .P { out.push(n) }
+        }
+        n = element_after(s.t, n, top, false)
+    }
+    out
+}
+/// Remembers who wrote it when this element says so.
+fn Search.takes_byline(mut s: Search, n: u32) -> bool {
+    if s.byline != "" || s.t.get(n, .Rel) != "author" && !s.t.get(n, .Itemprop).contains("author") && !is_named(s.t, n, BYLINE) { return false }
+    let length = s.t.length(n).trimmed()
+    if length == 0 || length >= 100 { return false }
+    let name = element_after(s.t, n, n, false)
+    while name != 0 && !s.t.get(name, .Itemprop).contains("name") { name = element_after(s.t, name, n, false) }
+    s.byline = article_text.trim(s.t.text(if name != 0 { name } else { n }))
+    true
+}
+/// Whether it is a heading that says the title of the page once more.
+fn Search.is_title(s: Search, n: u32) -> bool { is_one_of(s.t.tag(n), [.H1, .H2]) && article_text.likeness(s.title, article_text.tokens(s.t.text(n))) > 0.75 }
+fn is_unlikely(t: page_tree.Tree, n: u32) -> bool {
+    if is_named(t, n, UNLIKELY) && !is_named(t, n, MAYBE) && !is_near(t, n, .Table) && !is_near(t, n, .Code) && !is_one_of(t.tag(n), [.Body, .A]) { return true }
+    let role = t.get(n, .Role)
+    for x in UNLIKELY_ROLES { if role == x { return true } }
+    false
+}
+/// Puts the sentences of a `<div>` into paragraphs. Returns what is in its place now.
+fn make_paragraphs(mut t: page_tree.Tree, n: u32) -> u32 {
+    let p: u32 = 0
+    let at = t.first(n)
+    while at != 0 {
+        let after = t.next(at)
+        if is_phrasing(t, at) {
+            if p != 0 { t.append(p, at) } else if !is_gap(t, at) {
+                p = t.new_element("p")
+                t.replace(at, p)
+                t.append(p, at)
+            }
+        } else if p != 0 {
+            trim_end(mut t, p)
+            p = 0
+        }
+        at = after
+    }
+    // Some sites put a `<div>` around every paragraph, and others use it as one.
+    if has_only(t, n, .P) && link_density(t, n) < 0.25 {
+        let only = t.first_element(n)
+        t.replace(n, only)
+        return only
+    }
+    if !has_block(t, n) { t.rename(n, "p") }
+    n
+}
+
+fn Search.weight(s: Search, n: u32) -> f64 {
+    if !s.weighs { return 0.0 }
+    let out: f64 = 0.0
+    for name in [page_tree.Name.Class, .Id] {
+        let low = lower(s.t, n, name)
+        if low == "" { continue }
+        if article_text.has_any(low, NEGATIVE) || low == "hid" || low.ends_with(" hid") || low.contains(" hid ") || low.starts_with("hid ") { out -= 25.0 }
+        if article_text.has_any(low, POSITIVE) { out += 25.0 }
+    }
+    out
+}
+fn Search.first_score(s: Search, n: u32) -> f64 {
+    let base: f64 = match s.t.tag(n) {
+        .Div => 5.0
+        .Pre | .Td | .Blockquote => 3.0
+        .Address | .Ol | .Ul | .Dl | .Dd | .Dt | .Li | .Form => -3.0
+        .H1 | .H2 | .H3 | .H4 | .H5 | .H6 | .Th => -5.0
+        _ => 0.0
+    }
+    base + s.weight(n)
+}
+fn Search.score_of(s: Search, n: u32) -> f64 { s.scores.lookup(n) ?? 0.0 }
+fn Search.add_score(mut s: Search, n: u32) {
+    if s.scores.contains(n) { return }
+    let first = s.first_score(n)
+    s.scores.insert(n, first)
+}
+/// Gives the elements around each paragraph something for its text. Returns them.
+fn Search.score(mut s: Search, paragraphs: Vec<u32>) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for n in paragraphs {
+        if !s.t.is_element(s.t.parent(n)) { continue }
+        let length = s.t.length(n)
+        if length.core < 25 { continue }
+        let score = 2.0 + length.all_commas.to_f64() + std.num.min(length.core / 100, 3).to_f64()
+        let at = s.t.parent(n)
+        for level in 0..5u64 {
+            // The element of the whole page is no candidate.
+            if !s.t.is_element(at) || !s.t.is_element(s.t.parent(at)) { break }
+            if !s.scores.contains(at) {
+                s.add_score(at)
+                out.push(at)
+            }
+            let share: u64 = if level < 2 { level + 1 } else { level * 3 }
+            let was = s.score_of(at)
+            s.scores.insert(at, was + score / share.to_f64())
+            at = s.t.parent(at)
+        }
+    }
+    for n in out {
+        let was = s.score_of(n)
+        let density = link_density(s.t, n)
+        s.scores.insert(n, was * (1.0 - density))
+    }
+    out
+}
+/// Whether an element had to be made for the article, and the one it is in.
+fn Search.best(mut s: Search, candidates: Vec<u32>, body: u32) -> (bool, u32) {
+    let best: Vec<u32> = []
+    for n in candidates {
+        let score = s.score_of(n)
+        let i: u64 = 0
+        while i < best.len() && !(score > s.score_of(best[i])) { i += 1 }
+        if i < TOP_CANDIDATES {
+            let _ = try best.insert(i, n)
+            best.truncate(TOP_CANDIDATES)
+        }
+    }
+    if best.is_empty() || s.t.tag(best[0]) == .Body {
+        let made = s.t.new_element("div")
+        s.t.move_all(body, made)
+        s.t.append(body, made)
+        s.add_score(made)
+        return (true, made)
+    }
+
+    let top = best[0]
+    let score = s.score_of(top)
+    let others = [n for n in best if n != top && s.score_of(n) / score >= 0.75]
+    if others.len() >= SHARED {
+        let at = s.t.parent(top)
+        while s.is_below_body(at) {
+            let n: u64 = 0
+            for x in others { if s.t.is_inside(x, at) { n += 1 } }
+            if n >= SHARED {
+                top = at
+                break
+            }
+            at = s.t.parent(at)
+        }
+    }
+    s.add_score(top)
+
+    // Where the score goes up on the way to the top of the page, there is more of the article in other places.
+    let last = s.score_of(top)
+    let least = last / 3.0
+    let at = s.t.parent(top)
+    while s.is_below_body(at) {
+        if s.scores.contains(at) {
+            let its = s.score_of(at)
+            if its < least { break }
+            if its > last {
+                top = at
+                break
+            }
+            last = its
+        }
+        at = s.t.parent(at)
+    }
+    // Instead of an only child take its parent, which has siblings to look at.
+    at = s.t.parent(top)
+    while s.is_below_body(at) && s.t.count(at, 2) == 1 {
+        top = at
+        at = s.t.parent(at)
+    }
+    s.add_score(top)
+    (false, top)
+}
+fn Search.is_below_body(s: Search, n: u32) -> bool { s.t.is_element(n) && s.t.tag(n) != .Body && s.t.works(1) }
+/// Moves it into an element of its own, with those beside it that look like more of the same.
+fn Search.join(mut s: Search, top: u32) -> u32 {
+    let content = s.t.new_element("div")
+    s.t.set(content, .Id, "readability-content")
+    let score = s.score_of(top)
+    let least = std.f64.max(10.0, score * 0.2)
+    let class = s.t.get(top, .Class).to_owned()
+    let siblings = s.t.elements(s.t.parent(top))
+    for n in siblings {
+        let bonus = if class != "" && s.t.get(n, .Class) == class { score * 0.2 } else { 0.0 }
+        if n != top && !s.belongs(n, least, bonus) { continue }
+        if !is_one_of(s.t.tag(n), [.Div, .Article, .Section, .P, .Ol, .Ul]) { s.t.rename(n, "div") }
+        s.t.append(content, n)
+    }
+    content
+}
+fn Search.belongs(s: Search, n: u32, least: f64, bonus: f64) -> bool {
+    if s.scores.contains(n) && s.score_of(n) + bonus >= least { return true }
+    if s.t.tag(n) != .P { return false }
+    let density = link_density(s.t, n)
+    let length = s.t.length(n).core
+    if length > 80 { return density < 0.25 }
+    if length == 0 || length == 80 || density != 0.0 { return false }
+    let text = article_text.squeeze(s.t.text(n))
+    text.ends_with(".") || text.contains(". ")
+}
+
+// ---------- cleaning ----------
+
+fn Search.clean(mut s: Search, content: u32) {
+    for table in s.t.all(content, [.Table]) { if is_data(s.t, table) { let _ = s.data_tables.insert(table) } }
+    show_lazy_pictures(mut s.t, content)
+    s.clean_suspicious(content, .Form)
+    s.clean_suspicious(content, .Fieldset)
+    remove_all(mut s.t, content, [.Object, .Embed])
+    remove_all(mut s.t, content, [.Footer, .Link, .Aside])
+    for part in s.t.elements(content) {
+        let n = element_after(s.t, part, part, false)
+        while n != 0 {
+            let is_shared = is_to_share(s.t.get(n, .Class)) || is_to_share(s.t.get(n, .Id))
+            n = if is_shared && s.t.length(n).all < SHORT { remove_and_go_on(mut s.t, n, part) } else { element_after(s.t, n, part, false) }
+        }
+    }
+    remove_all(mut s.t, content, [.Iframe])
+    remove_all(mut s.t, content, [.Input, .Textarea, .Select, .Button])
+    for h in s.t.all(content, [.H1, .H2]) { if s.weight(h) < 0.0 { s.t.remove(h) } }
+    s.clean_suspicious(content, .Table)
+    s.clean_suspicious(content, .Ul)
+    s.clean_suspicious(content, .Div)
+    // Only the title is a heading of the first rank.
+    for h in s.t.all(content, [.H1]) { s.t.rename(h, "h2") }
+    for p in s.t.all(content, [.P]) { if !s.t.has_text(p) && s.t.find(p, [.Img, .Embed, .Object, .Iframe]) == 0 { s.t.remove(p) } }
+    for br in s.t.all(content, [.Br]) { if s.t.tag(solid(s.t, s.t.next(br))) == .P { s.t.remove(br) } }
+    for table in s.t.all(content, [.Table]) {
+        let rows = if has_only(s.t, table, .Tbody) { s.t.first_element(table) } else { table }
+        if !has_only(s.t, rows, .Tr) || !has_only(s.t, s.t.first_element(rows), .Td) { continue }
+        let cell = s.t.first_element(s.t.first_element(rows))
+        s.t.rename(cell, if are_phrasing(s.t, cell) { "p" } else { "div" })
+        s.t.replace(table, cell)
+    }
+}
+/// All with these tags, apart from the videos of well-known sites.
+fn remove_all(mut t: page_tree.Tree, content: u32, tags: [page_tree.Tag]) { for n in t.all(content, tags) { if !(is_one_of(t.any_tag(n), [.Object, .Embed, .Iframe]) && is_video(t, n)) { t.remove(n) } } }
+
+/// Whether a table is more than a way to put things beside each other.
+fn is_data(t: page_tree.Tree, table: u32) -> bool {
+    if t.get(table, .Role) == "presentation" || t.get(table, .Datatable) == "0" { return false }
+    if t.get(table, .Summary) != "" || t.first(t.find(table, [.Caption])) != 0 || t.find(table, [.Col, .Colgroup, .Tfoot, .Thead, .Th]) != 0 { return true }
+    if t.find(table, [.Table]) != 0 { return false }
+    // Not whole numbers: a page can say that a cell is as wide as it likes.
+    let rows: f64 = 0.0
+    let columns: f64 = 0.0
+    for tr in t.all(table, [.Tr]) {
+        rows += span(t.get(tr, .Rowspan))
+        let here: f64 = 0.0
+        for td in t.all(tr, [.Td]) { here += span(t.get(td, .Colspan)) }
+        columns = std.f64.max(columns, here)
+    }
+    if columns == 1.0 || rows == 1.0 { return false }
+    rows >= 10.0 || columns > 4.0 || rows * columns > 10.0
+}
+fn span(value: str) -> f64 {
+    let n = article_text.parse_int(value) ?? 1.0
+    if n == 0.0 { 1.0 } else { n }
+}
+fn Search.is_in_data_table(s: Search, n: u32) -> bool {
+    if s.data_tables.is_empty() { return false }
+    let at = s.t.parent(n)
+    while at != 0 && s.t.works(1) {
+        if s.data_tables.contains(at) { return true }
+        at = s.t.parent(at)
+    }
+    false
+}
+
+/// Many pages only name a picture until somebody scrolls to it.
+fn show_lazy_pictures(mut t: page_tree.Tree, content: u32) {
+    for n in t.all(content, [.Img, .Picture, .Figure]) {
+        let is_img = t.tag(n) == .Img
+        if is_img && has_small_placeholder(t, n) { t.unset(n, .Src) }
+        let is_there = is_img && (t.get(n, .Src) != "" || t.get(n, .Srcset) != "" && t.get(n, .Srcset) != "null")
+        if is_there && !lower(t, n, .Class).contains("lazy") { continue }
+        for i in 0..t.attributes(n) {
+            let (name, said) = t.attribute(n, i)
+            // Its looks are of no use here.
+            if name == .Src || name == .Srcset || name == .Alt || name == .Look { continue }
+            let value = said.to_owned()
+            let to = page_tree.Name.Src
+            if offers_sizes(value) { to = .Srcset } else if !is_picture_address(value) { continue }
+            if is_one_of(t.tag(n), [.Img, .Picture]) { t.set(n, to, value) } else if t.tag(n) == .Figure && t.find(n, [.Img, .Picture]) == 0 {
+                let img = t.new_element("img")
+                t.set(img, to, value)
+                t.append(n, img)
+            }
+        }
+    }
+}
+/// A picture of a few bytes in the address itself, while another attribute has the real one.
+fn has_small_placeholder(t: page_tree.Tree, n: u32) -> bool {
+    let said = t.get(n, .Src).to_owned()
+    let src = said.replace("\n", "").replace("\r", "").replace("\t", "")
+    src = article_text.trim(src)
+    if src.len() > 1000 { return false }
+    let start = start_of_data(std.text.ascii_lower_str(src))
+    if start == 0 || src.len() - start >= 133 { return false }
+    for i in 0..t.attributes(n) {
+        let (name, value) = t.attribute(n, i)
+        if name != .Src && name != .Look && is_picture_name(value) { return true }
+    }
+    false
+}
+/// Where the picture itself starts in `data:image/gif;base64,…`. 0 when it is no such address, or a drawing, which can
+/// really be this small.
+fn start_of_data(src: str) -> u64 {
+    if !src.starts_with("data:") { return 0 }
+    let comma = src.find(",") ?? return 0
+    let said = src["data:".len()..comma].clone()
+    let sign = said.find(";") ?? return 0
+    let kind = article_text.trim(said[0..sign].clone())
+    let is_base64 = article_text.trim(said[sign + 1..].clone()) == "base64"
+    if is_base64 && kind != "" && !kind.contains(" ") && kind != "image/svg+xml" { comma + 1 } else { 0 }
+}
+/// One like `pond.jpg 640w`.
+fn offers_sizes(value: str) -> bool {
+    for end in PICTURE_ENDS {
+        let from: u64 = 0
+        while (try value.find_from(end, from)).ok() is .Some(at) {
+            from = at + end.len()
+            let i = from
+            while i < value.len() && page_tree.is_space(std.text.decode_char(value, i).c) { i += std.text.decode_char(value, i).len }
+            if i > from && i < value.len() && std.text.is_ascii_digit(value.byte(i)) { return true }
+        }
+    }
+    false
+}
+fn is_picture_address(value: str) -> bool {
+    let one = article_text.trim(value)
+    if article_text.count_words(one) != 1 { return false }
+    for end in PICTURE_ENDS {
+        // The end of a name, so there has to be a name before it.
+        let at = one.find(end) ?? continue
+        if at > 0 || (try one.find_from(end, end.len())).is_ok() { return true }
+    }
+    false
+}
+
+/// Takes out the elements with this tag that look like anything but text: too many links, pictures, fields or videos.
+fn Search.clean_suspicious(mut s: Search, content: u32, tag: page_tree.Tag) {
+    if !s.cleans { return }
+    let all = s.t.all(content, [tag])
+    // The inner ones first, because what is left in them counts for the outer ones.
+    for i in 0..all.len() {
+        let n = all[all.len() - 1 - i]
+        if s.is_suspicious(n, tag) { s.t.remove(n) }
+    }
+}
+fn Search.is_suspicious(s: Search, n: u32, tag: page_tree.Tag) -> bool {
+    if tag == .Table && s.data_tables.contains(n) || s.is_in_data_table(n) || is_near(s.t, n, .Code) { return false }
+    if !s.data_tables.is_empty() { for x in s.t.all(n, [.Table]) { if s.data_tables.contains(x) { return false } } }
+    let weight = s.weight(n)
+    if weight < 0.0 { return true }
+    let text = s.t.length(n)
+    if text.commas >= 10 { return false }
+
+    let embeds = s.t.all(n, [.Object, .Embed, .Iframe])
+    for x in embeds { if is_video(s.t, x) { return false } }
+    if text.core < 20 && is_only_an_ad(s.t.text(n)) { return true }
+    let is_list = tag == .Ul || density_of(s.t, n, [.Ul, .Ol]) > 0.9
+    let p = s.t.all(n, [.P]).len()
+    let img = s.t.all(n, [.Img]).len()
+    let li = s.t.all(n, [.Li]).len()
+    let links = link_density(s.t, n)
+    let is_in_figure = is_near(s.t, n, .Figure)
+    let is_bad = false
+    if !is_in_figure && img > 1 && ratio(p, img) < 0.5 { is_bad = true }
+    if !is_list && li > p + 100 { is_bad = true }
+    if s.t.all(n, [.Input]).len() > p / 3 { is_bad = true }
+    if !is_list && !is_in_figure && text.core < 25 && (img == 0 || img > 2) && links > 0.0 && density_of(s.t, n, [.H1, .H2, .H3, .H4, .H5, .H6]) < 0.9 { is_bad = true }
+    if !is_list && weight < 25.0 && links > 0.2 || weight >= 25.0 && links > 0.5 { is_bad = true }
+    if embeds.len() == 1 && text.core < 75 || embeds.len() > 1 { is_bad = true }
+    if img == 0 && density_of(s.t, n, [.Span, .Li, .Td, .Blockquote, .Dl, .Div, .Img, .Ol, .P, .Pre, .Table, .Ul]) == 0.0 { is_bad = true }
+    // A plain list with a picture in each line can stay.
+    if !is_bad || !is_list || img != li { return is_bad }
+    for x in s.t.elements(n) { if s.t.count(x, 2) > 1 { return true } }
+    false
+}
+fn is_only_an_ad(text: str) -> bool {
+    let said = article_text.words_of(text).lower()
+    for w in AD_WORDS { if said == w { return true } }
+    for w in LOADING_WORDS { if said == w || said == "$w…" || said == "$w..." { return true } }
+    false
+}
+
+// ---------- afterwards ----------
+
+/// Links that would run a script are only their text.
+fn Search.drop_script_links(mut s: Search, content: u32) {
+    for a in s.t.all(content, [.A]) {
+        if !s.t.get(a, .Href).starts_with("javascript:") { continue }
+        let only = s.t.first(a)
+        if s.t.is_text(only) && s.t.next(only) == 0 {
+            s.t.replace(a, only)
+            continue
+        }
+        let span = s.t.new_element("span")
+        s.t.move_all(a, span)
+        s.t.replace(a, span)
+    }
+}
+/// A box in a box in a box is one box.
+fn Search.simplify(mut s: Search, content: u32) {
+    let n = element_after(s.t, content, content, false)
+    while n != 0 {
+        if is_one_of(s.t.tag(n), [.Div, .Section]) && !s.t.get(n, .Id).starts_with("readability") {
+            if is_empty(s.t, n) {
+                n = remove_and_go_on(mut s.t, n, content)
+                continue
+            }
+            if has_only(s.t, n, .Div) || has_only(s.t, n, .Section) {
+                let only = s.t.first_element(n)
+                s.t.take_attributes(only, n)
+                s.t.replace(n, only)
+                n = only
+                continue
+            }
+        }
+        n = element_after(s.t, n, content, false)
+    }
+}

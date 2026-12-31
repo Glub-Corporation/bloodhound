@@ -5,10 +5,6 @@ struct Copy {
     url: str = ""
     base: str = ""
     title: str = ""
-    byline: str = ""
-    dir: str = ""
-    lang: str = ""
-    headings: Vec<str> = []
     words: Vec<str> = []
     texts: Vec<str> = []
     nodes: str = ""
@@ -23,10 +19,6 @@ fn read(s: str) -> Copy fails { std.json.Bad } {
             "url" => { c.url = p.read_str()? }
             "base" => { c.base = p.read_str()? }
             "title" => { c.title = p.read_str()? }
-            "byline" => { c.byline = p.read_str()? }
-            "dir" => { c.dir = p.read_str()? }
-            "lang" => { c.lang = p.read_str()? }
-            "headings" => { c.headings = strings(mut p)? }
             "words" => { c.words = strings(mut p)? }
             "texts" => { c.texts = strings(mut p)? }
             "nodes" => { c.nodes = p.read_str()? }
@@ -47,6 +39,51 @@ pub fn article_of(said: str) -> article.Outcome {
     if said == "long" { return .TooLong }
     let c = read(said) ?? return .None
     let t = page_tree.read(c.words, c.texts, c.nodes) ?? return .None
-    let content = t.first_element(page_tree.TOP)
-    article.write(mut t, article.Found { content, title: c.title, byline: c.byline, dir: c.dir, lang: c.lang }, article.site(c.url, c.base), c.headings)
+    let headings = [t.text(h) for h in t.all(page_tree.TOP, [.H1])]
+    drop_clutter(mut t)
+    take_shown(mut t)
+    let (page, found) = readability.find(t, c.title)
+    let .Some(f) = found else { return if page.is_too_much() { .TooLong } else { .None } }
+    if f.title == "" { f.title = c.title }
+    article.write(mut page, f, article.site(c.url, c.base), headings)
+}
+
+/// Cookie bars, chat bubbles and the like. An article is longer than this, also in a pop-up.
+const LONGEST_OVERLAY: u64 = 1000
+const LONGEST_AD: u64 = 300
+const AD_NAMES: [str; 6] = ["ad", "ads", "advert", "adverts", "advertisement", "advertisements"]
+/// Whether one of its names is that of an advertisement: "top-ad" is, and "header" is not.
+fn is_ad(name: str) -> bool {
+    let low = std.text.ascii_lower_str(name)
+    let from: u64 = 0
+    for i in 0..=low.len() {
+        if i < low.len() && low.byte(i) != '_' && low.byte(i) != '-' && low.byte(i) > ' ' { continue }
+        for w in AD_NAMES { if low[from..i] == w { return true } }
+        from = i + 1
+    }
+    false
+}
+fn is_clutter(t: page_tree.Tree, n: u32) -> bool {
+    if t.has(n, .IsFixed) { return t.length(n).core < LONGEST_OVERLAY }
+    (is_ad(t.get(n, .Class)) || is_ad(t.get(n, .Id))) && t.length(n).core < LONGEST_AD
+}
+fn drop_clutter(mut t: page_tree.Tree) {
+    // Each is judged by all that is in it, also by what goes itself.
+    let clutter: Vec<u32> = []
+    let root = t.first_element(page_tree.TOP)
+    let at = t.follow(root, root)
+    while at != 0 {
+        if t.is_element(at) && is_clutter(t, at) { clutter.push(at) }
+        at = t.follow(at, root)
+    }
+    for n in clutter { t.remove(n) }
+}
+/// Takes the file of each picture that the page is really showing.
+fn take_shown(mut t: page_tree.Tree) {
+    for n in t.all(page_tree.TOP, [.Img]) {
+        // Something this small is a placeholder for a picture that loads later.
+        if (article_text.whole_number(t.get(n, .ShownWidth), 1_000_000) ?? 0) < 64 { continue }
+        for (from, to) in [(page_tree.Name.ShownSrc, page_tree.Name.Src), (.ShownWidth, .Width), (.ShownHeight, .Height)] { t.set(n, to, t.get(n, from).to_owned()) }
+        t.unset(n, .Srcset)
+    }
 }

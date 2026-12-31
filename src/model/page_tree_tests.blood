@@ -66,18 +66,26 @@ pub fn shown(t: Tree, n: u32) -> str {
 test "a page is read with its names, attributes and texts" {
     let t = page("<div id=\"a\" class=\"x y\"><p>One <b>two</b></p><!-- --><!--x--><svg:a href=\"/b\"></svg:a></div>")
     let div = t.first(TOP)
-    assert(t.any_tag(div) == .Div && t.get(div, .Id) == "a" && t.get(div, .Class) == "x y" && !t.has(div, .Href) && t.get(div, .Href) == "")
+    assert(t.tag(div) == .Div && t.get(div, .Id) == "a" && t.get(div, .Class) == "x y" && !t.has(div, .Href) && t.get(div, .Href) == "")
     assert(shown(t, TOP) == "<div><p>One <b>two</b></p><a></a></div>")
-    let link = t.find(div, [.A])
-    assert(t.any_tag(link) == .A && t.name(link) == "a" && t.get(link, .Href) == "/b")
-    assert(t.text(div) == "One two")
-    assert(t.find(TOP, [.B, .Br]) == t.all(TOP, [.B])[0])
+    let link = t.last(div)
+    assert(t.tag(link) == .Other && t.any_tag(link) == .A && t.name(link) == "a" && t.get(link, .Href) == "/b")
+    assert(t.text(div) == "One two" && t.count(div, 9) == 2 && t.is_blank(t.next(t.first(div))) && !t.is_blank(t.next(t.next(t.first(div)))))
+    assert(t.find(TOP, [.B, .Br]) == t.all(TOP, [.B])[0] && t.is_inside(t.find(TOP, [.B]), div) && !t.is_inside(div, link))
 }
 test "nothing is asked of no node" {
     let t = page("<p>x</p>")
     assert(t.parent(0) == 0 && t.first(0) == 0 && t.next(0) == 0 && t.follow(0, 0) == 0 && t.text(0) == "" && t.name(0) == "" && t.get(0, .Src) == "")
-    assert(t.length(0) == Length {} && t.all(0, [.P]).is_empty() && !t.is_element(0) && t.attributes(0) == 0)
+    assert(t.length(0) == Length {} && t.all(0, [.P]).is_empty() && !t.is_inside(1, 0) && !t.is_element(0) && t.attributes(0) == 0)
     t.remove(0)
+    t.append(0, 2)
+    t.append(2, 0)
+    t.replace(0, 2)
+    t.replace(2, 0)
+    t.set(0, .Id, "x")
+    t.unset(0, .Id)
+    t.rename(0, "p")
+    t.move_all(0, 2)
     assert(shown(t, TOP) == "<p>x</p>")
 }
 test "numbers that do not fit together are no page" {
@@ -94,11 +102,13 @@ test "a page that is very deep or very large does not end Bloodhound" {
     for _ in 0..n { nodes.push_str(" 0") }
     let t = read(["div"], ["deep"], nodes.finish()) ?? new_tree([], 0)
     assert(t.text(TOP) == "deep" && t.length(TOP).core == 4 && t.all(TOP, [.Div]).len() == n && !t.is_too_much())
+    let copy = t.clone_of(t.first(TOP))
+    assert(t.text(copy) == "deep" && t.parent(copy) == 0)
     // Asking the same of every element takes longer than the universe is old. It ends all the same.
     let deep = t.all(TOP, [.Div])
     let sum: u64 = 0
     for x in deep { sum += t.length(x).core }
-    assert(t.is_too_much() && t.follow(TOP, TOP) == 0 && sum < 4 * n)
+    assert(t.is_too_much() && t.follow(TOP, TOP) == 0 && t.next(copy) == 0 && sum < 4 * n)
 }
 test "lengths are those of the whole text, with one space for several" {
     assert(length_of("") == Length {} && length_of(" \n") == Length { all: 2, before: 2 })
@@ -106,6 +116,29 @@ test "lengths are those of the whole text, with one space for several" {
     for (a, b) in [("a ", " b"), ("a", "b"), (" ", " b "), ("a, ", " \u{a0}"), ("", "a"), ("  ", " "), (" a  b ", "c ")] {
         let whole = length_of("$a$b")
         assert(length_of(a).then(length_of(b)) == whole)
-        assert(whole.core == article_text.units(article_text.words_of("$a$b")))
+        assert(whole.core == article_text.units(article_text.words_of("$a$b")) && whole.trimmed() == article_text.units(article_text.trim("$a$b")))
     }
+}
+test "a page changes without its clone, and its clone without the page" {
+    let t = page("<div class=\"a\"><p id=\"b\">One</p><p>Two</p></div>")
+    let div = t.first(TOP)
+    let copy = t.clone_of(div)
+    let p = t.first(div)
+    t.set(p, .Id, "new")
+    t.set(p, .Lang, "en")
+    t.unset(div, .Class)
+    t.rename(div, "section")
+    let twin = t.first(copy)
+    assert(t.get(twin, .Id) == "b" && t.attributes(twin) == 1 && t.get(p, .Id) == "new" && t.get(p, .Lang) == "en")
+    assert(t.get(copy, .Class) == "a" && !t.has(div, .Class) && t.tag(copy) == .Div && t.tag(div) == .Section)
+    t.replace(p, twin)
+    assert(shown(t, TOP) == "<section><p>One</p><p>Two</p></section>" && t.parent(p) == 0 && t.first(copy) == t.last(copy))
+    t.move_all(div, copy)
+    assert(shown(t, copy) == "<p>Two</p><p>One</p><p>Two</p>" && t.first(div) == 0 && t.last(div) == 0)
+    t.remove(t.next(t.first(copy)))
+    t.append(copy, t.first(copy))
+    assert(shown(t, copy) == "<p>Two</p><p>Two</p>")
+    let made = t.new_element("span")
+    t.take_attributes(made, p)
+    assert(t.tag(made) == .Span && t.get(made, .Id) == "new" && t.parent(made) == 0)
 }
