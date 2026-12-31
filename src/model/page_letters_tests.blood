@@ -1,0 +1,205 @@
+namespace page_letters
+
+const PAGE: page_sheet.Box = page_sheet.Box { left: 0.0, top: 0.0, right: 1000.0, bottom: 800.0 }
+fn box(left: f64, top: f64, right: f64, bottom: f64) -> page_sheet.Box { page_sheet.Box { left, top, right, bottom } }
+/// A page with nothing on it but itself, which is node 0.
+fn page() -> page_sheet.Sheet { page_sheet.Sheet { id: "top", is_top: true, wide: PAGE.right, high: PAGE.bottom, nodes: [page_sheet.Node { up: page_sheet.NONE, box: PAGE }] } }
+fn put(mut s: page_sheet.Sheet, up: u64, b: page_sheet.Box, href: str = "") -> u64 {
+    s.nodes.push(page_sheet.Node { up, box: b, href: href.clone() })
+    s.nodes.len() - 1
+}
+/// A part that a click reaches everywhere.
+fn part(kind: page_sheet.Kind, of: u64, b: page_sheet.Box) -> page_sheet.Part { page_sheet.Part { kind, of, box: b, hits: [of, of, of] } }
+fn link(mut s: page_sheet.Sheet, up: u64, b: page_sheet.Box, href: str) -> u64 {
+    let n = put(mut s, up, b, href)
+    s.things.push(page_sheet.Thing { n, leads: true, is_sure: true, field: page_sheet.Field { tag: "A" }, parts: [part(.Own, n, b)] })
+    s.things.len() - 1
+}
+fn press(mut s: page_sheet.Sheet, up: u64, b: page_sheet.Box, tag: str, is_sure: bool = true) -> u64 {
+    let n = put(mut s, up, b)
+    s.things.push(page_sheet.Thing { n, is_sure, field: page_sheet.Field { tag: tag.clone() }, parts: [part(.Own, n, b)] })
+    s.things.len() - 1
+}
+fn found(s: page_sheet.Sheet, is_links: bool) -> Vec<u64> { [t.n for t in find(s, is_links)] }
+fn seen(spot: Spot) -> Seen { Seen { i: 0, spot, wide: 20.0 } }
+fn letters(s: page_sheet.Sheet, is_links: bool) -> Drawn { draw([s.clone()].to_vec(), is_links, true) }
+fn again(s: page_sheet.Sheet, shown: Shown) -> str { draw_again([s.clone()].to_vec(), shown) }
+/// What each letter stands for.
+fn groups(s: page_sheet.Sheet) -> Vec<Vec<u64>> { [[t.n for t in e.things] for e in entries(s, true)] }
+
+test "labels are as short as they can be, and no label starts another" {
+    assert(label_length(0) == 1 && label_length(26) == 1 && label_length(27) == 2 && label_length(676) == 2 && label_length(677) == 3)
+    assert([label(i, 1) for i in 0..3] == ["A", "S", "D"])
+    assert(label(0, 2) == "AA" && label(1, 2) == "AS" && label(26, 2) == "SA" && label(675, 2) == "MM")
+    let all: Vec<str> = [label(i, 2) for i in 0..676]
+    all.sort()
+    for i in 1..all.len() { assert(all[i] != all[i - 1]) }
+}
+test "a label is as wide as its letters" {
+    assert(cap_wide("I", false) == 20.0 && cap_wide("A", true) == 20.0)
+    assert(cap_wide("MW", false) == 36.0 && cap_wide("II", false) == 20.0)
+    assert(cap_wide("MW", true) == cap_wide("II", true) && cap_wide("AAA", true) == 33.0)
+}
+test "the letter stands at the words of a link that is mostly empty" {
+    let s = page()
+    let i = link(mut s, 0, box(100.0, 100.0, 700.0, 180.0), "https://a.test/")
+    assert(find_spot(s, s.things[i]) == .Some(Spot { box: box(100.0, 100.0, 700.0, 180.0) }))
+    let words = put(mut s, 1, box(300.0, 130.0, 400.0, 150.0))
+    s.things[i].parts.push(part(.Text, words, box(300.0, 130.0, 400.0, 150.0)))
+    assert(find_spot(s, s.things[i]) == .Some(Spot { box: box(300.0, 130.0, 400.0, 150.0) }))
+    // Words that are not to be seen do not count.
+    s.nodes[words].is_see_through = true
+    assert(find_spot(s, s.things[i]) == .Some(Spot { box: box(100.0, 100.0, 700.0, 180.0) }))
+    // Text as high as its box is a line of its own.
+    let line = link(mut s, 0, box(100.0, 300.0, 300.0, 320.0), "https://b.test/")
+    let n = s.things[line].n
+    s.things[line].parts.push(part(.Text, n, box(100.0, 301.0, 220.0, 319.0)))
+    assert(find_spot(s, s.things[line]) == .Some(Spot { box: box(100.0, 301.0, 220.0, 319.0), is_line: true }))
+    // Something lies over all of it.
+    let over = put(mut s, 0, PAGE)
+    for p in mut s.things[line].parts { p.hits = [over, over, over] }
+    assert(find_spot(s, s.things[line]) == .None)
+}
+test "a component and the control in it get one letter" {
+    let s = page()
+    let around = press(mut s, 0, box(100.0, 100.0, 200.0, 130.0), "X-BUTTON")
+    let own = put(mut s, s.things[around].n, box(100.0, 100.0, 200.0, 130.0))
+    s.things.push(page_sheet.Thing { n: own, is_sure: true, field: page_sheet.Field { tag: "BUTTON" }, parts: [part(.Own, own, box(100.0, 100.0, 200.0, 130.0))] })
+    assert(found(s, false) == [own])
+    // The small button in a large one is another thing.
+    let small = press(mut s, own, box(180.0, 105.0, 195.0, 125.0), "SPAN")
+    assert(found(s, false) == [own, s.things[small].n])
+    assert(found(s, true).is_empty())
+}
+test "what only shows the pointer gets a letter, unless it is a part of something else" {
+    let s = page()
+    let card = press(mut s, 0, box(100.0, 100.0, 400.0, 200.0), "DIV", false)
+    assert(found(s, false) == [s.things[card].n])
+    let real = press(mut s, s.things[card].n, box(200.0, 110.0, 250.0, 130.0), "BUTTON")
+    let _ = press(mut s, s.things[real].n, box(210.0, 112.0, 220.0, 128.0), "SPAN", false)
+    assert(found(s, false) == [s.things[card].n, s.things[real].n])
+    // With a link in it, the card is that link, and it has a letter under the other key.
+    let _ = link(mut s, s.things[card].n, box(110.0, 150.0, 300.0, 170.0), "https://a.test/")
+    assert(found(s, false) == [s.things[real].n])
+    // A label that shows the pointer is for its field.
+    let q = page()
+    let _ = press(mut q, 0, box(100.0, 100.0, 200.0, 120.0), "LABEL", false)
+    assert(found(q, false).is_empty())
+}
+test "a box that a drawn one hides is pressed by its label" {
+    let s = page()
+    let real = press(mut s, 0, box(100.0, 100.0, 120.0, 120.0), "INPUT")
+    let name = press(mut s, 0, box(130.0, 100.0, 200.0, 120.0), "LABEL", false)
+    s.things[name].control = s.things[real].n
+    s.things[name].control_kind = "checkbox"
+    assert(found(s, false) == [s.things[real].n])
+    s.things[real].parts = []
+    assert(found(s, false) == [s.things[name].n])
+    // The name of a text field is not worth a letter.
+    s.things[name].control_kind = "text"
+    assert(found(s, false).is_empty())
+}
+test "a picture and a name that lead to the same page have one letter" {
+    let s = page()
+    let one = link(mut s, 0, box(100.0, 100.0, 300.0, 200.0), "https://a.test/x")
+    let two = link(mut s, 0, box(100.0, 210.0, 200.0, 230.0), "https://a.test/x/")
+    let other = link(mut s, 0, box(210.0, 210.0, 300.0, 230.0), "https://a.test/y")
+    let far = link(mut s, 0, box(100.0, 600.0, 200.0, 620.0), "https://a.test/x")
+    let n = [t.n for t in s.things]
+    assert(groups(s) == [[n[one], n[two]], [n[other]], [n[far]]])
+    // Only its page knows where these lead, so they are not the same.
+    s.nodes[n[one]].href = ""
+    s.nodes[n[two]].href = ""
+    assert(groups(s).len() == 4)
+}
+test "the letter of a link over a whole card goes to the title under it" {
+    let s = page()
+    let card = put(mut s, 0, box(100.0, 100.0, 500.0, 400.0))
+    let over = link(mut s, card, box(100.0, 100.0, 500.0, 400.0), "https://a.test/x")
+    s.things[over].is_bare = true
+    let title = put(mut s, card, box(120.0, 300.0, 300.0, 330.0))
+    let words = page_sheet.Part { kind: .Text, of: title, box: box(120.0, 300.0, 300.0, 330.0), hits: [s.things[over].n, s.things[over].n, s.things[over].n] }
+    assert(entries(s, true)[0].title.is_none())
+    s.things[over].titles = [page_sheet.Title { n: title, parts: [words] }]
+    let all = entries(s, true)
+    assert(all.len() == 1 && all[0].title is .Some(t) && t.n == title)
+    let drawn = letters(s, true)
+    assert(drawn.frames.contains("\"at\":[$title,98.0,306.0]") && drawn.frames.contains("\"title\":$title"))
+    // The title is a link to the same page itself, so that the one over the card needs no letter.
+    let real = link(mut s, title, box(120.0, 300.0, 300.0, 330.0), "https://a.test/x")
+    assert(groups(s) == [[s.things[real].n]])
+}
+test "a letter stands beside a line, and on the corner of anything larger" {
+    let s = page()
+    let line = Spot { box: box(200.0, 100.0, 300.0, 120.0) }
+    let large = Spot { box: box(200.0, 100.0, 300.0, 160.0) }
+    assert(beside(s, seen(line), []) == box(178.0, 101.0, 198.0, 119.0))
+    assert(beside(s, seen(large), []) == box(188.0, 92.0, 208.0, 110.0))
+    // There is something before it, and then on both sides.
+    let before = Words { i: 1, box: box(100.0, 100.0, 195.0, 120.0) }
+    let after = Words { i: 2, box: box(310.0, 100.0, 400.0, 120.0) }
+    assert(beside(s, seen(line), [before.clone()]) == box(303.0, 101.0, 323.0, 119.0))
+    assert(beside(s, seen(line), [before, after]) == box(188.0, 92.0, 208.0, 110.0))
+    // At the edges of the page, and a dot.
+    assert(beside(s, seen(Spot { box: box(0.0, 0.0, 990.0, 90.0) }), []) == box(1.0, 1.0, 21.0, 19.0))
+    assert(beside(s, seen(Spot { box: box(995.0, 795.0, 1000.0, 900.0) }), []) == box(979.0, 781.0, 999.0, 799.0))
+    assert(beside(s, seen(Spot { box: box(500.0, 300.0, 508.0, 308.0) }), []) == box(494.0, 312.0, 514.0, 330.0))
+}
+test "no letter hides another" {
+    let s = page()
+    let three = [Seen { i, spot: Spot { box: box(200.0, 100.0, 300.0, 160.0) }, wide: 20.0 } for i in 0..3u64]
+    let all = places(s, three, [])
+    assert([b.top for b in all] == [92.0, 113.0, 134.0])
+}
+test "what waits for the mouse shows with its letter" {
+    let s = page()
+    let row = put(mut s, 0, box(100.0, 100.0, 300.0, 200.0))
+    s.nodes[row].is_see_through = true
+    let i = press(mut s, row, box(110.0, 110.0, 200.0, 150.0), "BUTTON")
+    assert(letters(s, false).frames.contains("\"reveal\":[$row]"))
+    // What cannot be clicked either is closed.
+    s.nodes[s.things[i].n].lets_through = true
+    assert(!letters(s, false).frames.contains("\"reveal\":[$row]"))
+}
+test "the bar goes to where it covers the fewest letters" {
+    let s = page()
+    let _ = link(mut s, 0, box(450.0, 760.0, 550.0, 780.0), "https://a.test/")
+    assert(letters(s, true).bar_on_top)
+    let _ = link(mut s, 0, box(450.0, 20.0, 550.0, 40.0), "https://b.test/")
+    assert(!letters(s, true).bar_on_top)
+    // Far from the middle nothing is in its way.
+    let q = page()
+    let _ = link(mut q, 0, box(50.0, 760.0, 90.0, 780.0), "https://a.test/")
+    assert(!letters(q, true).bar_on_top)
+}
+test "a frame on the page stays as bright as it draws itself" {
+    let s = page()
+    let n = put(mut s, 0, box(100.0, 100.0, 500.0, 400.0))
+    s.frames = [page_sheet.Title { n, parts: [part(.Own, n, box(100.0, 100.0, 500.0, 400.0))] }]
+    assert(letters(s, true).frames.contains("\"lit\":[{\"around\":0,\"boxes\":[[100.0,100.0,500.0,400.0]],\"label\":\"\",\"number\":$n}]"))
+}
+test "letters keep their labels on a page that has moved" {
+    let s = page()
+    let i = press(mut s, 0, box(100.0, 100.0, 200.0, 120.0), "BUTTON")
+    let shown = letters(s, false).shown
+    shown.typed = "A"
+    s.nodes[1].box = box(100.0, 400.0, 200.0, 420.0)
+    s.things[i].parts = [part(.Own, 1, box(100.0, 400.0, 200.0, 420.0))]
+    s.again = [page_sheet.Again { label: "A", things: [s.things[i].clone()], title: .None }]
+    let moved = again(s, shown)
+    assert(moved.contains("\"at\":[1,78.0,401.0]") && moved.contains("\"label\":\"A\"") && moved.contains("\"typed\":\"A\""))
+    // It went under something, or away from the page. It may come back, so the label is still its own.
+    s.again = [page_sheet.Again { label: "A", things: [], title: .None }]
+    let gone = again(s, shown)
+    assert(gone.contains("\"at\":null") && gone.contains("\"label\":\"A\""))
+    // Only what has a letter can be asked for one.
+    s.again = [page_sheet.Again { label: "é", things: [], title: .None }]
+    assert(again(s, shown).contains("\"letters\":[]"))
+}
+test "what is typed is a whole label, the start of some, or nothing" {
+    let field = page_sheet.Field { tag: "A" }
+    let s = Shown { letters: [Letter { label: "AA", href: "https://a.test/", field: field.clone() }, Letter { label: "AS", href: "", field }] }
+    assert(s.look_up("AA") is .One(x) && x.href == "https://a.test/")
+    assert(s.look_up("A") is .Some && s.look_up("") is .Some)
+    assert(s.look_up("S") is .Nothing && s.look_up("AAA") is .Nothing && Shown {}.look_up("") is .Nothing)
+}

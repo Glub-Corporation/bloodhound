@@ -3,7 +3,7 @@ namespace desk
 
 test "W zooms out to the tiles, and Enter goes to the chosen one" {
     let p = with_page("root.test")
-    p.picks = [link("https://right.test")]
+    p.leads = ["https://right.test"]
     presses(mut p, ["Ctrl+2", "f", "a", "l"])
     assert(here(p) == "https://right.test")
     presses(mut p, ["W"])

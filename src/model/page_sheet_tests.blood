@@ -1,0 +1,135 @@
+namespace page_sheet
+
+fn node(up: u64, box: [f64; 4], href: str = "") -> Node { Node { up, box: Box { left: box[0], top: box[1], right: box[2], bottom: box[3] }, href: href.clone() } }
+fn sheet(nodes: Vec<Node>) -> Sheet { Sheet { wide: 1000.0, high: 800.0, nodes: nodes.clone() } }
+/// The whole box of an element, with what a click reaches in the middle, at the bottom and at the top.
+fn part(s: Sheet, n: u64, hits: Vec<u64>) -> Part { Part { kind: .Own, of: n, box: s.nodes[n].box, hits: hits.clone() } }
+
+fn kinds(all: Vec<Part>) -> Vec<Kind> { [p.kind for p in all] }
+fn field(tag: str, kind: str = "") -> Field { Field { tag: tag.clone(), kind: kind.clone() } }
+
+test "what a page tells is read" {
+    let s = read(js.parse("{\"id\":\"x1\",\"isTop\":true,\"wide\":900,\"high\":700,\"things\":[[-1,0,\"\",0,0,900,700],[0,3,\"https://a.test/\",10,20.5,30,40]],\"found\":[{\"number\":1,\"leads\":true,\"isSure\":true,\"isStop\":true,\"isBare\":true,\"kind\":[\"INPUT\",\"radio\",false,true,false],\"control\":0,\"controlKind\":\"radio\",\"labels\":[0],\"boxes\":[[\"own\",1,10,20.5,30,40,1,-1,0],[\"text\",0,1,2,3,4,1,1,1],[\"box\",0,1,2,3,4],[\"picture\",0,1,2,3,4]],\"titles\":[{\"number\":0,\"boxes\":[]}]}],\"frames\":[{\"number\":0,\"boxes\":[]}]}")) ?? Sheet { wide: 0.0, high: 0.0, nodes: [] }
+    assert(s.id == "x1" && s.is_top && s.wide == 900.0 && s.high == 700.0 && s.nodes.len() == 2 && s.frames.len() == 1)
+    assert(s.nodes[0].up == NONE && s.nodes[1].up == 0 && s.nodes[1].href == "https://a.test/")
+    assert(s.nodes[1].is_see_through && s.nodes[1].lets_through && !s.nodes[0].is_see_through)
+    let t: view Thing = s.things[0]
+    assert(t.n == 1 && t.leads && t.is_sure && t.is_stop && t.is_bare && t.control == 0 && t.control_kind == "radio" && t.titles.len() == 1)
+    assert(t.field == Field { tag: "INPUT", kind: "radio", is_read_only: true })
+    assert(kinds(t.parts) == [.Own, .Text, .Inside, .Picture])
+    assert(t.parts[0].box == Box { left: 10.0, top: 20.5, right: 30.0, bottom: 40.0 })
+    assert(t.parts[0].hits == [1, NONE, 0])
+}
+test "what had a letter is read with its label" {
+    let s = read(js.parse("{\"things\":[[-1,0,\"\",0,0,9,9]],\"found\":[{\"label\":\"A\",\"parts\":[{\"number\":0}],\"title\":{\"number\":0,\"boxes\":[]}},{\"label\":\"S\",\"parts\":[],\"title\":null}]}")) ?? Sheet { wide: 0.0, high: 0.0, nodes: [] }
+    assert(s.things.is_empty() && s.again.len() == 2)
+    assert(s.again[0].label == "A" && s.again[0].things.len() == 1 && s.again[0].title.is_some())
+    assert(s.again[1].things.is_empty() && s.again[1].title.is_none())
+}
+test "nonsense from a page breaks nothing" {
+    for said in ["null", "7", "\"x\"", "[]"] { assert(read(js.parse(said)).is_none()) }
+    for said in [
+        "{}"
+        "{\"things\":7,\"found\":\"x\",\"frames\":{}}"
+        "{\"things\":[null,7,[],[\"x\",\"y\",3,null]],\"found\":[null,{},{\"number\":-1},{\"number\":99},{\"number\":1.5}]}"
+        "{\"things\":[[0,0,\"\",0,0,1,1],[5,0,\"\",0,0,1,1],[1,0,\"\",0,0,1,1]],\"found\":[{\"number\":2,\"control\":77,\"labels\":[88,\"x\"],\"kind\":7,\"boxes\":[7,[\"own\",99,0,0,1,1,99,-5,\"x\"]]}]}"
+    ] {
+        let .Some(s) = read(js.parse(said)) else { assert(false) }
+        // Every way up ends, and every number is one that there is.
+        for i in 0..s.nodes.len() { assert(s.nodes[i].up == NONE || s.nodes[i].up < i) }
+        for t in s.things {
+            assert(t.n < s.nodes.len() && t.control == NONE && t.labels.all({ l => l == NONE }))
+            for p in t.parts { assert(p.of == NONE && p.hits.all({ h => h == NONE }) && !s.is_reached(t, p)) }
+        }
+    }
+}
+test "a field is what takes typing" {
+    for tag in ["TEXTAREA", "SELECT", "INPUT"] {
+        assert(field(tag).is_editable() && field(tag).is_input() && field(tag).is_native())
+        assert(!Field { is_disabled: true, ..field(tag) }.is_editable())
+    }
+    for kind in ["", "text", "email", "date", "search"] { assert(field("INPUT", kind).is_editable()) }
+    for kind in ["button", "checkbox", "color", "file", "image", "radio", "range", "reset", "submit"] { assert(!field("INPUT", kind).is_editable()) }
+    assert(!Field { is_read_only: true, ..field("INPUT") }.is_editable())
+    assert(Field { is_rich: true, ..field("DIV") }.is_editable() && !field("DIV").is_editable())
+    assert(field("BUTTON").is_native() && !field("BUTTON").is_input() && !field("DIV").is_native())
+}
+test "a slash at the end of the path makes no difference" {
+    assert(is_same_address("https://a.test/x/", "https://a.test/x"))
+    assert(is_same_address("https://a.test/x/?q=1#y", "https://a.test/x?q=1#y"))
+    assert(!is_same_address("https://a.test/x?q=1/", "https://a.test/x?q=1"))
+    assert(!is_same_address("https://a.test/x", "https://a.test/y"))
+    assert(is_same_address("", ""))
+}
+test "what shows depends on everything around it" {
+    let s = sheet([node(NONE, [0.0, 0.0, 9.0, 9.0]), node(0, [0.0, 0.0, 9.0, 9.0]), node(1, [0.0, 0.0, 9.0, 9.0])])
+    s.nodes[1].is_see_through = true
+    assert(!s.is_see_through(0, []) && s.is_see_through(1, []) && s.is_see_through(2, []))
+    assert(!s.is_see_through(2, [1]))
+    assert(s.is_inside(2, 0) && s.is_inside(2, 2) && !s.is_inside(0, 2) && !s.is_inside(NONE, 0))
+}
+test "a click has to reach the element, or something that is the same thing to a reader" {
+    // A page, a card in it with a link and the same link over the card, a field with its name over it, and a dialog.
+    let s = sheet([
+        node(NONE, [0.0, 0.0, 1000.0, 800.0])
+        node(0, [100.0, 100.0, 400.0, 300.0])
+        node(1, [110.0, 110.0, 300.0, 130.0], "https://a.test/x")
+        node(1, [100.0, 100.0, 400.0, 300.0], "https://a.test/x/")
+        node(2, [110.0, 110.0, 200.0, 130.0])
+        node(0, [500.0, 100.0, 740.0, 140.0])
+        node(5, [510.0, 105.0, 730.0, 135.0])
+        node(5, [512.0, 110.0, 560.0, 126.0])
+        node(0, [0.0, 0.0, 1000.0, 800.0])
+        node(1, [105.0, 200.0, 200.0, 220.0], "https://a.test/other")
+    ])
+    let link = Thing { n: 2, leads: true }
+    let field = Thing { n: 6, field: Field { tag: "INPUT" } }
+    assert(s.is_reached(link, part(s, 2, [2, 2, 2])) && s.is_reached(link, part(s, 2, [4, 4, 4])))
+    assert(s.is_reached(link, part(s, 2, [3, 3, 3])))
+    // Another link, a dialog over everything, and nothing at all.
+    for hit in [9u64, 8, 0, 1, NONE] { assert(!s.is_reached(link, part(s, 2, [hit, hit, hit]))) }
+    // The bottom and the top say nothing, but the corners do.
+    assert(!s.is_reached(link, part(s, 2, [8, 2, 2])) && s.is_reached(link, part(s, 2, [8, 8, 8, 8, 2])))
+    assert(s.is_reached(field, part(s, 6, [7, 7, 7])) && !s.is_reached(field, part(s, 6, [8, 8, 8])))
+    // A label over its own control.
+    assert(!s.is_reached(field, part(s, 6, [9, 9, 9])))
+    field.labels = [9]
+    assert(s.is_reached(field, part(s, 6, [9, 9, 9])))
+}
+test "what lets the mouse through is reached as long as it shows" {
+    let s = sheet([node(NONE, [0.0, 0.0, 1000.0, 800.0]), node(0, [10.0, 10.0, 90.0, 30.0])])
+    s.nodes[1].lets_through = true
+    let t = Thing { n: 1 }
+    assert(s.is_reached(t, part(s, 1, [0, 0, 0])))
+    s.nodes[1].is_see_through = true
+    assert(!s.is_reached(t, part(s, 1, [0, 0, 0])))
+}
+test "a header leaves the rest of what is under it" {
+    // The words in the header are smaller than the header.
+    let s = sheet([
+        node(NONE, [0.0, 0.0, 1000.0, 800.0])
+        node(0, [100.0, 20.0, 300.0, 120.0])
+        node(0, [0.0, 0.0, 1000.0, 60.0])
+        node(2, [150.0, 10.0, 250.0, 30.0])
+        node(0, [0.0, 90.0, 1000.0, 200.0])
+    ])
+    let whole = s.nodes[1].box
+    assert(s.uncovered(1, part(s, 1, [1, 1, 1])) == whole)
+    assert(s.uncovered(1, part(s, 1, [1, 1, 3])) == Box { top: 60.0, ..whole })
+    assert(s.uncovered(1, part(s, 1, [1, 4, 3])) == Box { top: 60.0, bottom: 90.0, ..whole })
+    // The middle is under it too.
+    assert(s.uncovered(1, part(s, 1, [4, 4, 1])) == Box { bottom: 90.0, ..whole })
+    // Nothing is left to go by.
+    assert(s.uncovered(1, part(s, 1, [4, 4, 4])) == whole)
+    assert(s.uncovered(1, Part { hits: [], ..part(s, 1, []) }) == whole)
+}
+test "what is in an element is its text and boxes that show" {
+    let s = sheet([node(NONE, [0.0, 0.0, 9.0, 9.0]), node(0, [0.0, 0.0, 9.0, 9.0])])
+    s.nodes[1].is_see_through = true
+    let b = s.nodes[0].box
+    let parts: Vec<Part> = []
+    for kind in [Kind.Own, Kind.Text, Kind.Inside, Kind.Picture] { parts.push(Part { kind, of: 0, box: b, hits: [] }) }
+    parts.push(Part { kind: .Text, of: 1, box: b, hits: [] })
+    assert(kinds(s.contents(parts, [])) == [.Text, .Inside])
+    assert(s.contents(parts, [1]).len() == 3)
+}

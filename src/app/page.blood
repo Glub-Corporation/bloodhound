@@ -323,6 +323,7 @@ fn on_said(a: hound.App, v: view.View, m: std.json.Value, world: World) needs { 
             blocking.style(a, v, world, m)
         }
         "names" => blocking.style(a, v, world, m)
+        "moved" => emit(a, v.id, .LettersMoved)
         "edit" => {
             let on = js.is(m, "v", true)
             view.edit(a, v.id) { mut s =>
