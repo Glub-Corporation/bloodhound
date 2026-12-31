@@ -1,0 +1,124 @@
+/// The scripts that control the sound and video of a page, one after the other. `players` knows which player and button are
+/// meant.
+namespace player_task
+
+@derive(Copy, Eq)
+pub enum Ask {
+    Control(players.Media)
+    /// Whether the page has a player, and whether it plays.
+    Probe
+}
+@derive(Copy, Eq)
+pub enum Answer {
+    Players { has_media: bool, is_playing: bool }
+    /// Whether the page did what it was told.
+    Did(bool)
+    /// The page did not answer at all.
+    Failed
+}
+pub enum Next { Run(page_scripts.Run), Done(Answer) }
+
+@derive(Copy)
+enum Step { List, Find, Tell }
+pub struct Task {
+    ask: Ask
+    /// What Bloodhound paused in the page before, and after this.
+    held: Vec<players.Held>
+    priv step: Step = .List
+    /// The frames that count: the one with the player that is meant, or all when everything stops.
+    priv frames: Vec<players.Frame> = []
+    /// Something was paused, or could have been.
+    priv is_done: bool = false
+    /// The buttons were asked for.
+    priv has_looked: bool = false
+    /// A frame hangs. The page itself may still work without it.
+    priv is_alone: bool = false
+    /// The script that runs now.
+    priv run: page_scripts.Run
+}
+pub fn new_task(f: page_scripts.Files, ask: Ask, held: Vec<players.Held>) -> Task {
+    // What plays stops with the first script. The player can be in a frame of another site.
+    let run = f.with_media("listPlayers(${ask == .Control(.Pause) || ask == .Control(.Stop)})")
+    Task { ask, held: held.clone(), run }
+}
+/// The script to run now.
+pub fn Task.script(t: Task) -> page_scripts.Run { page_scripts.Run { in_frames: !t.is_alone, ..t.run.clone() } }
+
+/// The page answered. `.None`: the script failed, or a frame is stuck.
+pub fn Task.on_answer(mut t: Task, f: page_scripts.Files, said: Option<std.json.Value>) -> Next {
+    let all: Vec<std.json.Value> = []
+    if said is .Some(v) {
+        if t.is_alone { all.push(v.clone()) } else { for i in 0..v.len() { all.push(v.at(i) ?? .Null) } }
+    } else {
+        // It may well have done what it was told, and a second time would go two titles on.
+        if t.is_alone || t.step is .Tell { return .Done(.Failed) }
+        t.is_alone = true
+        return .Run(t.script())
+    }
+    match t.step {
+        .List => t.on_players(f, players.read(all))
+        .Find => t.on_buttons(f, players.read_around(all))
+        .Tell => t.on_told(f, all)
+    }
+}
+fn Task.go_on(mut t: Task, step: Step, run: page_scripts.Run) -> Next {
+    t.step = step
+    t.run = run.clone()
+    .Run(t.script())
+}
+
+fn Task.on_players(mut t: Task, f: page_scripts.Files, all: Vec<players.Frame>) -> Next {
+    let is_playing = all.any({ x => x.is_playing() })
+    let has_media = all.any({ x => !x.players.is_empty() })
+    let .Control(m) = t.ask else {
+        return .Done(if all.is_empty() { .Failed } else { .Players { has_media, is_playing } })
+    }
+    if m == .Pause || m == .Stop {
+        t.is_done = has_media
+        t.held = players.hold(t.held, all)
+        t.frames = all.clone()
+        // Where nothing played, the sound can be out of reach.
+        return t.find(f, all.filter { x => !x.is_playing() })
+    }
+    // Everything may stop, but only one thing may start.
+    let .Some(i) = players.meant(all, t.held) else { return .Done(.Did(false)) }
+    t.frames = [all[i].clone()]
+    if m != .Play { return t.find(f, t.frames.clone()) }
+    if all[i].is_playing() { return .Done(.Did(true)) }
+    let play = all[i].held(t.held)
+    if play.is_empty() { if all[i].meant(t.held) is .Some(p) { play = [p.n] } }
+    if play.is_empty() { return t.find(f, t.frames.clone()) }
+    t.tell(f, [players.Order { id: all[i].id.clone(), play }])
+}
+/// Asks these frames for the buttons around their player.
+fn Task.find(mut t: Task, f: page_scripts.Files, frames: Vec<players.Frame>) -> Next {
+    if frames.is_empty() { return t.on_buttons(f, []) }
+    let around = ["${js.quote(x.id)}:${if x.meant(t.held) is .Some(p) { p.n } else { 0 }}" for x in frames]
+    let words = if t.ask is .Control(m) { [js.quote(x) for x in players.words(m)] } else { [] }
+    t.go_on(.Find, f.with_media("listButtons({${std.text.join(around, ",")}}, ${js.list(words)})"))
+}
+fn Task.on_buttons(mut t: Task, f: page_scripts.Files, all: Vec<players.Around>) -> Next {
+    let .Control(m) = t.ask else { return .Done(.Failed) }
+    t.has_looked = true
+    let orders: Vec<players.Order> = []
+    for x in t.frames {
+        let player = x.meant(t.held)
+        let press: Option<players.Button> = .None
+        for a in all { if a.id == x.id { press = a.find(m, player) } }
+        let rewind: Vec<u64> = []
+        if m == .Stop { rewind = x.held(t.held) }
+        // As on any player: with nothing before it, the same one starts again.
+        if m == .Previous && press.is_none() { if player is .Some(p) { rewind = [p.n] } }
+        if press.is_some() || !rewind.is_empty() { orders.push(players.Order { id: x.id.clone(), press, rewind }) }
+    }
+    if orders.is_empty() { return .Done(.Did(t.is_done)) }
+    if m == .Previous && orders[0].press.is_none() { t.is_done = true }
+    t.tell(f, orders)
+}
+fn Task.tell(mut t: Task, f: page_scripts.Files, orders: Vec<players.Order>) -> Next { t.go_on(.Tell, f.with_media("tellPlayers(${players.write(orders)})")) }
+fn Task.on_told(mut t: Task, f: page_scripts.Files, all: Vec<std.json.Value>) -> Next {
+    if all.any({ v => js.is(v, "isPressed", true) }) || t.is_done { return .Done(.Did(true)) }
+    if t.ask != .Control(.Play) || t.has_looked { return .Done(.Did(false)) }
+    if all.any({ v => js.is(v, "isPlaying", true) }) { return .Done(.Did(true)) }
+    t.find(f, t.frames.clone())
+}

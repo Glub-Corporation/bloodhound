@@ -1,108 +1,84 @@
-// Runs in every frame of the page, after deep.js. `command` is next, previous, play, pause, stop, probe or rank.
-// `only` is the frame that may start something. Without it, every frame does as told.
-async function controlMedia(command, only) {
-  const store = window.BloodhoundMedia ||= {
-    id: Math.random().toString(36).slice(2),
-    paused: []
+// Runs in every frame of the page, after deep.js. Bloodhound decides which player is meant and what happens to it:
+// `listPlayers` says which there are, `listButtons` what can be pressed around one, and `tellPlayers` does as it is told.
+const store = (window.BloodhoundMedia ||= { id: Math.random().toString(36).slice(2), last: 0, numbers: new WeakMap() });
+const elements = deepElements();
+const players = elements.filter((element) => element.matches('audio, video'));
+// An element keeps its number, so that Bloodhound can name it later.
+const numberOf = (element) => {
+  if (!store.numbers.has(element)) store.numbers.set(element, (store.last += 1));
+  return store.numbers.get(element);
+};
+const withNumber = (n) => elements.find((element) => store.numbers.get(element) === n);
+const isPlaying = (element) => !element.paused && !element.ended;
+const areaOf = (element) => {
+  const rect = element.getBoundingClientRect();
+  return rect.width * rect.height;
+};
+const parentOf = (node) => node.parentElement || node.getRootNode().host || null;
+const namesOf = (button) =>
+  [button.getAttribute('aria-label'), button.title, button.textContent].map((text) => (text || '').trim().slice(0, 40));
+
+// With `pauses`, those that play are paused in the same moment. Bloodhound hears which they were.
+function listPlayers(pauses) {
+  const all = players.map((element) => ({
+    area: areaOf(element),
+    hasSource: Boolean(element.currentSrc || element.srcObject),
+    isMuted: element.muted,
+    isPlaying: isPlaying(element),
+    isStarted: element.currentTime > 0,
+    n: numberOf(element)
+  }));
+  if (pauses) for (const element of players) if (isPlaying(element)) element.pause();
+  return { area: innerWidth * innerHeight, id: store.id, isTop: window === window.top, players: all };
+}
+
+// Only buttons with a name that begins like one of `words`: a page can have thousands.
+// `around` has the player of each frame that is asked, or 0. `boxes` is how large everything around that player is, from the
+// inside out, and `box` is the first of them that a button is in.
+function listButtons(around, words) {
+  if (!(store.id in around)) return null;
+  const boxes = [];
+  for (let box = withNumber(around[store.id]); box; box = parentOf(box)) boxes.push(box);
+  boxes.shift();
+  const bar = '[class*="player" i], [id*="player" i], [data-testid*="player" i], [aria-label*="player" i], footer';
+  const buttons = elements.filter(
+    (element) =>
+      element.matches('button, [role="button"], a[aria-label], a[title]') &&
+      !element.disabled &&
+      element.getAttribute('aria-disabled') !== 'true' &&
+      namesOf(element).some((name) => words.some((word) => name.toLowerCase().startsWith(word)))
+  );
+  const boxOf = (node) => {
+    while (node && !boxes.includes(node)) node = parentOf(node);
+    return boxes.indexOf(node);
   };
-  const elements = deepElements();
-  const media = elements.filter((element) => element.matches('audio, video'));
-  const isPlaying = (element) => !element.paused && !element.ended;
-  const playing = media.filter(isPlaying);
-
-  if (command === 'probe') return { hasMedia: media.length > 0, isPlaying: playing.length > 0 };
-
-  const area = (element) => {
-    const rect = element.getBoundingClientRect();
-    return rect.width * rect.height;
+  return {
+    boxes: boxes.map(areaOf),
+    buttons: buttons.map((element) => ({
+      box: boxOf(element),
+      hasKey: element.hasAttribute('aria-keyshortcuts'),
+      isInBar: Boolean(element.closest(bar)),
+      isShown: areaOf(element) > 0 && getComputedStyle(element).visibility !== 'hidden',
+      n: numberOf(element),
+      says: namesOf(element)
+    })),
+    id: store.id
   };
-  // A page can hold many videos. The one meant is the one that was heard, else the main one.
-  const score = (element) =>
-    (store.paused.includes(element) ? 1000 : 0) +
-    (isPlaying(element) ? 500 : 0) +
-    (element.currentTime > 0 ? 100 : 0) +
-    (element.muted ? 0 : 50) +
-    1 + Math.min(40, (area(element) / (innerWidth * innerHeight || 1)) * 40);
-  const [best] = media
-    .filter((element) => element.currentSrc || element.srcObject)
-    .sort((left, right) => score(right) - score(left));
+}
 
-  if (command === 'rank') {
-    return { id: store.id, score: best ? score(best) : window === window.top ? 0.5 : 0 };
+async function tellPlayers(orders) {
+  const order = orders[store.id];
+  if (!order) return null;
+  // The same button may say "Play" by now, where it said "Pause".
+  const button = withNumber(order.press);
+  const isPressed = Boolean(button) && namesOf(button).join('\n') === order.says.join('\n');
+  if (isPressed) button.click();
+  const named = (numbers) => players.filter((element) => numbers.includes(store.numbers.get(element)));
+  for (const element of named(order.rewind)) element.currentTime = 0;
+  if (order.play.length) {
+    const start = Promise.allSettled(named(order.play).map((element) => element.play()));
+    // A stream can take its time to start. Whether it plays shows sooner.
+    await Promise.race([start, new Promise((resolve) => setTimeout(resolve, 800))]);
   }
-  if (only && only !== store.id) return null;
-
-  // For players that keep their sound out of reach, and for moving between titles.
-  const labels = {
-    next: /^(next|skip (to )?next)\b/i,
-    pause: /^pause\b/i,
-    play: /^(play|resume)( \(.{1,16}\))?$/i,
-    previous: /^(prev|previous|skip (back )?(to )?previous)\b/i
-  };
-  const parentOf = (node) => node.parentElement || node.getRootNode().host || null;
-  const isInside = (node, ancestor) => {
-    for (; node; node = parentOf(node)) if (node === ancestor) return true;
-    return false;
-  };
-  const isShown = (element) =>
-    area(element) > 0 && getComputedStyle(element).visibility !== 'hidden';
-  function press(name) {
-    const buttons = elements.filter((element) => {
-      if (!element.matches('button, [role="button"], a[aria-label], a[title]')) return false;
-      if (element.disabled || element.getAttribute('aria-disabled') === 'true') return false;
-      const names = [element.getAttribute('aria-label'), element.title, element.textContent];
-      return names.some((text) => labels[name].test((text || '').trim()));
-    });
-    const shown = buttons.filter(isShown);
-    // The arrows of a list beside the player say "next" too.
-    const nearPlayer = (candidates) => {
-      if (!best || area(best) === 0) return undefined;
-      for (let box = parentOf(best); box; box = parentOf(box)) {
-        if (area(box) > area(best) * 3) break;
-        const found = candidates.find((element) => isInside(element, box));
-        if (found) return found;
-      }
-      return undefined;
-    };
-    const bar = '[class*="player" i], [id*="player" i], [data-testid*="player" i], [aria-label*="player" i], footer';
-    // A small player hides the button for lack of room. If it has a key of its own, it still works.
-    const button =
-      nearPlayer(shown) ||
-      shown.find((element) => element.closest(bar)) ||
-      nearPlayer(buttons.filter((element) => element.hasAttribute('aria-keyshortcuts')));
-    button?.click();
-    return Boolean(button);
-  }
-
-  if (command === 'next') return { status: press('next') ? 'advanced' : 'unavailable' };
-  if (command === 'previous') {
-    if (press('previous')) return { status: 'advanced' };
-    if (!best) return { status: 'unavailable' };
-    // As on any player: with nothing before it, the same one starts again.
-    best.currentTime = 0;
-    return { status: 'advanced' };
-  }
-
-  if (command === 'pause' || command === 'stop') {
-    if (playing.length) store.paused = playing;
-    for (const element of playing) element.pause();
-    if (command === 'stop') {
-      for (const element of store.paused) {
-        try {
-          element.currentTime = 0;
-        } catch {
-          // Some streams do not expose a seekable timeline.
-        }
-      }
-    }
-    const done = playing.length > 0 || press('pause') || media.length > 0;
-    return { status: done ? (command === 'stop' ? 'stopped' : 'paused') : 'unavailable' };
-  }
-
-  if (playing.length) return { status: 'played' };
-  const wanted = store.paused.filter((element) => element.isConnected);
-  const start = Promise.allSettled((wanted.length ? wanted : best ? [best] : []).map((element) => element.play()));
-  // A stream can take its time to start. Whether it plays shows sooner.
-  await Promise.race([start, new Promise((resolve) => setTimeout(resolve, 800))]);
-  return { status: media.some(isPlaying) || press('play') ? 'played' : 'unavailable' };
+  return { isPlaying: players.some(isPlaying), isPressed };
 }

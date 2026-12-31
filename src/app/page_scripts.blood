@@ -1,5 +1,5 @@
-/// What Bloodhound does inside a web page: the letters to click with, the next page, and the players of sound and video. The
-/// scripts are in `src/js`. Here is what to run when, and what the page answered.
+/// What Bloodhound does inside a web page: the letters to click with, and the next page. The scripts are in `src/js`. Here is
+/// what to run when, and what the page answered. For the players of sound and video that is `player_task`.
 namespace page_scripts
 
 /// The files of `src/js`, which are in the exe.
@@ -42,27 +42,13 @@ pub fn Files.press_link(f: Files, at: u64, link: next_page.Choice) -> Run {
     Run { code: call(f.next, "turnPage({at: $at, says: ${js.list(says)}})") }
 }
 fn Files.with_hints(f: Files, what: str) -> Run { Run { code: call("${f.deep}\n${f.hints}\nhints();", what), in_frames: true } }
-fn Files.with_media(f: Files, command: str, only: str) -> Run {
-    let frame = if only == "" { "null" } else { js.quote(only) }
-    Run { code: call("${f.deep}\n${f.media}", "controlMedia('$command', $frame)"), in_frames: true, under_reader: true }
-}
+pub fn Files.with_media(f: Files, what: str) -> Run { Run { code: call("${f.deep}\n${f.media}", what), in_frames: true, under_reader: true } }
 
 // ---------- what takes more than one script ----------
 
 @derive(Copy, Eq)
 pub enum Target { Links, Buttons }
 fn target_name(t: Target) -> str { if t == .Links { "tile-spawn" } else { "action" } }
-@derive(Copy, Eq)
-pub enum Media { Next, Previous, Play, Pause, Stop }
-fn media_name(m: Media) -> str {
-    match m {
-        .Next => "next"
-        .Previous => "previous"
-        .Play => "play"
-        .Pause => "pause"
-        .Stop => "stop"
-    }
-}
 
 /// What letters look like. `is_ink` is for a theme set like the pages of Blood.
 @derive(Copy, Eq)
@@ -74,9 +60,6 @@ pub enum Ask {
     /// Whether the letters went without a key, because the page was clicked or left.
     AreHintsGone
     ClearHints
-    Control(Media)
-    /// Whether the page has a player, and whether it plays.
-    ProbeMedia
 }
 @derive(Eq)
 pub enum Answer {
@@ -89,9 +72,6 @@ pub enum Answer {
     Typing
     Gone(bool)
     Cleared
-    /// "advanced", "paused", "played", "stopped" or "unavailable". "" when the page did not say.
-    Media(str)
-    Players { has_media: bool, is_playing: bool }
     /// The page did not answer at all.
     Failed
 }
@@ -117,9 +97,6 @@ pub fn new_task(f: Files, ask: Ask) -> Task {
         }
         .AreHintsGone => Run { code: "!window.BloodhoundHints || !window.BloodhoundHints.isShowing()", in_frames: true }
         .ClearHints => clearing()
-        // The player can be in a frame of another site. Everything may stop, but only one thing may start.
-        .Control(m) => if m == .Pause || m == .Stop { f.with_media(media_name(m), "") } else { f.with_media("rank", "") }
-        .ProbeMedia => f.with_media("probe", "")
     }
     Task { ask: ask.clone(), run }
 }
@@ -165,15 +142,6 @@ fn Task.after(mut t: Task, f: Files, all: Vec<std.json.Value>, url: str) -> Next
             .Done(.Gone(is_gone))
         }
         .ClearHints => .Done(.Cleared)
-        .Control(m) => {
-            if t.step == 1 && m != .Pause && m != .Stop { return .Run(f.with_media(media_name(m), best_player(all))) }
-            .Done(.Media(read_status(all)))
-        }
-        .ProbeMedia => {
-            let is_known = false
-            for v in all { if v.get_view("hasMedia").is_some() && v.get_view("isPlaying").is_some() { is_known = true } }
-            .Done(if is_known { .Players { has_media: any(all, "hasMedia"), is_playing: any(all, "isPlaying") } } else { .Failed })
-        }
     }
 }
 fn any(all: Vec<std.json.Value>, key: str) -> bool {
@@ -209,31 +177,8 @@ fn read_pick(all: Vec<std.json.Value>, url: str) -> Answer {
     }
     if all.is_empty() || missed < all.len() { .Typing } else { .Miss { is_over: over == all.len() } }
 }
-/// The frame with the player that is meant, or "".
-fn best_player(all: Vec<std.json.Value>) -> str {
-    let best = 0.0
-    let id = ""
-    for v in all {
-        let score = js.float(v, "score", 0.0)
-        if score > best {
-            best = score
-            id = js.str(v, "id")
-        }
-    }
-    id
-}
-fn read_status(all: Vec<std.json.Value>) -> str {
-    let out = ""
-    for v in all {
-        let status = js.str(v, "status")
-        if status != "" && status != "unavailable" { return status }
-        if status != "" { out = status }
-    }
-    out
-}
 
 /// What is asked about the letters of one page. Each waits its turn, so a fast letter finds the labels it was meant for.
-/// Players do not wait here: a `Task` of their own is enough.
 pub struct Turns { tasks: Vec<Task> = [] }
 /// The script to run now, or nothing while another one is still on its way.
 pub fn Turns.ask(mut q: Turns, f: Files, ask: Ask) -> Option<Run> {

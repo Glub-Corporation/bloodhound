@@ -139,6 +139,7 @@ pub fn Test.keyboard(mut t: Test) needs { std.Unsafe, win.Win, Os } {
     t.dialogs_without_a_mouse()
     t.dialogs_and_what_is_around_them()
     t.sound_by_letter()
+    t.one_of_several_players()
 }
 
 fn Test.letters_only_where_they_lead(mut t: Test) needs { std.Unsafe, win.Win, Os } {
@@ -660,4 +661,51 @@ fn Test.sound_by_letter(mut t: Test) needs { std.Unsafe, win.Win, Os } {
     t.check("Z stops it, back at the start", stopped, t.eval(v, "window.__player"))
     t.key(ESC)
     t.check("Escape goes back to the page", is_normal(t), "")
+}
+fn Test.play_state(t: Test, v: view.View) -> str needs { std.Unsafe, win.Win, Os } { t.text(v, "__plays()") }
+/// A page with several players: which one the keys are for.
+fn Test.one_of_several_players(mut t: Test) needs { std.Unsafe, win.Win, Os } {
+    let v = t.open("/keyboard/players")
+    // Pages may only play once they were clicked.
+    t.click_page(v, 200.0, 200.0)
+    let _ = t.eval(v, "(two.currentTime=9,two.play(),1)")
+    let _ = t.wait(4000) { => t.plays(v) }
+    t.hold([VK_SHIFT], 0x54)
+    let _ = t.wait(8000) { => t.media_card().contains("AUDIO PLAYING") }
+    t.key(0x4E)
+    let near = t.wait(3000) { => t.text(v, "window.__pressed") == "two-next" }
+    t.check("N presses the button of the player that is heard, not the arrow of a list", near, t.text(v, "window.__pressed"))
+    t.key(0x42)
+    let again = t.wait(3000) { => t.is(v, "two.currentTime<5") }
+    t.check("B starts it again when there is nothing before it", again && t.play_state(v) == "010", t.eval(v, "two.currentTime"))
+
+    t.key(0x50)
+    let paused = t.wait(3000) { => t.play_state(v) == "000" }
+    let _ = t.wait(8000) { => t.media_card().contains("AUDIO PAUSED") }
+    t.shot("keyboard-14-players")
+    t.key(0x50)
+    let same = t.wait(3000) { => t.play_state(v) != "000" }
+    t.check("P goes on with the player that it paused, not with a larger one", paused && same && t.play_state(v) == "010", "$paused ${t.play_state(v)}")
+    let _ = t.wait(8000) { => t.media_card().contains("AUDIO PLAYING") }
+
+    t.key(0x50)
+    let _ = t.wait(3000) { => t.play_state(v) == "000" }
+    let _ = t.wait(8000) { => t.media_card().contains("AUDIO PAUSED") }
+    let _ = t.eval(v, "(two.currentTime=9,one.currentTime=9,one.play(),1)")
+    let _ = t.wait(8000) { => t.media_card().contains("AUDIO PLAYING") }
+    t.key(0x42)
+    let heard = t.wait(3000) { => t.is(v, "one.currentTime<5") }
+    t.check("once another one is heard, the keys are for that", heard && t.is(v, "two.currentTime>8"), t.eval(v, "[one.currentTime,two.currentTime]"))
+
+    // Nothing in the page plays now, but its sound goes on.
+    let _ = t.eval(v, "(one.remove(),two.remove(),radio.click(),1)")
+    let _ = t.wait(4000) { => t.plays(v) }
+    t.key(0x50)
+    let off = t.wait(3000) { => t.play_state(v) == "000" }
+    let _ = t.wait(8000) { => t.media_card().contains("AUDIO PAUSED") }
+    t.key(0x50)
+    let on = t.wait(3000) { => t.play_state(v) == "001" }
+    t.check("a player out of reach is paused and played by its button", off && on, "$off ${t.play_state(v)}")
+    t.key(ESC)
+    t.check("and Escape goes back to this page too", is_normal(t), "")
 }

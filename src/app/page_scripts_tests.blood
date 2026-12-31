@@ -103,28 +103,6 @@ test "the letters are gone only when every frame says so" {
     assert(play(.AreHintsGone, ["[]"], PAGE).0 == .Gone(false))
 }
 
-test "only one player starts, and every one stops" {
-    let out = play(.Control(.Play), ["[{\"id\":\"top\",\"score\":0.5},null,{\"id\":\"player\",\"score\":120}]", "[null,{\"status\":\"played\"}]"], PAGE)
-    assert(out.0 == .Media("played"))
-    assert(out.1[0].code.contains("controlMedia('rank', null)"))
-    assert(out.1[1].code == "(() => {\nDEEP\nMEDIA\nreturn controlMedia('play', \"player\");\n})();")
-    // They stay in the page when a reader view covers it.
-    assert(out.1[0].under_reader && out.1[1].under_reader)
-    let paused = play(.Control(.Pause), ["[{\"status\":\"unavailable\"},{\"status\":\"paused\"}]"], PAGE)
-    assert(paused.0 == .Media("paused"))
-    assert(paused.1.len() == 1)
-    assert(paused.1[0].code.contains("controlMedia('pause', null)"))
-    assert(play(.Control(.Stop), ["[null,{\"status\":\"unavailable\"}]"], PAGE).0 == .Media("unavailable"))
-    assert(play(.Control(.Stop), ["[null]"], PAGE).0 == .Media(""))
-    // Nothing to rank: every frame may try.
-    assert(play(.Control(.Next), ["[null]", "[null]"], PAGE).1[1].code.contains("controlMedia('next', null)"))
-}
-test "a page plays when one of its frames does" {
-    let said = "[null,{\"hasMedia\":true,\"isPlaying\":false},{\"hasMedia\":false,\"isPlaying\":false}]"
-    assert(play(.ProbeMedia, [said], PAGE).0 == .Players { has_media: true, is_playing: false })
-    assert(play(.ProbeMedia, ["[{\"hasMedia\":true,\"isPlaying\":true}]"], PAGE).0 == .Players { has_media: true, is_playing: true })
-    assert(play(.ProbeMedia, ["[null]"], PAGE).0 == .Failed)
-}
 test "a frame that hangs holds up nothing" {
     let out = play(.ShowHints { target: .Links, look: LOOK }, ["", "{\"count\":2,\"id\":\"top\",\"isTop\":true}", "[{\"isBottomBusy\":false}]"], PAGE)
     assert(out.0 == .Hints { count: 2, bar_on_top: false })
