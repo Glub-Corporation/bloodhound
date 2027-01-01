@@ -166,13 +166,13 @@ fn go_on(mut s: State, move c: ui.Cmds<Msg>) -> ui.Cmds<Msg> needs { std.Unsafe,
         s.has_engine = install.has_webview2()
         if !s.has_engine { return failed(mut s, "Microsoft Edge WebView2 could not be installed, and Bloodhound cannot run without it. Is this PC online?", move c) }
     }
-    let .Some(lock) = s.places.keep_closed(if s.page is .Open { 0 } else { 1500 }) else {
+    let .Some(turn) = instance.keep_closed(s.places.data, if s.page is .Open { 0 } else { 1500 }) else {
         s.page = .Open
         c.after(std.time.millis(400), .Tick)
         return move c
     }
     let done = if s.removing { try s.places.uninstall(s.with_data) } else { try s.places.install_this(s.desktop) }
-    install.let_go(lock)
+    instance.let_go(turn)
     if done is .Err(e) {
         let what = if s.removing { "Some files could not be removed." } else { "Bloodhound could not be installed in ${s.places.dir}." }
         return failed(mut s, "$what ${win.explain(e.code)}", move c)

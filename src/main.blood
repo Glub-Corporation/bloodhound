@@ -21,8 +21,7 @@ pub fn run(asked: open.Start, root: Option<str>) -> u8 needs { std.Unsafe, win.W
     let exe = win.exe_path()
 
     // One instance per data folder: a second start gives its address to the first one and brings it forward.
-    let lock = install.instance_lock(dir)
-    if !own_or_hand_over(lock, dir, asked.address) { return 0 }
+    let .Some(turn) = instance.begin(dir, asked.address) else { return 0 }
 
     let options = window.Options { data: files.absolute(dir) ?? dir.clone(), update: updates, lists: blocking.official_lists(), browsers: install.browsers_root(root), background: false, is_test: root.is_some(), open: asked.address.clone() }
     let a = window.start(options) catch {
@@ -31,32 +30,14 @@ pub fn run(asked: open.Start, root: Option<str>) -> u8 needs { std.Unsafe, win.W
             return 1
         }
     }
-    while window.pump_once(a) {}
+    while window.pump_once(a) { instance.go_on(mut turn) }
     let again = hound.peek(a) { c => c.browser_died || c.restart }
-    window.shut_down(a)
-    let _ = win.Win.release_mutex(lock)
+    let ending = window.close_all(a)
+    instance.window_is_gone(mut turn, dir)
+    let _ = window.wait_for_engine(a, ending, window.ENGINE_ENDS)
+    instance.let_go(turn)
     // Without the address: it is open already, and saved with the Workspace.
     if again { let _ = win.start_program(exe, asked.options) }
     0
 }
 fn say(text: str) needs { win.Win } { let _ = win.Win.message_box(0, win.wide(text), win.wide(brand.NAME), 0x10) }
-
-/// True when this process is the Bloodhound for this data folder. False when another one is, and has taken over.
-fn own_or_hand_over(lock: u64, data: str, address: Option<str>) -> bool needs { std.Unsafe, win.Win } {
-    let start = win.Win.now()
-    // It may be about to open its window, or be shutting down. Either way it is only a moment.
-    while win.Win.wait(lock, 0) == 0x102 {
-        let its = open.window_of(data)
-        if its != 0 {
-            // A hidden one is about to go, and refuses an address by itself.
-            let taken = if address is .Some(text) { open.hand_over(its, text) } else { win.Win.is_shown(its) != 0 }
-            if taken {
-                open.bring_forward(its)
-                return false
-            }
-        }
-        if win.Win.now() - start > 12_000 { return false }
-        win.Win.sleep(50)
-    }
-    true
-}

@@ -145,11 +145,12 @@ fn on_this_desktop(args: Vec<str>) -> u8 needs { std.Unsafe, win.Win, Os } {
         "reader" => { t.reader() }
         _ => t.check("there is a part called $part", false, "")
     }
-    // It stops waiting for the engine after eight seconds.
     let start = win.Win.now()
-    window.shut_down(t.a)
+    let ending = window.close_all(t.a)
     let took = win.Win.now() - start
-    t.check("Bloodhound ends at once", took < 5000, "$took ms")
+    t.check("Bloodhound closes at once", took < 2000, "$took ms")
+    // On a busy PC this takes long, and nobody waits for it. One that never ends holds something we did not let go of.
+    t.check("and its engine ends as well", window.wait_for_engine(t.a, ending, 60_000), "")
     say(if t.failed == 0 { "ALL PASSED" } else { "${t.failed} FAILED" })
     files.remove_tree(t.dir)
     if t.failed == 0 { 0 } else { 1 }

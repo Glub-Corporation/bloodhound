@@ -1,0 +1,82 @@
+/// One Bloodhound for each data folder. The engine can take seconds to end after its last window is gone: it finishes
+/// what it asked SmartScreen, and waits for its other processes, which is slow on a busy PC. A new Bloodhound need not
+/// wait for that, but setup must, because the engine still has files open. So there are two locks.
+namespace instance
+
+/// `window` is held until the window is gone and everything is saved, `all` until the engine has ended as well.
+pub struct Turn { window: u64, all: u64, has_all: bool }
+
+fn name(data: str, part: str) -> Vec<u16> { win.wide("${open.instance_name(data)}$part") }
+/// Older versions, and their setup, know only the second one. So it keeps its name and its meaning.
+fn locks(data: str) -> Turn needs { win.Win } {
+    Turn { window: win.Win.create_mutex(0, 0, name(data, "-window")), all: win.Win.create_mutex(0, 0, name(data, "")), has_all: false }
+}
+/// Also when whoever had it crashed.
+fn takes(lock: u64, ms: u32) -> bool needs { win.Win } { win.Win.wait(lock, ms) != 0x102 }
+
+/// Whether a Bloodhound is only waiting for its engine. It says so by keeping something with this name.
+fn is_ending(data: str) -> bool needs { win.Win } {
+    let h = win.Win.create_mutex(0, 0, name(data, "-ending"))
+    let was_there = win.Win.last_error() == ALREADY_EXISTS
+    let _ = win.Win.close_handle(h)
+    was_there
+}
+const ALREADY_EXISTS: u32 = 183
+
+/// The turn of this process with that data folder. None when another Bloodhound has it, and has taken over.
+pub fn begin(data: str, address: Option<str>) -> Option<Turn> needs { std.Unsafe, win.Win } {
+    let t = locks(data)
+    let start = win.Win.now()
+    // It may be about to open its window, or to close it. Either way it is only a moment.
+    loop {
+        if takes(t.window, 0) {
+            t.has_all = takes(t.all, 0)
+            if t.has_all || is_ending(data) { return .Some(t) }
+            // Setup, or an older version, which has only the other lock.
+            let _ = win.Win.release_mutex(t.window)
+        }
+        let its = open.window_of(data)
+        if its != 0 {
+            // A hidden one is about to go, and refuses an address by itself.
+            let taken = if address is .Some(text) { open.hand_over(its, text) } else { win.Win.is_shown(its) != 0 }
+            if taken {
+                open.bring_forward(its)
+                return .None
+            }
+        }
+        if win.Win.now() - start > 12_000 { return .None }
+        win.Win.sleep(50)
+    }
+}
+/// Takes the other lock too once the Bloodhound before this one has ended.
+pub fn go_on(mut t: Turn) needs { win.Win } { if !t.has_all { t.has_all = takes(t.all, 0) } }
+/// The window is gone and everything is saved: the next one may start.
+pub fn window_is_gone(mut t: Turn, data: str) needs { win.Win } {
+    // Setup may not come in between, while this engine is still there.
+    if !t.has_all { t.has_all = takes(t.all, 10_000) }
+    // It goes with the process.
+    let _ = win.Win.create_mutex(0, 0, name(data, "-ending"))
+    let _ = win.Win.release_mutex(t.window)
+}
+
+/// Keeps Bloodhound from starting while its files change, until `let_go`. None while one is open or ending.
+pub fn keep_closed(data: str, ms: u32) -> Option<Turn> needs { win.Win } {
+    let t = locks(data)
+    if t.window != 0 && t.all != 0 && takes(t.window, ms) {
+        if takes(t.all, ms) {
+            t.has_all = true
+            return .Some(t)
+        }
+        let _ = win.Win.release_mutex(t.window)
+    }
+    let _ = win.Win.close_handle(t.window)
+    let _ = win.Win.close_handle(t.all)
+    .None
+}
+pub fn let_go(t: Turn) needs { win.Win } {
+    for lock in [t.window, t.all] {
+        // Refused for one that is not ours any more.
+        let _ = win.Win.release_mutex(lock)
+        let _ = win.Win.close_handle(lock)
+    }
+}

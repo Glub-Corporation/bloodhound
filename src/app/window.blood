@@ -397,9 +397,17 @@ fn set_icon(hwnd: u64, instance: u64) needs { win.Win } {
     }
 }
 
-/// Close every view and wait for the engine to end. Restarting while it is still shutting down makes the next
-/// start slow.
-pub fn shut_down(a: hound.App) needs { std.Unsafe, win.Win } {
+/// How long the engine may take to end. Mostly it needs a third of a second: `instance` says when more.
+pub const ENGINE_ENDS: u64 = 8000
+
+/// Close every view and wait for the engine to end.
+pub fn shut_down(a: hound.App) needs { std.Unsafe, win.Win } { let _ = wait_for_engine(a, close_all(a), ENGINE_ENDS) }
+
+/// An engine that is on its way out.
+pub struct Ending { env5: u64, is_gone: bool }
+
+/// Close every view. Nothing of ours is written after this.
+pub fn close_all(a: hound.App) -> Ending needs { std.Unsafe, win.Win } {
     // When the engine died, the window is still there.
     drag.revoke(a.hwnd)
     let env = hound.env(a)
@@ -424,8 +432,13 @@ pub fn shut_down(a: hound.App) needs { std.Unsafe, win.Win } {
         let _ = com.call(warm, slot.CTRL_CLOSE)
         com.release(warm)
     }
+    Ending { env5, is_gone: gone }
+}
+/// Returns whether the engine has ended.
+pub fn wait_for_engine(a: hound.App, e: Ending, ms: u64) -> bool needs { std.Unsafe, win.Win } {
+    let gone = e.is_gone
     let start = win.Win.now()
-    while !gone && win.Win.now() - start < 8000 {
+    while !gone && win.Win.now() - start < ms {
         let m = blank_message()
         while win.Win.peek_message(mut m, 0, 0, 0, 1) != 0 { let _ = win.Win.dispatch(m) }
         let _ = win.Win.wait_messages(0, 0, 0, 20, 0x4FF)
@@ -434,7 +447,8 @@ pub fn shut_down(a: hound.App) needs { std.Unsafe, win.Win } {
     // Let go of the engine now. If the last reference goes with the process, Windows has already ended the
     // thread its cleanup waits for, and a hidden process can stay behind forever.
     release_objects(a)
-    com.release(env5)
-    com.release(env)
+    com.release(e.env5)
+    com.release(hound.env(a))
     hound.edit(a) { mut c => c.env = 0 }
+    gone
 }
