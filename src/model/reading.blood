@@ -1,0 +1,55 @@
+/// How the reader view looks, and where in an article somebody is. `page.js` measures and applies it, and decides nothing.
+namespace reading
+
+/// In pixels.
+const SIZES: [u64; 7] = [16, 18, 20, 22, 25, 28, 32]
+/// In em, so a line keeps its number of words when the text grows.
+const WIDTHS: [u64; 5] = [24, 29, 34, 41, 50]
+
+/// Which of the sizes and widths somebody chose.
+@derive(Copy, Eq)
+pub struct Look { size: u64 = 2, width: u64 = 2 }
+/// As it was written down. It is a file, so anything can be in it.
+pub fn look_of(saved: str) -> Look {
+    let v = js.parse(saved)
+    Look { size: step(v, "size", SIZES.len()), width: step(v, "width", WIDTHS.len()) }
+}
+fn step(v: std.json.Value, key: str, steps: u64) -> u64 {
+    if v.get_view(key) is .Some(x) { std.num.min(x.as_u64() ?? 2, steps - 1) } else { 2 }
+}
+pub fn Look.saved(l: Look) -> str { js.object().num("size", l.size).num("width", l.width).end() }
+/// What it becomes with a key of the reader.
+pub fn Look.after(l: Look, key: str) -> Look {
+    match key {
+        "." => Look { size: std.num.min(l.size + 1, SIZES.len() - 1), ..l }
+        "," => Look { size: l.size - std.num.min(l.size, 1), ..l }
+        ">" => Look { width: std.num.min(l.width + 1, WIDTHS.len() - 1), ..l }
+        "<" => Look { width: l.width - std.num.min(l.width, 1), ..l }
+        _ => l
+    }
+}
+/// For the style sheet.
+pub fn Look.css(l: Look) -> str { js.object().str("size", "${SIZES[l.size]}px").str("width", "${WIDTHS[l.width]}em").end() }
+
+/// The paragraph that is being read, and how far into it, from 0 to 1. A share of the height of the whole article would
+/// move with every picture that is not loaded yet.
+@derive(Copy, Eq)
+pub struct Place { block: u64, part: f64 }
+/// From what `page.js` measured: `y` is how far the page is scrolled, `block` the first paragraph that ends below the line
+/// that is being read, and `into` how much of its `height` is above that line. None at the top.
+pub fn place_of(m: std.json.Value) -> Option<Place> {
+    if js.float(m, "y", 0.0) <= 0.0 { return .None }
+    let height = js.float(m, "height", 0.0)
+    let part = if height > 0.0 { std.num.clamp(js.float(m, "into", 0.0) / height, 0.0, 0.999) } else { 0.0 }
+    .Some(Place { block: std.num.min(js.num(m, "block"), 1_000_000), part })
+}
+pub fn place_text(p: Option<Place>) -> str { if p is .Some(x) { "{\"block\":${x.block},\"part\":${x.part}}" } else { "null" } }
+
+/// What the reader puts before the names in an article, so that none of them can pass for something of ours.
+const MARK: str = "#article-"
+/// Where a link leads on the page itself that leads to a note in the reader: to the same note.
+pub fn note_on(page: str, href: str) -> str {
+    let whole = page[0..page.find("#") ?? page.len()].clone()
+    let at = href.find(MARK) ?? return whole
+    "$whole#${href[at + MARK.len()..]}"
+}

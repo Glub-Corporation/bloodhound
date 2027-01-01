@@ -88,6 +88,8 @@ pub struct Core {
     drag: drag.State
     /// Text size and width of the reader, chosen in private mode, by private profile. Never written down.
     private_looks: Map<str, str>
+    /// The jobs of `reader_work` that did not end yet.
+    articles: Vec<u64>
 }
 pub struct Layout {
     places: Vec<Place>
@@ -101,7 +103,7 @@ pub struct Place { id: u32, rect: win.Rect, width: i32, height: i32, scale: f32 
 pub struct Press { at: win.Point, w: u64 }
 
 pub fn new_core(data: str, color: Option<str>, browsers: Option<str>, updates: Option<update.Settings>, shield: blocking.State) -> Core {
-    Core { env: 0, data: data.clone(), pending: Map.new(), layout: Layout { places: [], is_overview: false }, order: [], focused: SHELL, captured: .None, hovered: .None, is_on_field: false, last_shortcut: .None, last_shortcut_at: 0, swallowed: [], ctrl_press: .None, next_popup: FIRST_POPUP, warm: 0, browser_died: false, engine_gone: false, closing: .None, placing: .None, browsers: browsers.clone(), restart: false, updates: update.new_state(updates), blocking: shield.clone(), color: color.clone(), links: [], let_go: [], closing_pages: privacy.new_state(), sleeper: sleep.new_state(), downloads: downloads.new_state(), permissions: permissions.new_state(), pointers: pointer.new_state(), drag: drag.new_state(), private_looks: Map.new() }
+    Core { env: 0, data: data.clone(), pending: Map.new(), layout: Layout { places: [], is_overview: false }, order: [], focused: SHELL, captured: .None, hovered: .None, is_on_field: false, last_shortcut: .None, last_shortcut_at: 0, swallowed: [], ctrl_press: .None, next_popup: FIRST_POPUP, warm: 0, browser_died: false, engine_gone: false, closing: .None, placing: .None, browsers: browsers.clone(), restart: false, updates: update.new_state(updates), blocking: shield.clone(), color: color.clone(), links: [], let_go: [], closing_pages: privacy.new_state(), sleeper: sleep.new_state(), downloads: downloads.new_state(), permissions: permissions.new_state(), pointers: pointer.new_state(), drag: drag.new_state(), private_looks: Map.new(), articles: [] }
 }
 
 /// What to do when the engine calls back.
@@ -158,6 +160,7 @@ pub enum On {
     WorldsGone
     FrameCame
     FrameGone
+    FrameWent
 }
 /// What to do with a view once it is there.
 pub enum Ready {
@@ -189,12 +192,20 @@ pub enum After {
     /// A question to a page that may go to sleep.
     Sleep { round: u64, step: sleep.Step }
     PermissionSet { origin: str, permission: site.Permission }
+    /// The way into a part of a page that is closed to scripts.
+    Closed { id: u32, world: page.World, step: closed_parts.Step }
+    /// How large a page is, which is to be scrolled.
+    Measured { id: u32, nth: u64, way: scrolling.Way }
+    /// `n` of the steps to the edge of a page are on screen.
+    Wheeled { id: u32, nth: u64, turn: scrolling.Turn, n: u64 }
 }
 /// Who wants to know what a script answered.
 pub enum Use {
     Nobody
     /// The interface, which counts its scripts.
     Script { n: u64 }
+    /// What the links of a page say, of which the one to its next or previous page is pressed.
+    Links { id: u32, is_next: bool }
     Frame { gather: u64 }
     /// The steps of opening an article.
     ReaderReady { page: u32, turn: u64 }
@@ -302,6 +313,11 @@ fn finish(a: App, after: After, hr: i32, said: str) needs { std.Unsafe, win.Win 
                 use_answer(a, for_whom, .Failed("error $hr $said"))
                 return
             }
+            // A whole page takes too long to read here.
+            if for_whom is .ReaderFound { page, turn } {
+                reader.on_found(a, page, turn, said)
+                return
+            }
             let r = js.parse(said)
             let problem = js.get(r, "exceptionDetails")
             if problem.is_null() { use_answer(a, for_whom, .Value(js.get(js.get(r, "result"), "value"))) } else {
@@ -313,6 +329,9 @@ fn finish(a: App, after: After, hr: i32, said: str) needs { std.Unsafe, win.Win 
         .Captured { of, stream } => page.on_captured(a, of, stream, hr)
         .Icon { .. } => {}
         .Sleep { round, step } => sleep.on_answer(a, round, step, hr, said)
+        .Closed { id, world, step } => closed_parts.on_answer(a, id, world, step, if hr >= 0 { said } else { "" })
+        .Measured { id, nth, way } => { if hr >= 0 { scrolling.on_measured(a, id, nth, way, said) } }
+        .Wheeled { id, nth, turn, n } => { if hr >= 0 { scrolling.go_on(a, id, nth, turn, n) } }
         .PermissionSet { origin, permission } => permissions.on_set(a, origin, permission, hr >= 0)
         .Cleared { what, id } => {
             // Only the engine's own word that it is done counts as success.
@@ -326,9 +345,10 @@ pub fn use_answer(a: App, for_whom: Use, move said: Said) needs { std.Unsafe, wi
     match for_whom {
         .Nobody => {}
         .Script { n } => if a.layer != 0 { drive.on_script(a, n, value) }
+        .Links { id, is_next } => if a.layer != 0 { drive.on_links(a, id, is_next, value ?? .Null) }
         .Frame { gather } => page.on_frame(a, gather, value ?? .Null)
         .ReaderReady { page, turn } => reader.on_ready(a, page, turn)
-        .ReaderFound { page, turn } => reader.on_found(a, page, turn, said)
+        .ReaderFound { page, turn } => reader.on_made(a, page, turn, if said is .Failed(why) && reader.ran_too_long(why) { .TooLong } else { .None })
         .ReaderWent { page } => reader.on_went(a, page, value ?? .Null)
         .Test { slot } => { let _ = std.hot.try_with_box_mut<Option<Said>, ()>(slot) { mut s => s = .Some(said.clone()) } }
     }
@@ -422,7 +442,7 @@ pub fn order(a: App, id: u32, what: face.Order) needs { std.Unsafe, win.Win } {
         .Find { text, is_back } => page.find(a, reader.in_front(a, v), text, !is_back)
         .StopFind => page.stop_find(a, reader.in_front(a, v).id)
         .ToggleReader => reader.toggle(a, v)
-        // Without a reader there is nothing to close, and `drive` has the scripts.
+        // Without a reader there is nothing to close, and `drive` does the others.
         .CloseReader | .Scroll(_) | .Turn { .. } | .Run(_) => {}
     }
 }
@@ -607,10 +627,10 @@ const RBUTTONDOWN: u32 = 0x204
 const RBUTTONUP: u32 = 0x205
 const MBUTTONDOWN: u32 = 0x207
 const MBUTTONUP: u32 = 0x208
-const WHEEL: u32 = 0x20A
+pub const WHEEL: u32 = 0x20A
 const XBUTTONDOWN: u32 = 0x20B
 const XBUTTONUP: u32 = 0x20C
-const HWHEEL: u32 = 0x20E
+pub const HWHEEL: u32 = 0x20E
 /// The messages that go to `on_mouse`.
 pub fn is_mouse(message: u32) -> bool { message >= MOUSEMOVE && message <= HWHEEL }
 /// These two say where they are on the screen, not in the window.
@@ -629,7 +649,7 @@ fn send_mouse(a: App, message: u32, w: u64, p: win.Point) needs { std.Unsafe, wi
         LBUTTONDOWN | RBUTTONDOWN | MBUTTONDOWN | LBUTTONDBLCLK => {
             let _ = win.Win.set_capture(a.hwnd)
             edit(a) { mut c => c.captured = .Some(id) }
-            if id != SHELL { page.emit(a, id, .Pressed) }
+            if id != SHELL { page.pressed(a, id) }
         }
         LBUTTONUP | RBUTTONUP | MBUTTONUP => {
             // 0x13: no other button is still held.

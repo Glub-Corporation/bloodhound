@@ -1,0 +1,631 @@
+/// A copy of a page to work on: its elements and texts, as `copy.js` lists them. The page itself never changes.
+///
+/// Whoever made the page chose everything in it, and an index that is out of bounds or a stack that is too deep would end
+/// Bloodhound. So a node is a number, 0 is no node, and asking anything of 0 answers with nothing. Nothing here calls
+/// itself, however deep the page is, and `follow` and `next` stop when a page takes too much work.
+namespace page_tree
+
+/// The elements that make a difference to the article. All others are `Other`.
+@derive(Copy, Eq)
+pub enum Tag {
+    Other, A, Abbr, Address, Article, Aside, Audio, B, Bdo, Blockquote, Body, Br, Button, Caption, Cite, Code, Col, Colgroup, Data, Datalist
+    Dd, Del, Dfn, Div, Dl, Dt, Em, Embed, Fieldset, Figure, Font, Footer, Form, Frameset, H1, H2, H3, H4, H5, H6, Header, Hr, Html, I, Iframe
+    Img, Input, Ins, Kbd, Label, Li, Link, Mark, Math, Meta, Meter, Noscript, Object, Ol, Output, P, Picture, Pre, Progress, Q, Ruby, Samp
+    Script, Section, Select, Small, Source, Span, Strong, Sub, Sup, Table, Tbody, Td, Textarea, Tfoot, Th, Thead, Time, Tr, Ul, Var, Video, Wbr
+}
+fn tag_of(name: str) -> Tag {
+    match name {
+        "a" => .A
+        "abbr" => .Abbr
+        "address" => .Address
+        "article" => .Article
+        "aside" => .Aside
+        "audio" => .Audio
+        "b" => .B
+        "bdo" => .Bdo
+        "blockquote" => .Blockquote
+        "body" => .Body
+        "br" => .Br
+        "button" => .Button
+        "caption" => .Caption
+        "cite" => .Cite
+        "code" => .Code
+        "col" => .Col
+        "colgroup" => .Colgroup
+        "data" => .Data
+        "datalist" => .Datalist
+        "dd" => .Dd
+        "del" => .Del
+        "dfn" => .Dfn
+        "div" => .Div
+        "dl" => .Dl
+        "dt" => .Dt
+        "em" => .Em
+        "embed" => .Embed
+        "fieldset" => .Fieldset
+        "figure" => .Figure
+        "font" => .Font
+        "footer" => .Footer
+        "form" => .Form
+        "frameset" => .Frameset
+        "h1" => .H1
+        "h2" => .H2
+        "h3" => .H3
+        "h4" => .H4
+        "h5" => .H5
+        "h6" => .H6
+        "header" => .Header
+        "hr" => .Hr
+        "html" => .Html
+        "i" => .I
+        "iframe" => .Iframe
+        "img" => .Img
+        "input" => .Input
+        "ins" => .Ins
+        "kbd" => .Kbd
+        "label" => .Label
+        "li" => .Li
+        "link" => .Link
+        "mark" => .Mark
+        "math" => .Math
+        "meta" => .Meta
+        "meter" => .Meter
+        "noscript" => .Noscript
+        "object" => .Object
+        "ol" => .Ol
+        "output" => .Output
+        "p" => .P
+        "picture" => .Picture
+        "pre" => .Pre
+        "progress" => .Progress
+        "q" => .Q
+        "ruby" => .Ruby
+        "samp" => .Samp
+        "script" => .Script
+        "section" => .Section
+        "select" => .Select
+        "small" => .Small
+        "source" => .Source
+        "span" => .Span
+        "strong" => .Strong
+        "sub" => .Sub
+        "sup" => .Sup
+        "table" => .Table
+        "tbody" => .Tbody
+        "td" => .Td
+        "textarea" => .Textarea
+        "tfoot" => .Tfoot
+        "th" => .Th
+        "thead" => .Thead
+        "time" => .Time
+        "tr" => .Tr
+        "ul" => .Ul
+        "var" => .Var
+        "video" => .Video
+        "wbr" => .Wbr
+        _ => .Other
+    }
+}
+
+/// The attributes that make a difference, and what the page says about an element beside them.
+@derive(Copy, Eq)
+pub enum Name {
+    Other, Alt, AriaHidden, AriaModal, Class, Colspan, Content, Datatable, DataSrc, DataSrcset, Dir, Height, Hidden, Href, Id, Itemprop, Lang
+    Name, Property, Rel, Role, Rowspan, Src, Srcset, Start, Summary, Type, Width
+    /// Of the looks of an element, such as `style`.
+    Look
+    /// Its place is fixed on the screen. It has no attribute for that, nor for the next ones: their names have a space.
+    IsFixed
+    /// Its own style hides it.
+    IsHidden
+    /// The picture that the page really shows there, and how large its file is.
+    ShownSrc
+    ShownWidth
+    ShownHeight
+}
+fn name_of(name: str) -> Name {
+    match name {
+        "alt" => .Alt
+        "aria-hidden" => .AriaHidden
+        "aria-modal" => .AriaModal
+        "class" => .Class
+        "colspan" => .Colspan
+        "content" => .Content
+        "datatable" => .Datatable
+        "data-src" => .DataSrc
+        "data-srcset" => .DataSrcset
+        "dir" => .Dir
+        "height" => .Height
+        "hidden" => .Hidden
+        "href" => .Href
+        "id" => .Id
+        "itemprop" => .Itemprop
+        "lang" => .Lang
+        "name" => .Name
+        "property" => .Property
+        "rel" => .Rel
+        "role" => .Role
+        "rowspan" => .Rowspan
+        "src" => .Src
+        "srcset" => .Srcset
+        "start" => .Start
+        "summary" => .Summary
+        "type" => .Type
+        "width" => .Width
+        "align" | "background" | "bgcolor" | "border" | "cellpadding" | "cellspacing" | "frame" | "hspace" | "rules" | "style" | "valign" | "vspace" => .Look
+        "is fixed" => .IsFixed
+        "is hidden" => .IsHidden
+        "shown src" => .ShownSrc
+        "shown width" => .ShownWidth
+        "shown height" => .ShownHeight
+        _ => .Other
+    }
+}
+
+/// How long a text is, with and without its spaces. Lengths are in UTF-16, as JavaScript counts.
+@derive(Copy, Eq)
+pub struct Length {
+    all: u64 = 0
+    /// Spaces at its start and end. A text of only spaces has them all at its start.
+    before: u64 = 0
+    after: u64 = 0
+    /// From the first to the last that is not a space, with one for all spaces that follow each other. 0 without any.
+    core: u64 = 0
+    commas: u64 = 0
+    /// Commas of other scripts too.
+    all_commas: u64 = 0
+}
+/// The length of one text and then another.
+pub fn Length.then(a: Length, b: Length) -> Length {
+    let all = a.all + b.all
+    if b.core == 0 { return if a.core == 0 { Length { all, before: all } } else { Length { all, after: a.after + b.all, ..a } } }
+    if a.core == 0 { return Length { all, before: a.all + b.before, ..b } }
+    let gap: u64 = if a.after + b.before > 0 { 1 } else { 0 }
+    Length { all, before: a.before, after: b.after, core: a.core + gap + b.core, commas: a.commas + b.commas, all_commas: a.all_commas + b.all_commas }
+}
+/// What `trim` leaves of it.
+pub fn Length.trimmed(l: Length) -> u64 { l.all - l.before - l.after }
+/// What JavaScript takes for a space.
+pub fn is_space(c: std.text.Char) -> bool { c == 0xFEFF || c != 0x85 && std.text.is_whitespace(c) }
+fn is_other_comma(c: u32) -> bool {
+    match c {
+        0x060C | 0xFE50 | 0xFE10 | 0xFE11 | 0x2E41 | 0x2E34 | 0x2E32 | 0xFF0C => true
+        _ => false
+    }
+}
+pub fn length_of(s: str) -> Length {
+    let out = Length {}
+    // Spaces since the last that was none.
+    let gap: u64 = 0
+    let i: u64 = 0
+    while i < s.len() {
+        let b = s.byte(i)
+        let units: u64 = 1
+        let is_gap = b == ' ' || b >= 9 && b <= 13
+        let is_other = false
+        if b < 128 { i += 1 } else {
+            let d = std.text.decode_char(s, i)
+            i += d.len
+            if d.len == 4 { units = 2 }
+            is_gap = is_space(d.c)
+            is_other = is_other_comma(d.c)
+        }
+        out.all += units
+        if is_gap {
+            gap += 1
+            continue
+        }
+        if out.core == 0 { out.before = gap } else if gap > 0 { out.core += 1 }
+        gap = 0
+        out.core += units
+        if b == ',' { out.commas += 1 }
+        if b == ',' || is_other { out.all_commas += 1 }
+    }
+    if out.core == 0 { out.before = gap } else { out.after = gap }
+    out
+}
+
+@derive(Copy, Eq)
+enum Kind { Nothing, Document, Element, Text, Comment }
+@derive(Copy)
+struct Node {
+    kind: Kind = .Nothing
+    tag: Tag = .Other
+    /// Not of a drawing or a formula, whose elements can have the same names.
+    is_html: bool = false
+    parent: u32 = 0
+    first: u32 = 0
+    last: u32 = 0
+    before: u32 = 0
+    after: u32 = 0
+    /// Its name in `words`. For a text or a comment, its text in `texts`.
+    word: u32 = 0
+    /// Its attributes are `count` ones from here.
+    from: u32 = 0
+    count: u32 = 0
+}
+struct Word { name: str, tag: Tag, attribute: Name, is_html: bool }
+@derive(Copy)
+struct Attribute { name: Name, text: u32 }
+
+pub struct Tree {
+    priv nodes: Vec<Node>
+    priv words: Vec<Word> = []
+    /// The first is "".
+    priv texts: Vec<str>
+    /// Of the texts that are in nodes. The others stay at nothing.
+    priv lengths: Vec<Length>
+    priv attributes: Vec<Attribute> = []
+    /// How many steps it may still take.
+    priv left: std.cell.Cell<u64>
+}
+/// The whole page, above its first element.
+pub const TOP: u32 = 1
+/// An ordinary page takes a few million at most. This many are about as long as a page may keep somebody waiting.
+pub const MOST_WORK: u64 = 300_000_000
+/// So many nodes fit in 32 bits with room for all that is added.
+const MOST_NODES: u64 = 4_000_000
+const MOST_TEXTS: u64 = 4_000_000
+
+pub fn new_tree(texts: Vec<str>, work: u64) -> Tree {
+    let all: Vec<str> = [""]
+    all.append_cloned(texts)
+    let n = all.len()
+    Tree { nodes: [Node {}, Node { kind: .Document, ..Node {} }], texts: all, lengths: Vec.filled(n, Length {}), left: std.cell.Cell.new<u64>(work) }
+}
+fn word(name: str) -> Word {
+    // `copy.js` writes the namespace before a name that is not of HTML, with a space between them.
+    let is_html = !name.contains(" ")
+    let own = if is_html { name.clone() } else { name[(name.rfind(" ") ?? 0) + 1..].clone() }
+    Word { tag: tag_of(own), attribute: name_of(name), is_html, name: own }
+}
+
+/// Reads what `copy.js` lists. Numbers that do not fit together are no page.
+pub fn read(words: Vec<str>, texts: Vec<str>, nodes: str) -> Tree fails { std.Malformed } {
+    if texts.len() > MOST_TEXTS || words.len() > MOST_TEXTS { fail std.Malformed { at: 0 } }
+    let t = new_tree(texts, MOST_WORK)
+    t.words = [word(w) for w in words]
+    let at: u64 = 0
+    let inside = TOP
+    while at < nodes.len() {
+        match number(nodes, mut at)? {
+            0 => {
+                if inside == TOP { fail std.Malformed { at } }
+                inside = t.parent(inside)
+            }
+            1 => {
+                let text = number(nodes, mut at)? + 1
+                if text >= t.texts.len() { fail std.Malformed { at } }
+                let _ = t.add_text(inside, text.to_u32())
+            }
+            2 => { let _ = t.add(inside, Node { kind: .Comment, ..Node {} }) }
+            // One with something in it. What, does not matter.
+            3 => { let _ = t.add(inside, Node { kind: .Comment, word: 1, ..Node {} }) }
+            4 => {
+                let name = number(nodes, mut at)?
+                let count = number(nodes, mut at)?
+                if name >= t.words.len() || count > nodes.len() { fail std.Malformed { at } }
+                let from = t.attributes.len().to_u32()
+                for _ in 0..count {
+                    let a = number(nodes, mut at)?
+                    let text = number(nodes, mut at)? + 1
+                    if a >= t.words.len() || text >= t.texts.len() { fail std.Malformed { at } }
+                    t.attributes.push(Attribute { name: t.words[a].attribute, text: text.to_u32() })
+                    // Many elements can share one long text, which is read again for each of them.
+                    let _ = t.works(t.texts[text].len())
+                }
+                let w = t.words[name].tag
+                inside = t.add(inside, Node { kind: .Element, tag: w, is_html: t.words[name].is_html, word: name.to_u32(), from, count: count.to_u32(), ..Node {} })
+            }
+            _ => fail std.Malformed { at }
+        }
+        if t.nodes.len() > MOST_NODES { fail std.Malformed { at } }
+    }
+    if inside != TOP { fail std.Malformed { at } }
+    t
+}
+/// The next number, and past the space after it.
+fn number(s: str, mut at: u64) -> u64 fails { std.Malformed } {
+    let n: u64 = 0
+    let from = at
+    while at < s.len() && s.byte(at) != ' ' {
+        let c = s.byte(at)
+        if c < '0' || c > '9' || at - from > 9 { fail std.Malformed { at } }
+        n = n * 10 + (c - '0').to_u64()
+        at += 1
+    }
+    if at == from { fail std.Malformed { at } }
+    at += 1
+    n
+}
+
+// ---------- asking ----------
+
+pub fn Tree.parent(t: Tree, n: u32) -> u32 { t.nodes[n].parent }
+pub fn Tree.first(t: Tree, n: u32) -> u32 { t.nodes[n].first }
+pub fn Tree.last(t: Tree, n: u32) -> u32 { t.nodes[n].last }
+/// The one beside it, or none when this page has taken too much work.
+pub fn Tree.next(t: Tree, n: u32) -> u32 { if t.works(1) { t.nodes[n].after } else { 0 } }
+pub fn Tree.is_element(t: Tree, n: u32) -> bool { t.nodes[n].kind == .Element }
+pub fn Tree.is_text(t: Tree, n: u32) -> bool { t.nodes[n].kind == .Text }
+/// The tag of any element, also of a drawing.
+pub fn Tree.any_tag(t: Tree, n: u32) -> Tag { t.nodes[n].tag }
+/// The tag of an element of HTML, and `Other` for the rest.
+pub fn Tree.tag(t: Tree, n: u32) -> Tag { if t.nodes[n].is_html { t.nodes[n].tag } else { .Other } }
+/// The name of an element, or "".
+pub fn Tree.name(t: Tree, n: u32) -> view str { if t.is_element(n) { t.words[t.nodes[n].word].name } else { t.texts[0] } }
+/// The text of a node that is one, or "".
+pub fn Tree.data(t: Tree, n: u32) -> view str { if t.is_text(n) { t.texts[t.nodes[n].word] } else { t.texts[0] } }
+
+/// Counts work. False when there was too much of it, and from then on every walk through the page ends at once.
+pub fn Tree.works(t: Tree, steps: u64) -> bool {
+    let left = t.left.get()
+    if left < steps {
+        t.left.set(0)
+        return false
+    }
+    t.left.set(left - steps)
+    left > steps
+}
+pub fn Tree.is_too_much(t: Tree) -> bool { t.left.get() == 0 }
+
+/// The next node in the order of the document that is still inside `root`.
+pub fn Tree.follow(t: Tree, n: u32, root: u32) -> u32 {
+    let first = t.nodes[n].first
+    if first != 0 && t.works(1) { first } else { t.skip(n, root) }
+}
+/// The same past everything inside `n`.
+pub fn Tree.skip(t: Tree, n: u32, root: u32) -> u32 {
+    let at = n
+    while at != root && at != 0 && t.works(1) {
+        if t.nodes[at].after != 0 { return t.nodes[at].after }
+        at = t.nodes[at].parent
+    }
+    0
+}
+pub fn Tree.first_element(t: Tree, n: u32) -> u32 {
+    let at = t.first(n)
+    while at != 0 && !t.is_element(at) { at = t.next(at) }
+    at
+}
+pub fn Tree.next_element(t: Tree, n: u32) -> u32 {
+    let at = t.next(n)
+    while at != 0 && !t.is_element(at) { at = t.next(at) }
+    at
+}
+/// The elements directly in it.
+pub fn Tree.elements(t: Tree, n: u32) -> Vec<u32> {
+    let out: Vec<u32> = []
+    let at = t.first_element(n)
+    while at != 0 {
+        out.push(at)
+        at = t.next_element(at)
+    }
+    out
+}
+/// How many elements are directly in it, but not more than `most`.
+pub fn Tree.count(t: Tree, n: u32, most: u64) -> u64 {
+    let out: u64 = 0
+    let at = t.first_element(n)
+    while at != 0 && out < most {
+        out += 1
+        at = t.next_element(at)
+    }
+    out
+}
+/// Every element inside `root` with one of these tags, in the order of the document.
+pub fn Tree.all(t: Tree, root: u32, tags: [Tag]) -> Vec<u32> {
+    let out: Vec<u32> = []
+    let at = t.follow(root, root)
+    while at != 0 {
+        if t.is_element(at) && is_one_of(t.nodes[at].tag, tags) { out.push(at) }
+        at = t.follow(at, root)
+    }
+    out
+}
+fn is_one_of(tag: Tag, tags: [Tag]) -> bool {
+    for x in tags { if x == tag { return true } }
+    false
+}
+/// The first of them, or none.
+pub fn Tree.find(t: Tree, root: u32, tags: [Tag]) -> u32 {
+    let at = t.follow(root, root)
+    while at != 0 && !(t.is_element(at) && is_one_of(t.nodes[at].tag, tags)) { at = t.follow(at, root) }
+    at
+}
+pub fn Tree.is_inside(t: Tree, n: u32, root: u32) -> bool {
+    let at = t.parent(n)
+    while at != 0 && at != root && t.works(1) { at = t.parent(at) }
+    at == root && root != 0
+}
+
+/// How long all of the text in it is.
+pub fn Tree.length(t: Tree, n: u32) -> Length {
+    let out = Length {}
+    let at = n
+    while at != 0 {
+        if t.is_text(at) { out = out.then(t.lengths[t.nodes[at].word]) }
+        at = t.follow(at, n)
+    }
+    out
+}
+/// Whether there is more in it than spaces.
+pub fn Tree.has_text(t: Tree, n: u32) -> bool {
+    let at = n
+    while at != 0 {
+        if t.is_text(at) && t.lengths[t.nodes[at].word].core > 0 { return true }
+        at = t.follow(at, n)
+    }
+    false
+}
+/// Nothing but spaces in this node itself. True for an element.
+pub fn Tree.is_blank(t: Tree, n: u32) -> bool {
+    match t.nodes[n].kind {
+        .Text => t.lengths[t.nodes[n].word].core == 0
+        .Comment => t.nodes[n].word == 0
+        .Nothing | .Document | .Element => true
+    }
+}
+/// All of the text in it.
+pub fn Tree.text(t: Tree, n: u32) -> str {
+    let out = std.text.Builder.new()
+    let at = n
+    while at != 0 {
+        if t.is_text(at) && t.works(t.data(at).len() / 8) { out.push_str(t.data(at)) }
+        at = t.follow(at, n)
+    }
+    out.finish()
+}
+
+pub fn Tree.has(t: Tree, n: u32, name: Name) -> bool { t.find_attribute(n, name).is_some() }
+/// What an attribute says, or "".
+pub fn Tree.get(t: Tree, n: u32, name: Name) -> view str { t.texts[if t.find_attribute(n, name) is .Some(i) { t.attributes[t.nodes[n].from.to_u64() + i].text } else { 0 }] }
+/// Which of its attributes this one is.
+fn Tree.find_attribute(t: Tree, n: u32, name: Name) -> Option<u64> {
+    let from = t.nodes[n].from.to_u64()
+    for i in 0..t.attributes(n) { if t.attributes[from + i].name == name { return .Some(i) } }
+    .None
+}
+/// How many attributes there are, and one of them.
+pub fn Tree.attributes(t: Tree, n: u32) -> u64 { t.nodes[n].count.to_u64() }
+pub fn Tree.attribute(t: Tree, n: u32, i: u64) -> (Name, view str) {
+    if i >= t.attributes(n) { return (.Other, t.texts[0]) }
+    let a = t.attributes[t.nodes[n].from.to_u64() + i]
+    (a.name, t.texts[a.text])
+}
+
+// ---------- changing ----------
+
+fn Tree.add(mut t: Tree, parent: u32, node: Node) -> u32 {
+    let n = t.nodes.len().to_u32()
+    t.nodes.push(node)
+    if parent != 0 { t.append(parent, n) }
+    n
+}
+fn Tree.add_text(mut t: Tree, parent: u32, text: u32) -> u32 {
+    if t.lengths[text].all == 0 { t.lengths[text] = length_of(t.texts[text]) }
+    t.add(parent, Node { kind: .Text, word: text, ..Node {} })
+}
+fn Tree.word_for(mut t: Tree, name: str) -> u32 {
+    let i = t.words.find_index({ w => w.is_html && w.name == name }) ?? t.words.len()
+    if i == t.words.len() { t.words.push(word(name)) }
+    i.to_u32()
+}
+/// A new element of HTML that is nowhere yet.
+pub fn Tree.new_element(mut t: Tree, name: str) -> u32 {
+    let w = t.word_for(name)
+    t.add(0, Node { kind: .Element, tag: t.words[w].tag, is_html: true, word: w, ..Node {} })
+}
+/// Makes another element of it, with the same attributes and the same things in it.
+pub fn Tree.rename(mut t: Tree, n: u32, name: str) {
+    if !t.is_element(n) { return }
+    let w = t.word_for(name)
+    t.nodes[n].word = w
+    t.nodes[n].tag = t.words[w].tag
+    t.nodes[n].is_html = true
+}
+pub fn Tree.set(mut t: Tree, n: u32, name: Name, value: str) {
+    if !t.is_element(n) { return }
+    let text = t.texts.len().to_u32()
+    t.texts.push(value.clone())
+    t.lengths.push(Length {})
+    t.put(n, Attribute { name, text })
+}
+fn Tree.put(mut t: Tree, n: u32, a: Attribute) {
+    let i = t.find_attribute(n, a.name) ?? t.attributes(n)
+    t.own_attributes(n)
+    let at = t.nodes[n].from.to_u64() + i
+    if i == t.attributes(n) {
+        t.attributes.push(a)
+        t.nodes[n].count += 1
+    } else { t.attributes[at] = a }
+}
+pub fn Tree.unset(mut t: Tree, n: u32, name: Name) {
+    let .Some(i) = t.find_attribute(n, name) else { return }
+    t.own_attributes(n)
+    let at = t.nodes[n].from.to_u64() + i
+    // The last ones in the list are its own now.
+    let _ = try t.attributes.remove(at)
+    t.nodes[n].count -= 1
+}
+/// Writes its attributes once more, at the end of the list, because a clone reads the same ones.
+fn Tree.own_attributes(mut t: Tree, n: u32) {
+    let from = t.nodes[n].from.to_u64()
+    t.nodes[n].from = t.attributes.len().to_u32()
+    for i in from..from + t.attributes(n) {
+        let a = t.attributes[i]
+        t.attributes.push(a)
+    }
+}
+/// Gives `to` everything that `from` says about itself, in place of what it said.
+pub fn Tree.take_attributes(mut t: Tree, to: u32, from: u32) {
+    for i in 0..t.attributes(from) {
+        let a = t.attributes[t.nodes[from].from.to_u64() + i]
+        // What has no name here is not looked at after this, and there can be several of it.
+        if a.name != .Other && a.name != .Look { t.put(to, a) }
+    }
+}
+
+/// Takes it out of the page. What is in it stays in it.
+pub fn Tree.remove(mut t: Tree, n: u32) {
+    let node = t.nodes[n]
+    if node.parent == 0 { return }
+    if node.before != 0 { t.nodes[node.before].after = node.after } else { t.nodes[node.parent].first = node.after }
+    if node.after != 0 { t.nodes[node.after].before = node.before } else { t.nodes[node.parent].last = node.before }
+    t.nodes[n].parent = 0
+    t.nodes[n].before = 0
+    t.nodes[n].after = 0
+}
+/// Moves it to the end of `parent`.
+pub fn Tree.append(mut t: Tree, parent: u32, n: u32) {
+    if parent == 0 || n == 0 || parent == n { return }
+    t.remove(n)
+    let last = t.nodes[parent].last
+    t.nodes[n].parent = parent
+    t.nodes[n].before = last
+    if last != 0 { t.nodes[last].after = n } else { t.nodes[parent].first = n }
+    t.nodes[parent].last = n
+}
+/// Puts `new` where `old` is.
+pub fn Tree.replace(mut t: Tree, old: u32, new: u32) {
+    if old == 0 || new == 0 || old == new { return }
+    t.remove(new)
+    let node = t.nodes[old]
+    if node.parent == 0 { return }
+    t.nodes[new].parent = node.parent
+    t.nodes[new].before = node.before
+    t.nodes[new].after = node.after
+    if node.before != 0 { t.nodes[node.before].after = new } else { t.nodes[node.parent].first = new }
+    if node.after != 0 { t.nodes[node.after].before = new } else { t.nodes[node.parent].last = new }
+    t.nodes[old].parent = 0
+    t.nodes[old].before = 0
+    t.nodes[old].after = 0
+}
+/// Puts everything that is in `from` at the end of `to`.
+pub fn Tree.move_all(mut t: Tree, from: u32, to: u32) {
+    let at = t.first(from)
+    while at != 0 {
+        let after = t.next(at)
+        t.append(to, at)
+        at = after
+    }
+}
+/// A second one of it with everything in it, that is nowhere yet.
+pub fn Tree.clone_of(mut t: Tree, n: u32) -> u32 {
+    let made = t.add(0, alone(t.nodes[n]))
+    // The node before this one, and its clone. The parent of this one is that or is around it.
+    let from = n
+    let to = made
+    let at = t.follow(n, n)
+    while at != 0 {
+        while from != t.parent(at) {
+            from = t.parent(from)
+            to = t.parent(to)
+        }
+        to = t.add(to, alone(t.nodes[at]))
+        from = at
+        at = t.follow(at, n)
+    }
+    made
+}
+fn alone(node: Node) -> Node { Node { parent: 0, first: 0, last: 0, before: 0, after: 0, ..node } }

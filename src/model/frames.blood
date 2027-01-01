@@ -1,0 +1,40 @@
+/// The frames of a page and the worlds that scripts of Bloodhound have in them, as the engine tells of both. So `guest.js`
+/// never has to say that it is there, and a page has no part in where Bloodhound's scripts run.
+namespace frames
+
+/// More frames than this never wait at once: the engine makes the world of a frame right after the frame went somewhere.
+const MOST: u64 = 200
+
+/// A frame that went somewhere. `session` is the DevTools session of its process.
+struct Going { session: str, id: str, url: str, is_top: bool }
+/// Frames that went somewhere and have no world yet.
+pub struct State { going: Vec<Going> = [] }
+
+/// A world of ours in a frame. `is_top`: the frame is the page itself. The address is "" when the engine did not tell it.
+@derive(Eq)
+pub struct Came { context: i64, url: str, is_top: bool }
+
+/// `Page.frameNavigated`.
+pub fn State.on_went(mut s: State, session: str, e: std.json.Value) {
+    let frame = js.get(e, "frame")
+    let id = js.str(frame, "id")
+    if id == "" { return }
+    s.going.retain({ g => g.id != id || g.session != session })
+    if s.going.len() >= MOST { let _ = try s.going.remove(0) }
+    s.going.push(Going { session: session.clone(), id, url: js.str(frame, "url"), is_top: session == "" && js.str(frame, "parentId") == "" })
+}
+/// `Runtime.executionContextCreated`. Nothing when it is not the world with this name.
+pub fn State.on_world(mut s: State, session: str, e: std.json.Value, name: str, has_main: bool) -> Option<Came> {
+    let context = js.get(e, "context")
+    let more = js.get(context, "auxData")
+    // A page cannot make such a world, whatever it calls its frames.
+    if js.str(context, "name") != name || js.str(more, "type") != "isolated" { return .None }
+    // The empty page of a new window went nowhere. It comes before any frame in it can.
+    let came = Came { context: js.int(context, "id"), url: "", is_top: session == "" && !has_main }
+    let id = js.str(more, "frameId")
+    for g in s.going { if g.id == id && g.session == session { came = Came { url: g.url.clone(), is_top: g.is_top, ..came } } }
+    s.going.retain({ g => g.id != id || g.session != session })
+    .Some(came)
+}
+/// All frames of this process are gone.
+pub fn State.forget(mut s: State, session: str) { s.going.retain({ g => g.session != session }) }

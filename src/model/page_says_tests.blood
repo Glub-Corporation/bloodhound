@@ -1,0 +1,34 @@
+namespace page_says
+
+fn title_of(title: str, body: str) -> str { short_title(page_tree.page(body), title) }
+fn said(head: str) -> About { about(page_tree.page("<html><head>$head</head></html>"), "Ponds of the north") }
+/// The markup of these tests cannot have a quote in a text, so this is for JSON alone.
+fn json(s: str) -> About { described(page_tree.page("<h1>x</h1>"), s, "Why ponds go so very quiet | The Pond") ?? About { title: "none" } }
+
+test "the name of the site is no part of the title" {
+    assert(title_of("Why ponds go so very quiet | The Pond", "") == "Why ponds go so very quiet")
+    // Four words can as well be all of it.
+    assert(title_of("Why ponds go quiet | The Pond", "") == "Why ponds go quiet | The Pond")
+    assert(title_of("Why ponds go so very quiet - Nature - The Pond", "") == "Why ponds go so very quiet - Nature")
+    assert(title_of("The Pond » Why ponds go so very quiet", "") == "Why ponds go so very quiet")
+    assert(title_of("The Pond: Why ponds go so very quiet", "") == "Why ponds go so very quiet" && title_of("The Pond: Why ponds go so very quiet", "<h1> The Pond: Why ponds go so very quiet </h1>") == "The Pond: Why ponds go so very quiet")
+    assert(title_of("Short", "<h1>What  the heading says about the ponds</h1>") == "What the heading says about the ponds" && title_of("Short", "<h1>One</h1><h1>Two</h1>") == "Short")
+    for odd in ["", " ", "|", " | ", " - - ", ": ", ":", "»", "a » b", " » ", "é - é", "- - -"] { assert(title_of(odd, "").len() <= odd.len()) }
+}
+test "what a page tells social networks is taken in order" {
+    assert(said("<meta property=\"og:title\" content=\" One &amp; two \"><meta name=\"twitter:title\" content=\"Three\">").title == "One & two")
+    assert(said("<meta name=\"DC.Title\" content=\"A\"><meta property=\"x og : title y\" content=\"B\"><meta name=\"title\" content=\"C\">").title == "A")
+    assert(said("<meta name=\"parsely-title\" content=\"A\"><meta property=\"og:title\" content=\"\">").title == "A")
+    assert(said("<meta name=\"subtitle\" content=\"A\"><meta name=\"og:titles\" content=\"B\">").title == "Ponds of the north")
+    assert(said("<meta name=\"author\" content=\"Ann\"><meta name=\"author\" content=\"Bea\">").byline == "Bea")
+    assert(said("<meta property=\"article:author\" content=\"Ann\">").byline == "Ann" && said("<meta property=\"article:author\" content=\"https://pond.example/ann\">").byline == "")
+    assert(name_key(" weibo:article : title ") == "weibo:article:title" && name_key("é") == "" && name_key("dc") == "" && property_key("é:title ogé") == "")
+}
+test "what a page tells search engines comes before that" {
+    let context = "\"@context\":\"https://schema.org\""
+    assert(json("{$context,\"@type\":\"NewsArticle\",\"headline\":\" Ponds \",\"author\":{\"name\":\" Ann \"}}") == About { title: "Ponds", byline: "Ann" })
+    assert(json("<![CDATA[ {$context,\"@graph\":[{\"@type\":\"Person\"},{\"@type\":\"Article\",\"name\":\"Ponds\",\"author\":[{\"name\":\"Ann\"},null,{\"name\":\"Bea\"}]}]} ]]>") == About { title: "Ponds", byline: "Ann, Bea" })
+    assert(json("{$context,\"@type\":\"Article\",\"name\":\"The Pond\",\"headline\":\"Why ponds go so quiet\"}").title == "Why ponds go so quiet")
+    assert(json("[{\"@type\":\"Person\"},{$context,\"@type\":\"BlogPosting\",\"name\":\"A\"}]").title == "A")
+    for no in ["", "{", "null", "7", "\"x\"", "[]", "{}", "{$context}", "{$context,\"@type\":\"Person\"}", "{$context,\"@type\":[\"Article\"]}", "{\"@type\":\"Article\"}", "{\"@context\":\"https://other.example\",\"@type\":\"Article\"}", "{$context,\"@graph\":[null]}", "{$context,\"@graph\":7}", "[7]", "[".repeat(100_000)] { assert(json(no).title == "none") }
+}

@@ -165,13 +165,17 @@ fn page_at(path: str, port: u32, site: u64) -> str {
         "/dir/sub/next" => {
             let query = path[end..path.len()].clone()
             let n = std.num.parse_i64(query.replace("?p=", "")) ?? 1
-            "<!doctype html><title>Page $n</title><a href='/dir/sub/next?p=${n - 1}'>Previous</a> <a href='/dir/sub/next?p=${n + 1}'>Next</a>"
+            "<!doctype html><title>Page $n</title><button onclick=\"document.title='pressed the wrong one'\">Send feedback</button> <a href='/dir/sub/next?p=${n - 1}'>Previous</a> <a href='/dir/sub/next?p=${n + 1}'>Next</a>"
         }
+        // A map over all of the page takes every wheel for itself.
+        "/scroll/map" => "<!doctype html><title>Map</title><body style='margin:0;height:9000px'><div id=map style='position:fixed;inset:0;background:#cde'></div><script>map.addEventListener('wheel',e=>e.preventDefault(),{passive:false})</script>"
+        // An app, where only a box inside the page scrolls.
+        "/scroll/box" => "<!doctype html><title>Box</title><body style='margin:0;height:100vh;overflow:hidden'><div id=box style='height:100vh;overflow:auto;background:#cde'><div style='width:4000px;height:9000px'>box</div></div>"
         "/files" => file_links(site)
         "/drop" => PAGE_DROP
         "/touch" => PAGE_TOUCH
         "/motion" => motion_page(path)
-        "/keyboard/login" | "/keyboard/letters" | "/keyboard/mail" | "/keyboard/comments" | "/keyboard/posts" | "/keyboard/music" | "/keyboard/video" | "/keyboard/player" => keyboard_page(path[0..end], port)
+        "/keyboard/login" | "/keyboard/letters" | "/keyboard/mail" | "/keyboard/comments" | "/keyboard/posts" | "/keyboard/music" | "/keyboard/video" | "/keyboard/player" | "/keyboard/players" | "/keyboard/many" => keyboard_page(path[0..end], port)
         "/permissions" => permission_page(port)
         "/permissions-frame" => permission_frame()
         "/reader-article" => filled(PAGE_ARTICLE, port)

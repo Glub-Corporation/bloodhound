@@ -79,6 +79,9 @@ test "a page that is open already is shown instead of opened twice" {
     s.nodes.insert("trail-2", node("trail-2", "https://example.com/next"))
     let w = Watch {}
     assert(w.on_new_window(s, "trail-1", "HTTPS://example.com/next") == .Some(.Show { page: "trail-2" }))
+    // Two empty windows are never the same: each is for its page to write into.
+    s.nodes.insert("trail-3", node("trail-3", "about:blank"))
+    assert(w.on_new_window(s, "trail-1", "about:blank") == .Some(.Open { parent: "trail-1", url: "about:blank" }))
     // Another copy of the page itself is wanted.
     assert(w.on_new_window(s, "trail-1", START) == .Some(.Open { parent: "trail-1", url: START.clone() }))
 }

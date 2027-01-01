@@ -1,0 +1,58 @@
+namespace page_copy
+
+const TEXT: str = "Frogs are quiet at noon, and nobody knows why. They sing again once the sun is behind the reeds. By then the herons have gone home, the water is dark, and nothing moves on it but the wind. So the pond has its evening."
+/// A page as `copy.js` writes it.
+fn page(title: str, head: str, body: str) -> str {
+    let l = page_tree.listing("<html lang=\"en\"><head>$head</head><body>$body</body></html>")
+    let words = js.list([js.quote(w) for w in l.words])
+    let texts = js.list([js.quote(w) for w in l.texts])
+    let nodes = js.quote(std.text.join(l.nodes, " "))
+    js.object().str("url", "https://www.pond.example/a#top").str("base", "https://www.pond.example/").str("title", title).raw("words", words).raw("texts", texts).raw("nodes", nodes).end()
+}
+fn read_article(body: str) -> std.json.Value { if article_of(page("Why ponds go quiet - The Pond", "", body)) is .Article(text) { js.parse(text) } else { .Null } }
+
+test "an article is made of what a page says" {
+    let v = read_article("<div class=\"menu\">Home</div><div><h1>Why ponds go quiet</h1><p rel=\"author\">Ann Reed</p><p>${TEXT.repeat(3)}</p><p><a href=\"/b\">More</a> $TEXT</p></div>")
+    let body = js.raw(v, "body")
+    assert(js.str(v, "title") == "Why ponds go quiet" && js.str(v, "byline") == "Ann Reed" && js.str(v, "lang") == "en" && js.str(v, "site") == "pond.example")
+    assert(body.contains("https://www.pond.example/b") && !body.contains("Home") && !body.contains("Ann") && !body.contains("\"h1\"") && !body.contains("\"h2\""))
+}
+test "what stands over the page or is named an advertisement is left out" {
+    let v = read_article("<div><p>${TEXT.repeat(3)}</p><p is_fixed=\"\">We value cookies</p><div class=\"box top-ad\">Buy a pond</div><div id=\"ads\">Buy two</div><p class=\"x-add\">Kept one</p><p class=\"ad\">Kept too. $TEXT$TEXT</p></div>")
+    let body = js.raw(v, "body")
+    assert(!body.contains("cookies") && !body.contains("Buy") && body.contains("Kept one") && body.contains("Kept too"))
+    // An article can be in a pop-up.
+    let popup = read_article("<div is_fixed=\"\"><p>${TEXT.repeat(6)}</p></div>")
+    assert(js.raw(popup, "body").contains("Frogs"))
+}
+test "a picture is the file that the page shows" {
+    let v = read_article("<div><p>${TEXT.repeat(3)}</p><p><img src=\"small.gif\" srcset=\"a.png 2x\" shown_src=\"https://www.pond.example/large.png\" shown_width=\"640\" shown_height=\"260\"></p><p><img src=\"dot.gif\" shown_src=\"https://www.pond.example/other.gif\" shown_width=\"63\" shown_height=\"9\"></p></div>")
+    let body = js.raw(v, "body")
+    assert(body.contains("large.png") && body.contains("\"width\":640") && !body.contains("small.gif") && body.contains("dot.gif") && !body.contains("other.gif"))
+}
+test "what is no page makes no article" {
+    assert(article_of("long") == .TooLong && article_of(page("", "", "")) == .None && article_of(page("x", "", "<p>Short.</p>")) == .None)
+    let whole = page("x", "", "<p>${TEXT.repeat(4)}</p>")
+    assert(article_of(whole) != .None)
+    for s in ["", "none", "{", "{}", "[]", "null", whole.replace("\"nodes\":\"4", "\"nodes\":\"9"), whole.replace("\"title\":\"x\"", "\"title\":7"), whole.replace("\"words\":[", "\"words\":[[],"), whole.replace("\"nodes\":\"", "\"nodes\":\"0 ")] { assert(article_of(s) == .None) }
+}
+test "a page that is made to take for ever is called too long" {
+    let n: u64 = 60_000
+    let nodes = std.text.Builder.new()
+    nodes.push_str("4 0 0 4 1 0 ")
+    for _ in 0..n { nodes.push_str("4 2 0 1 0 ") }
+    for _ in 0..n + 1 { nodes.push_str("0 ") }
+    nodes.push_str("0")
+    let said = js.object().str("url", "").str("base", "").str("title", "").raw("words", "[\"html\",\"body\",\"div\"]").raw("texts", js.list([js.quote(TEXT)])).str("nodes", nodes.finish()).end()
+    assert(article_of(said) == .TooLong)
+}
+test "and so is one where each element has the same very long name" {
+    // It comes over once, but would be read for each of them.
+    let nodes = std.text.Builder.new()
+    nodes.push_str("4 0 0 4 1 0 ")
+    for _ in 0..2000u64 { nodes.push_str("4 2 1 3 0 1 1 0 ") }
+    nodes.push_str("0 0")
+    let texts = js.list([js.quote("pond ".repeat(200_000)), js.quote(TEXT)])
+    let said = js.object().str("url", "").str("base", "").str("title", "").raw("words", "[\"html\",\"body\",\"p\",\"class\"]").raw("texts", texts).str("nodes", nodes.finish()).end()
+    assert(article_of(said) == .TooLong)
+}

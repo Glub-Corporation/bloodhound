@@ -1,0 +1,144 @@
+namespace page_tree
+
+/// Lists a page as `copy.js` does. The markup has to be whole: every element is closed and every value is in quotes.
+/// A `_` in the name of an attribute is a space.
+struct Listing { words: Vec<str> = [], texts: Vec<str> = [], nodes: Vec<str> = [] }
+fn place_of(mut all: Vec<str>, s: str) -> u64 {
+    let i = all.find_index({ x => x == s }) ?? all.len()
+    if i == all.len() { all.push(s.clone()) }
+    i
+}
+pub fn listing(markup: str) -> Listing {
+    let l = Listing {}
+    let at: u64 = 0
+    while at < markup.len() {
+        if markup.byte(at) != '<' {
+            let end = markup.find_from("<", at) ?? markup.len()
+            l.nodes.push("1 ${place_of(mut l.texts, markup[at..end].clone())}")
+            at = end
+            continue
+        }
+        if markup[at..].starts_with("<!--") {
+            let end = markup.find_from("-->", at) ?? markup.len()
+            l.nodes.push(if markup[at + 4..end].trim().is_empty() { "2" } else { "3" })
+            at = end + 3
+            continue
+        }
+        let end = markup.find_from(">", at) ?? markup.len()
+        let inside = markup[at + 1..end].clone()
+        at = end + 1
+        if inside.starts_with("/") {
+            l.nodes.push("0")
+            continue
+        }
+        let name_end = inside.find(" ") ?? inside.len()
+        let name = inside[0..name_end].clone()
+        let from = name_end
+        let n: u64 = 0
+        let list = ""
+        while (try inside.find_from("=\"", from)).ok() is .Some(equals) {
+            let close = inside.find_from("\"", equals + 2) ?? inside.len()
+            let key = inside[from..equals].trim().replace("_", " ")
+            list.push(" ${place_of(mut l.words, key)} ${place_of(mut l.texts, inside[equals + 2..close].clone())}")
+            n += 1
+            from = close + 1
+        }
+        l.nodes.push("4 ${place_of(mut l.words, name.replace(":", " "))} $n$list")
+        if ["br", "hr", "img", "input", "link", "meta", "source", "wbr"].to_vec().any({ x => x == name }) { l.nodes.push("0") }
+    }
+    l
+}
+pub fn page(markup: str) -> Tree {
+    let l = listing(markup)
+    read(l.words, l.texts, std.text.join(l.nodes, " ")) ?? new_tree([], 0)
+}
+/// What is in an element, as markup again.
+pub fn shown(t: Tree, n: u32) -> str {
+    let out = ""
+    let at = t.first(n)
+    while at != 0 {
+        out.push(if t.is_element(at) { "<${t.name(at)}>${shown(t, at)}</${t.name(at)}>" } else { t.data(at).to_owned() })
+        at = t.next(at)
+    }
+    out
+}
+
+test "a page is read with its names, attributes and texts" {
+    let t = page("<div id=\"a\" class=\"x y\"><p>One <b>two</b></p><!-- --><!--x--><svg:a href=\"/b\"></svg:a></div>")
+    let div = t.first(TOP)
+    assert(t.tag(div) == .Div && t.get(div, .Id) == "a" && t.get(div, .Class) == "x y" && !t.has(div, .Href) && t.get(div, .Href) == "")
+    assert(shown(t, TOP) == "<div><p>One <b>two</b></p><a></a></div>")
+    let link = t.last(div)
+    assert(t.tag(link) == .Other && t.any_tag(link) == .A && t.name(link) == "a" && t.get(link, .Href) == "/b")
+    assert(t.text(div) == "One two" && t.count(div, 9) == 2 && t.is_blank(t.next(t.first(div))) && !t.is_blank(t.next(t.next(t.first(div)))))
+    assert(t.find(TOP, [.B, .Br]) == t.all(TOP, [.B])[0] && t.is_inside(t.find(TOP, [.B]), div) && !t.is_inside(div, link))
+}
+test "nothing is asked of no node" {
+    let t = page("<p>x</p>")
+    assert(t.parent(0) == 0 && t.first(0) == 0 && t.next(0) == 0 && t.follow(0, 0) == 0 && t.text(0) == "" && t.name(0) == "" && t.get(0, .Src) == "")
+    assert(t.length(0) == Length {} && t.all(0, [.P]).is_empty() && !t.is_inside(1, 0) && !t.is_element(0) && t.attributes(0) == 0)
+    t.remove(0)
+    t.append(0, 2)
+    t.append(2, 0)
+    t.replace(0, 2)
+    t.replace(2, 0)
+    t.set(0, .Id, "x")
+    t.unset(0, .Id)
+    t.rename(0, "p")
+    t.move_all(0, 2)
+    assert(shown(t, TOP) == "<p>x</p>")
+}
+test "numbers that do not fit together are no page" {
+    for nodes in ["0", "1 0", "1", "4 0 0", "4 1 0 0", "4 0 1 0 0", "4 0 1 5 0 0", "4 0 99999999999 0", "5", "x", "4 0 0  0", " ", "-1", "4 0 1 0", "4 0 0 1 7 0", "18446744073709551617", "4 0 4000000000 0"] {
+        assert((try read(["p"], [], nodes)).is_err())
+    }
+    assert((try read(["p"], ["x"], "4 0 1 0 0 1 0 0")).is_ok() && (try read([], [], "")).is_ok())
+}
+test "a page that is very deep or very large does not end Bloodhound" {
+    let n: u64 = 200_000
+    let nodes = std.text.Builder.new()
+    for _ in 0..n { nodes.push_str("4 0 0 ") }
+    nodes.push_str("1 0")
+    for _ in 0..n { nodes.push_str(" 0") }
+    let t = read(["div"], ["deep"], nodes.finish()) ?? new_tree([], 0)
+    assert(t.text(TOP) == "deep" && t.length(TOP).core == 4 && t.all(TOP, [.Div]).len() == n && !t.is_too_much())
+    let copy = t.clone_of(t.first(TOP))
+    assert(t.text(copy) == "deep" && t.parent(copy) == 0)
+    // Asking the same of every element takes longer than the universe is old. It ends all the same.
+    let deep = t.all(TOP, [.Div])
+    let sum: u64 = 0
+    for x in deep { sum += t.length(x).core }
+    assert(t.is_too_much() && t.follow(TOP, TOP) == 0 && t.next(copy) == 0 && sum < 4 * n)
+}
+test "lengths are those of the whole text, with one space for several" {
+    assert(length_of("") == Length {} && length_of(" \n") == Length { all: 2, before: 2 })
+    assert(length_of("  a,  é\u{1f438}، ") == Length { all: 11, before: 2, after: 1, core: 7, commas: 1, all_commas: 2 })
+    for (a, b) in [("a ", " b"), ("a", "b"), (" ", " b "), ("a, ", " \u{a0}"), ("", "a"), ("  ", " "), (" a  b ", "c ")] {
+        let whole = length_of("$a$b")
+        assert(length_of(a).then(length_of(b)) == whole)
+        assert(whole.core == article_text.units(article_text.words_of("$a$b")) && whole.trimmed() == article_text.units(article_text.trim("$a$b")))
+    }
+}
+test "a page changes without its clone, and its clone without the page" {
+    let t = page("<div class=\"a\"><p id=\"b\">One</p><p>Two</p></div>")
+    let div = t.first(TOP)
+    let copy = t.clone_of(div)
+    let p = t.first(div)
+    t.set(p, .Id, "new")
+    t.set(p, .Lang, "en")
+    t.unset(div, .Class)
+    t.rename(div, "section")
+    let twin = t.first(copy)
+    assert(t.get(twin, .Id) == "b" && t.attributes(twin) == 1 && t.get(p, .Id) == "new" && t.get(p, .Lang) == "en")
+    assert(t.get(copy, .Class) == "a" && !t.has(div, .Class) && t.tag(copy) == .Div && t.tag(div) == .Section)
+    t.replace(p, twin)
+    assert(shown(t, TOP) == "<section><p>One</p><p>Two</p></section>" && t.parent(p) == 0 && t.first(copy) == t.last(copy))
+    t.move_all(div, copy)
+    assert(shown(t, copy) == "<p>Two</p><p>One</p><p>Two</p>" && t.first(div) == 0 && t.last(div) == 0)
+    t.remove(t.next(t.first(copy)))
+    t.append(copy, t.first(copy))
+    assert(shown(t, copy) == "<p>Two</p><p>Two</p>")
+    let made = t.new_element("span")
+    t.take_attributes(made, p)
+    assert(t.tag(made) == .Span && t.get(made, .Id) == "new" && t.parent(made) == 0)
+}

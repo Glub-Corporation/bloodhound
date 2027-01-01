@@ -1,0 +1,137 @@
+/// Scrolling a page by key. Nothing runs in the page for it: it gets the wheel, as from a mouse, so the engine glides,
+/// also in a page that scrolls inside a box of its own.
+namespace scrolling
+
+@derive(Copy, Eq)
+pub enum Way { Down, Up, Left, Right, HalfDown, HalfUp, PageDown, PageUp, ToTop, ToBottom, ToLeftEdge, ToRightEdge }
+
+/// How far one press goes.
+const STEP: f64 = 160.0
+/// Further than any page is long, for a box in it of which nothing is known. The engine stops at its end.
+const FAR: f64 = 10_000_000.0
+/// How many steps the way to an edge takes. The engine shows one a frame.
+const FRAMES: u64 = 10
+/// A gap at the side of the page that is wider is a scrollbar. Less can come from rounding.
+const GAP: f64 = 2.0
+
+/// A page as the engine measures it, in its own pixels.
+@derive(Copy)
+pub struct Page {
+    /// The view, with the scrollbars.
+    wide: f64
+    high: f64
+    /// What it shows of the page.
+    shown_wide: f64
+    shown_high: f64
+    /// The whole page, and where in it the view is.
+    whole_wide: f64
+    whole_high: f64
+    x: f64
+    y: f64
+}
+/// Where the wheel turns, and how far it goes, all in the pixels of the page. An edge takes several, one after the other.
+@derive(Eq)
+pub struct Turn { x: f64, y: f64, is_across: bool, is_edge: bool, by: Vec<f64> }
+
+/// `glides` is off for who asks Windows for less motion. The engine sees to that by itself for a real wheel.
+pub fn turn(p: Page, way: Way, glides: bool) -> Turn {
+    let is_across = match way {
+        .Left | .Right | .ToLeftEdge | .ToRightEdge => true
+        _ => false
+    }
+    // Over the scrollbar of the page itself the wheel always reaches the page, also under a map or a box that would take it.
+    // Without one, what scrolls is most likely in the middle.
+    let beside = p.wide - p.shown_wide
+    let below = p.high - p.shown_high
+    let has_bar = if is_across { below > GAP && p.whole_wide > p.shown_wide } else { beside > GAP && p.whole_high > p.shown_high }
+    let x = if has_bar && !is_across { p.wide - beside / 2.0 } else { p.shown_wide / 2.0 }
+    let y = if has_bar && is_across { p.high - below / 2.0 } else { p.shown_high / 2.0 }
+    let before = if is_across { p.x } else { p.y }
+    let after = if is_across { p.whole_wide - p.shown_wide - p.x } else { p.whole_high - p.shown_high - p.y }
+    // A page that hides its scrollbar gives itself away once it is not at its start.
+    let is_known = has_bar || before > 0.0
+    let (is_edge, by) = match way {
+        .Down | .Right => (false, [STEP].to_vec())
+        .Up | .Left => (false, [-STEP].to_vec())
+        .HalfDown => (false, [p.shown_high * 0.5].to_vec())
+        .HalfUp => (false, [p.shown_high * -0.5].to_vec())
+        .PageDown => (false, [p.shown_high * 0.9].to_vec())
+        .PageUp => (false, [p.shown_high * -0.9].to_vec())
+        .ToBottom | .ToRightEdge => (true, if is_known { to_edge(after, glides) } else { [FAR].to_vec() })
+        .ToTop | .ToLeftEdge => (true, if is_known { [-by for by in to_edge(before, glides)] } else { [-FAR].to_vec() })
+    }
+    Turn { x, y, is_across, is_edge, by }
+}
+/// Slow at both ends. The size of a page is rounded, so it goes one pixel further. Not more: the engine lets a page swing at
+/// its end like rubber, by how much further it was pushed.
+fn to_edge(left: f64, glides: bool) -> Vec<f64> {
+    let whole = left + 1.0
+    if !glides { return [whole].to_vec() }
+    [whole * (eased(i) - eased(i - 1)) for i in 1..FRAMES + 1]
+}
+fn eased(i: u64) -> f64 {
+    let t = i.to_f64() / FRAMES.to_f64()
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// How far the wheel turns to go `by`, in points of the screen, as Windows counts it: 120 is a notch. That is `lines` lines,
+/// as set in Windows. Nothing when the setting does not let the wheel go a certain way.
+pub fn notches(by: f64, lines: u32) -> Option<i32> {
+    if lines == 0 || lines > 100 { return .None }
+    .Some(std.f64.round(by * 120.0 / (lines.to_f64() * 100.0 / 3.0)).to_i32())
+}
+
+/// The first half: how large is the page, and where is it now?
+pub fn start(a: hound.App, v: view.View, way: Way) needs { std.Unsafe, win.Win } {
+    view.edit(a, v.id) { mut s => s.scrolls += 1 }
+    page.cdp(a, v.wv, "", "Page.getLayoutMetrics", "{}", .Measured { id: v.id, nth: scrolls(a, v.id), way })
+}
+fn scrolls(a: hound.App, id: u32) -> u64 { view.peek(a, id, 0) { s => s.scrolls } }
+pub fn on_measured(a: hound.App, id: u32, nth: u64, way: Way, said: str) needs { std.Unsafe, win.Win } {
+    let .Some(v) = view.find(a, id) else { return }
+    let m = js.parse(said)
+    let shown = js.get(m, "cssLayoutViewport")
+    let whole = js.get(m, "cssContentSize")
+    let zoom = com.float(v.ctrl, slot.CTRL_ZOOM_FACTOR)
+    // How many pixels of the view are one of the page.
+    let scale = zoom * raster_scale(v)
+    if scale <= 0.0 { return }
+    let p = Page {
+        wide: view.peek(a, id, 0) { s => s.width }.to_f64() / scale
+        high: view.peek(a, id, 0) { s => s.height }.to_f64() / scale
+        shown_wide: js.float(shown, "clientWidth", 0.0)
+        shown_high: js.float(shown, "clientHeight", 0.0)
+        whole_wide: js.float(whole, "width", 0.0)
+        whole_high: js.float(whole, "height", 0.0)
+        x: js.float(shown, "pageX", 0.0)
+        y: js.float(shown, "pageY", 0.0)
+    }
+    if p.shown_wide <= 0.0 || p.shown_high <= 0.0 { return }
+    let glides = a.layer == 0 || !layer.peek(a) { l => l.state.look.seen.still }
+    let t = turn(p, way, glides)
+    if !t.is_edge {
+        let turned = notches(t.by[0] * zoom, win.wheel_lines(t.is_across))
+        if turned is .Some(n) {
+            let at = win.Point { x: (t.x * scale).to_i32(), y: (t.y * scale).to_i32() }
+            // Down is backwards for one wheel, and right is forwards for the other.
+            let _ = com.call4(v.comp, slot.COMP_SEND_MOUSE_INPUT, if t.is_across { hound.HWHEEL } else { hound.WHEEL }.to_u64(), 0, (if t.is_across { n } else { -n }).to_u32().to_u64(), win.packed(at))
+            return
+        }
+    }
+    // A real wheel goes one page at most, and nowhere when it is off in Windows. This one goes as far as it is told, at once.
+    go_on(a, id, nth, t, 0)
+}
+/// Turns it for one more frame, unless another key came since. The engine answers when that is on screen. Several at a time would become one jump.
+pub fn go_on(a: hound.App, id: u32, nth: u64, t: Turn, n: u64) needs { std.Unsafe, win.Win } {
+    if n >= t.by.len() || nth != scrolls(a, id) { return }
+    let .Some(v) = view.find(a, id) else { return }
+    let by = t.by[n]
+    let (dx, dy) = if t.is_across { (by, 0.0f64) } else { (0.0f64, by) }
+    page.cdp(a, v.wv, "", "Input.dispatchMouseEvent", js.object().str("type", "mouseWheel").raw("x", "${t.x}").raw("y", "${t.y}").raw("deltaX", "$dx").raw("deltaY", "$dy").end(), .Wheeled { id, nth, turn: t.clone(), n: n + 1 })
+}
+fn raster_scale(v: view.View) -> f64 needs { std.Unsafe, win.Win } {
+    let newer = com.query(v.ctrl, slot.CTRL3_ID)
+    let scale = com.float(newer, slot.CTRL3_RASTERIZATION_SCALE)
+    com.release(newer)
+    scale
+}

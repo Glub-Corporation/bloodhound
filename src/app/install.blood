@@ -170,9 +170,6 @@ fn local(root: Option<str>, in_test: str, name: str) -> Option<str> needs { std.
     .Some(files.join(dir, name))
 }
 
-/// Held for as long as a Bloodhound with this data folder runs.
-pub fn instance_lock(data: str) -> u64 needs { win.Win } { win.Win.create_mutex(0, 0, win.wide(open.instance_name(data))) }
-
 fn stem_of(exe: str) -> str { exe[0..exe.len() - 4].clone() }
 pub fn old_of(exe: str) -> str { "${stem_of(exe)}.old.exe" }
 pub fn new_of(exe: str) -> str { "${stem_of(exe)}.new.exe" }
@@ -251,21 +248,6 @@ fn add_webview2(silent: bool) needs { std.Unsafe, win.Win } fails { net.Failed }
 
 // ---------- the setup and uninstall programs ----------
 
-/// Keeps Bloodhound from running while its files change, until `let_go`. None while it is open.
-pub fn Places.keep_closed(p: Places, ms: u32) -> Option<u64> needs { win.Win } {
-    let lock = instance_lock(p.data)
-    if lock == 0 { return .None }
-    if win.Win.wait(lock, ms) == 0x102 {
-        let _ = win.Win.close_handle(lock)
-        return .None
-    }
-    .Some(lock)
-}
-pub fn let_go(lock: u64) needs { win.Win } {
-    let _ = win.Win.release_mutex(lock)
-    let _ = win.Win.close_handle(lock)
-}
-
 /// Why setup or removal did not work, for the user to read.
 struct Stopped { why: str }
 
@@ -276,8 +258,8 @@ fn install_silently(p: Places) needs { std.Unsafe, win.Win } fails { Stopped } {
     if !has_webview2() {
         if (try add_webview2(true)) is .Err(e) { fail Stopped { why: e.why } }
     }
-    let .Some(lock) = p.keep_closed(10_000) else { fail Stopped { why: IS_OPEN } }
-    defer let_go(lock)
+    let .Some(turn) = instance.keep_closed(p.data, 10_000) else { fail Stopped { why: IS_OPEN } }
+    defer instance.let_go(turn)
     if (try p.install_this(files.exists(p.desktop_link()))) is .Err(e) { fail Stopped { why: "Bloodhound could not be installed in ${p.dir}. ${win.explain(e.code)}" } }
 }
 const IS_OPEN: str = "Bloodhound is open. Close it first."
@@ -302,8 +284,8 @@ fn uninstall_from_copy(me: str, silent: bool) needs { std.Unsafe, win.Win } fail
     fail Stopped { why: "Bloodhound could not be removed. ${win.explain(win.Win.last_error())}" }
 }
 fn uninstall_silently(p: Places) needs { std.Unsafe, win.Win } fails { Stopped } {
-    let .Some(lock) = p.keep_closed(10_000) else { fail Stopped { why: IS_OPEN } }
-    defer let_go(lock)
+    let .Some(turn) = instance.keep_closed(p.data, 10_000) else { fail Stopped { why: IS_OPEN } }
+    defer instance.let_go(turn)
     if (try p.uninstall(false)) is .Err(e) { fail Stopped { why: "Some files could not be removed. ${win.explain(e.code)}" } }
 }
 

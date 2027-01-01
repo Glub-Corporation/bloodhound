@@ -1,0 +1,390 @@
+/// The letters to click a page with: what gets one, which one it is and where it stands, and what stays bright around them.
+/// `hints.js` tells what is on the page, as a `Sheet` for each of its frames, and draws what is decided here.
+namespace page_letters
+
+const ALPHABET: str = "ASDFGHJKLQWERTYUIOPZXCVBNM"
+/// Every letter is under one of the two keys: what leads on, or everything else to press. This is what is made for that.
+const BUTTONS: str = "button, input:not([type=\"hidden\"]), select, textarea, summary, audio[controls], video[controls], [contenteditable]:not([contenteditable=\"false\"]), [onclick], a[href]"
+const BUTTON_ROLES: str = "button checkbox combobox menuitem menuitemcheckbox menuitemradio option radio searchbox slider switch tab textbox treeitem"
+pub fn buttons() -> str { "$BUTTONS, ${std.text.join([ "[role=\"$r\"]" for r in BUTTON_ROLES.split(" ") ], ", ")}" }
+
+/// How many letters a label needs, so that there are enough of them.
+fn label_length(count: u64) -> u64 {
+    let capacity = ALPHABET.len()
+    let length: u64 = 1
+    while count > capacity {
+        length += 1
+        capacity *= ALPHABET.len()
+    }
+    length
+}
+fn label(i: u64, length: u64) -> str {
+    let out = ""
+    let left = i
+    for _ in 0..length {
+        let at = left % ALPHABET.len()
+        out = "${ALPHABET[at..at + 1]}$out"
+        left /= ALPHABET.len()
+    }
+    out
+}
+
+/// How large the page draws a label: `hints.js` says in which letters. Asking it would lay the page out once more.
+const CAP_HIGH: f64 = 18.0
+const CAP_ROOM: f64 = 10.0
+const CAP_LEAST: f64 = 20.0
+/// From A to Z, in Segoe UI. Those of the theme Blood are all as wide as each other.
+const WIDTHS: [f64; 26] = [9.14, 8.33, 8.11, 9.59, 6.92, 6.76, 9.24, 9.96, 4.12, 5.79, 8.44, 6.65, 12.44, 10.27, 9.86, 7.99, 9.86, 8.49, 7.29, 7.62, 9.4, 8.67, 13.06, 8.52, 7.89, 7.89]
+const INK_WIDTH: f64 = 7.15
+const SPACING: f64 = 0.39
+pub fn cap_wide(label: str, is_ink: bool) -> f64 {
+    let out = CAP_ROOM
+    for i in 0..label.len() { out += SPACING + (if is_ink { INK_WIDTH } else { WIDTHS[(label.byte(i) - 'A').to_u64()] }) }
+    std.f64.round(std.num.max(out, CAP_LEAST))
+}
+
+// ---------- where one belongs ----------
+
+@derive(Copy, Eq, Show)
+pub struct Spot { box: page_sheet.Box, is_line: bool = false }
+/// What the letter of an element goes at, or nothing when there is nothing to see or to click.
+fn find_spot(s: page_sheet.Sheet, t: page_sheet.Thing) -> Option<Spot> {
+    let contents = s.contents(t.parts, [])
+    let all = [p.clone() for p in t.parts if p.kind == .Own]
+    for p in contents { all.push(p.clone()) }
+    for p in all {
+        if !s.is_reached(t, p) { continue }
+        let box = s.uncovered(t.n, p)
+        // Some links are mostly empty space, and the letter belongs at the words.
+        let words: Option<page_sheet.Box> = .None
+        let line: Option<page_sheet.Box> = .None
+        for c in contents {
+            let b = c.box
+            if b.left >= box.right || b.right <= box.left || b.top >= box.bottom || b.bottom <= box.top { continue }
+            if words.is_none() { words = .Some(b) }
+            if line.is_none() && c.kind == .Text && b.high() > box.high() * 0.8 { line = .Some(b) }
+        }
+        if line is .Some(b) { return .Some(Spot { box: b, is_line: true }) }
+        if words is .Some(b) { if box.high() < 24.0 || b.left - box.left > 24.0 || b.top - box.top > 14.0 { return .Some(Spot { box: b }) } }
+        return .Some(Spot { box })
+    }
+    .None
+}
+fn title_spot(s: page_sheet.Sheet, t: page_sheet.Title) -> Option<Spot> {
+    let words = s.contents(t.parts, [])
+    if words.is_empty() { .None } else { .Some(Spot { box: s.uncovered(t.n, words[0]), is_line: true }) }
+}
+/// What stays bright. The box of a link around a picture can be empty, or no more than a strip across it, and that of a link
+/// in a sentence is in pieces.
+fn lit(s: page_sheet.Sheet, t: page_sheet.Thing, shown: Vec<u64>) -> Vec<page_sheet.Box> {
+    let is_whole = t.field.is_input() || t.parts.any({ p => p.kind == .Own && p.box.wide() * p.box.high() > 1500.0 })
+    let out: Vec<page_sheet.Box> = []
+    for p in t.parts {
+        let is_bright = match p.kind {
+            .Own => true
+            .Picture => !s.is_see_through(p.of, shown)
+            .Text | .Inside => !is_whole && !s.is_see_through(p.of, shown)
+        }
+        if is_bright { out.push(s.uncovered(t.n, p)) }
+    }
+    out
+}
+
+// ---------- what gets one ----------
+
+/// What one letter stands for: `things` lead to the same page, and the first of them is pressed. The letter can stand at the
+/// title under it.
+struct Entry { label: str = "", things: Vec<page_sheet.Thing>, title: Option<page_sheet.Title> = .None }
+
+/// Something to press, as far as its kind says.
+fn is_button(s: page_sheet.Sheet, t: page_sheet.Thing) -> bool {
+    if t.leads { return false }
+    if t.is_sure { return true }
+    // The box itself is often hidden behind a drawn one. Its label still works.
+    if t.control == page_sheet.NONE || !(t.control_kind is "checkbox" | "file" | "radio") { return false }
+    !s.things.any({ x => x.n == t.control && find_spot(s, x).is_some() })
+}
+fn is_near_all(a: page_sheet.Box, b: page_sheet.Box, is_start: bool) -> bool {
+    std.f64.abs(a.left - b.left) <= 12.0 && std.f64.abs(a.top - b.top) <= 12.0 && std.f64.abs(a.right - b.right) <= 12.0 && (is_start || std.f64.abs(a.bottom - b.bottom) <= 12.0)
+}
+fn is_same_box(s: page_sheet.Sheet, a: u64, b: u64) -> bool { is_near_all(s.nodes[a].box, s.nodes[b].box, false) }
+/// A link around a message and its attachments, and in it the one of the message alone.
+fn is_same_start(s: page_sheet.Sheet, a: u64, b: u64) -> bool { is_near_all(s.nodes[a].box, s.nodes[b].box, true) }
+
+/// Those with a place for a letter, without the wrappers: a component and the control in it are one thing.
+fn find(s: page_sheet.Sheet, is_links: bool) -> Vec<page_sheet.Thing> {
+    let count = s.nodes.len()
+    let found: Vec<u64> = []
+    let guesses: Vec<u64> = []
+    // Which thing a node is, if it is one of those that were found.
+    let thing: Vec<u64> = Vec.filled(count, page_sheet.NONE)
+    let is_guess: Vec<bool> = Vec.filled(count, false)
+    let is_wrapper: Vec<bool> = Vec.filled(count, false)
+    for i in 0..s.things.len() {
+        let t: view page_sheet.Thing = s.things[i]
+        let is_wanted = if is_links { t.leads } else { is_button(s, t) }
+        // Many pages make a button of anything, and only the mouse pointer tells.
+        let looks_it = !is_links && !t.is_sure && t.field.tag != "LABEL" && !s.is_see_through(t.n, [])
+        if !(is_wanted || looks_it) || find_spot(s, t).is_none() { continue }
+        found.push(i)
+        thing[t.n] = i
+        if !is_wanted {
+            is_guess[t.n] = true
+            guesses.push(i)
+        }
+    }
+    // The control inside a component is what works.
+    for i in found {
+        let n = s.things[i].n
+        let at = s.nodes[n].up
+        while at != page_sheet.NONE {
+            if thing[at] != page_sheet.NONE {
+                let around: view page_sheet.Thing = s.things[thing[at]]
+                if is_guess[n] && !is_guess[at] { is_wrapper[n] = true }
+                else if !around.field.is_native() && (is_same_box(s, at, n) || (around.leads && is_same_start(s, at, n))) { is_wrapper[at] = true }
+            }
+            at = s.nodes[at].up
+        }
+    }
+    // A card or a button that is only there around a link, or in it, is that link.
+    let links = if is_links { [] } else { [t.n for t in s.things if t.leads && s.is_in_view(t.n)] }
+    for link in links {
+        let at = s.nodes[link].up
+        while at != page_sheet.NONE {
+            if thing[at] != page_sheet.NONE && is_same_box(s, at, link) { is_wrapper[at] = true }
+            if is_guess[at] && !is_wrapper[at] {
+                is_wrapper[at] = true
+                // So are the cells of its row, wherever they show the pointer.
+                if s.nodes[at].box.high() <= s.high / 2.0 {
+                    for g in guesses { if !s.things[g].is_stop && s.is_inside(s.things[g].n, at) { is_wrapper[s.things[g].n] = true } }
+                }
+            }
+            at = s.nodes[at].up
+        }
+    }
+    for i in found {
+        let n = s.things[i].n
+        for link in links {
+            if link == n || !s.is_inside(n, link) { continue }
+            if is_guess[n] || is_same_box(s, n, link) { is_wrapper[n] = true }
+            break
+        }
+    }
+    [s.things[i].clone() for i in found if !is_wrapper[s.things[i].n]]
+}
+
+fn is_stretched(s: page_sheet.Sheet, t: page_sheet.Thing) -> bool {
+    let b = s.nodes[t.n].box
+    b.wide() * b.high() > 20000.0 && t.is_bare && s.contents(t.parts, []).is_empty()
+}
+/// Whether another link leads to the same page there, one that can be seen.
+fn is_linked(s: page_sheet.Sheet, all: Vec<page_sheet.Thing>, t: page_sheet.Thing, there: page_sheet.Box) -> bool {
+    all.any({ x => x.n != t.n && s.nodes[x.n].href != "" && page_sheet.is_same_address(s.nodes[x.n].href, s.nodes[t.n].href) && there.overlaps(s.nodes[x.n].box) && !is_stretched(s, x) })
+}
+fn is_near(s: page_sheet.Sheet, a: page_sheet.Thing, b: page_sheet.Thing) -> bool {
+    // The pieces of a sentence can have a long link between them.
+    let is_piece = s.nodes[a.n].up == s.nodes[b.n].up
+    let others = lit(s, b, [])
+    lit(s, a, []).any({ x => others.any({ y =>
+        (is_piece || std.num.max(x.left, y.left) - std.num.min(x.right, y.right) <= 40.0) && std.num.max(x.top, y.top) - std.num.min(x.bottom, y.bottom) <= 40.0
+    }) })
+}
+/// A picture and a name that lead to the same page are one thing with one letter, and so are the pieces of a sentence with
+/// another link in it. The same link further on is worth its own.
+fn entries(s: page_sheet.Sheet, is_links: bool) -> Vec<Entry> {
+    let all = find(s, is_links)
+    let out: Vec<Entry> = []
+    for t in all {
+        let href = s.nodes[t.n].href.clone()
+        if href != "" && is_stretched(s, t) {
+            // There is nothing to see of a stretched link, so the letter goes to what is under it.
+            let box = s.nodes[t.n].box
+            let title: Option<page_sheet.Title> = .None
+            for x in t.titles { if title.is_none() && box.overlaps(s.nodes[x.n].box) { title = .Some(x.clone()) } }
+            if title is .Some(x) {
+                if title_spot(s, x).is_some() && !is_linked(s, all, t, s.nodes[x.n].box) {
+                    out.push(Entry { things: [t.clone()], title: .Some(x.clone()) })
+                    continue
+                }
+            }
+            // Only the edge of a card, at the end of the screen.
+            let is_edge = box.high() > 80.0 && (if find_spot(s, t) is .Some(x) { x.box.high() < 40.0 } else { true })
+            if is_edge || is_linked(s, all, t, box) { continue }
+        }
+        let first: Option<u64> = .None
+        if href != "" {
+            for i in 0..out.len() {
+                if first.is_some() || out[i].title.is_some() { continue }
+                let x: view page_sheet.Thing = out[i].things[0]
+                if s.nodes[x.n].href != "" && page_sheet.is_same_address(s.nodes[x.n].href, href) && is_near(s, x, t) { first = .Some(i) }
+            }
+        }
+        if first is .Some(i) { out[i].things.push(t.clone()) } else { out.push(Entry { things: [t.clone()] }) }
+    }
+    out
+}
+
+// ---------- where they stand ----------
+
+/// Something with a letter that can be seen now, and how large its letter is.
+struct Seen { i: u64, spot: Spot, wide: f64 }
+struct Words { i: u64, box: page_sheet.Box }
+fn cap_at(left: f64, top: f64, wide: f64) -> page_sheet.Box { page_sheet.Box { left, top, right: left + wide, bottom: top + CAP_HIGH } }
+/// Beside a line of text, so that all of it can be read, and on the corner of anything larger.
+fn beside(s: page_sheet.Sheet, x: Seen, words: Vec<Words>) -> page_sheet.Box {
+    let b = x.spot.box
+    let corner = cap_at(std.num.min(std.num.max(1.0, b.left - x.wide * 0.6), s.wide - x.wide - 1.0), std.num.min(std.num.max(1.0, b.top - 8.0), s.high - CAP_HIGH - 1.0), x.wide)
+    if b.high() >= (if x.spot.is_line { 40.0 } else { 24.0 }) { return corner }
+    // The dots under a row of pictures are smaller than a letter.
+    if b.high() < 12.0 && b.wide() < 24.0 {
+        let below = cap_at((b.left + b.right - x.wide) / 2.0, b.bottom + 4.0, x.wide)
+        return if below.left < 1.0 || below.bottom > s.high { corner } else { below }
+    }
+    let line = (b.top + b.bottom - CAP_HIGH) / 2.0
+    let before = cap_at(b.left - x.wide - 2.0, line, x.wide)
+    if is_free(s, before, x.i, words) { return before }
+    // At the edge of the page. Never next to another link, or it could be the letter of either.
+    let after = cap_at(b.right + 3.0, line, x.wide)
+    if is_free(s, page_sheet.Box { right: after.right + 16.0, ..after }, x.i, words) { after } else { corner }
+}
+fn is_free(s: page_sheet.Sheet, b: page_sheet.Box, i: u64, words: Vec<Words>) -> bool {
+    b.left >= 0.0 && b.right <= s.wide && b.top >= 0.0 && b.bottom <= s.high && !words.any({ w => w.i != i && b.overlaps(w.box) })
+}
+/// One for each of `seen`. One on top of another would hide it, so the next free place is below.
+fn places(s: page_sheet.Sheet, seen: Vec<Seen>, words: Vec<Words>) -> Vec<page_sheet.Box> {
+    let out: Vec<page_sheet.Box> = []
+    for x in seen {
+        let at = beside(s, x, words)
+        for _ in 0..4u64 {
+            let next = at.bottom + 3.0
+            if !out.any({ o => at.overlaps(o) }) || next + CAP_HIGH > s.high { break }
+            at = cap_at(at.left, next, x.wide)
+        }
+        out.push(at)
+    }
+    out
+}
+
+/// What was see-through until the mouse came, and has to show with its letter.
+fn to_reveal(s: page_sheet.Sheet, all: Vec<Entry>) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for e in all {
+        if e.things.is_empty() { continue }
+        let t: view page_sheet.Thing = e.things[0]
+        // What cannot be clicked either is not waiting for the mouse, but closed.
+        if s.nodes[t.n].lets_through { continue }
+        // A box that is see-through itself has a drawn one in its place.
+        let at = if t.field.is_input() { s.nodes[t.n].up } else { t.n }
+        while at != page_sheet.NONE {
+            if s.nodes[at].is_see_through && !out.contains(at) { out.push(at) }
+            at = s.nodes[at].up
+        }
+    }
+    out
+}
+
+fn json_box(b: page_sheet.Box) -> str { "[${b.left},${b.top},${b.right},${b.bottom}]" }
+fn json_lit(label: str, n: u64, around: u64, boxes: Vec<page_sheet.Box>) -> str {
+    js.object().num("around", around).raw("boxes", js.list([json_box(b) for b in boxes])).str("label", label).num("number", n).end()
+}
+/// What one frame draws, and where its letters are.
+struct Drawing { text: str, places: Vec<page_sheet.Box> }
+fn draw_frame(s: page_sheet.Sheet, all: Vec<Entry>, typed: str, is_ink: bool) -> Drawing {
+    let seen: Vec<Seen> = []
+    let words: Vec<Words> = []
+    for i in 0..all.len() {
+        let e: view Entry = all[i]
+        if e.things.is_empty() { continue }
+        let spot = if e.title is .Some(t) { title_spot(s, t) } else { find_spot(s, e.things[0]) }
+        let .Some(spot) = spot else { continue }
+        seen.push(Seen { i, spot, wide: cap_wide(e.label, is_ink) })
+        words.push(Words { i, box: spot.box })
+        for k in 1..e.things.len() { if find_spot(s, e.things[k]) is .Some(x) { words.push(Words { i, box: x.box }) } }
+    }
+    let at = places(s, seen, words)
+    let reveal = to_reveal(s, all)
+    let lights = [json_lit("", f.n, 0, [s.uncovered(f.n, p) for p in f.parts]) for f in s.frames if !s.is_see_through(f.n, [])]
+    let stands: Vec<str> = Vec.filled(all.len(), "null")
+    for k in 0..seen.len() {
+        let e: view Entry = all[seen[k].i]
+        let n = if e.title is .Some(t) { t.n } else { e.things[0].n }
+        stands[seen[k].i] = "[$n,${at[k].left},${at[k].top}]"
+        if e.title is .Some(t) { lights.push(json_lit(e.label, t.n, 3, [p.box for p in s.contents(t.parts, reveal)])) } else {
+            for t in e.things { lights.push(json_lit(e.label, t.n, 3, lit(s, t, reveal))) }
+        }
+    }
+    let letters: Vec<str> = []
+    for i in 0..all.len() {
+        let e: view Entry = all[i]
+        let title = if e.title is .Some(t) { "${t.n}" } else { "-1" }
+        letters.push(js.object().raw("at", stands[i]).str("label", e.label).raw("stands", js.list([ "${t.n}" for t in e.things ])).raw("title", title).end())
+    }
+    let text = js.object().raw("letters", js.list(letters)).raw("lit", js.list(lights)).raw("reveal", js.list([ "$n" for n in reveal ])).str("typed", typed).end()
+    Drawing { text, places: at }
+}
+
+// ---------- the letters of a page ----------
+
+/// What one of the letters on a page stands for.
+@derive(Eq)
+pub struct Letter { label: str, href: str, field: page_sheet.Field }
+/// The letters that are on a page now.
+pub struct Shown { letters: Vec<Letter> = [], typed: str = "", is_ink: bool = false }
+/// `frames` is what each frame draws, by its name, as JSON. `bar_on_top`: the bar that names the letters covers fewer there.
+pub struct Drawn { shown: Shown, frames: str, bar_on_top: bool }
+
+/// Each frame draws its own, but no two of them may be the same. Those of the page itself come first.
+pub fn draw(sheets: Vec<page_sheet.Sheet>, is_links: bool, is_ink: bool) -> Drawn {
+    let all = [entries(s, is_links) for s in sheets]
+    let count: u64 = 0
+    for x in all { count += x.len() }
+    let length = label_length(count)
+    let shown = Shown { is_ink }
+    let frames: Vec<str> = []
+    let bar_on_top = false
+    for is_top in [true, false] {
+        for i in 0..sheets.len() {
+            let s: view page_sheet.Sheet = sheets[i]
+            if s.is_top != is_top { continue }
+            for e in mut all[i] {
+                e.label = label(shown.letters.len(), length)
+                shown.letters.push(Letter { label: e.label.clone(), href: s.nodes[e.things[0].n].href.clone(), field: e.things[0].field.clone() })
+            }
+            // One without any letter draws too: it fades like the rest of the page.
+            let d = draw_frame(s, all[i], "", is_ink)
+            frames.push("${js.quote(s.id)}:${d.text}")
+            if is_top { bar_on_top = is_bottom_busy(s, d.places) }
+        }
+    }
+    Drawn { shown, frames: "{${std.text.join(frames, ",")}}", bar_on_top }
+}
+/// The same letters on a page that has moved under them.
+pub fn draw_again(sheets: Vec<page_sheet.Sheet>, shown: Shown) -> str {
+    let frames: Vec<str> = []
+    for s in sheets {
+        let all = [Entry { label: x.label.clone(), things: x.things.clone(), title: x.title.clone() } for x in s.again if shown.letters.any({ l => l.label == x.label })]
+        frames.push("${js.quote(s.id)}:${draw_frame(s, all, shown.typed, shown.is_ink).text}")
+    }
+    "{${std.text.join(frames, ",")}}"
+}
+fn is_bottom_busy(s: page_sheet.Sheet, all: Vec<page_sheet.Box>) -> bool {
+    let above: u64 = 0
+    let below: u64 = 0
+    for b in all {
+        if std.f64.abs((b.left + b.right) / 2.0 - s.wide / 2.0) >= 220.0 { continue }
+        if b.top < 72.0 { above += 1 }
+        if b.bottom > s.high - 72.0 { below += 1 }
+    }
+    below > above
+}
+
+/// What was typed: the whole label of one, the start of some, or nothing of any.
+pub enum Typed { One(Letter), Some, Nothing }
+pub fn Shown.look_up(s: Shown, typed: str) -> Typed {
+    let starts = false
+    for x in s.letters {
+        if x.label == typed { return .One(x.clone()) }
+        if x.label.starts_with(typed) { starts = true }
+    }
+    if starts { .Some } else { .Nothing }
+}

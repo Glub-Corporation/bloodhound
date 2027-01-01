@@ -1,0 +1,52 @@
+namespace frames
+
+fn went(id: str, more: str) -> std.json.Value { js.parse("{\"frame\":{\"id\":\"$id\",\"url\":\"https://pond.test/$id\"$more}}") }
+fn world(n: i64, id: str, name: str, kind: str) -> std.json.Value {
+    js.parse("{\"context\":{\"id\":$n,\"origin\":\"https://pond.test\",\"name\":\"$name\",\"auxData\":{\"isDefault\":false,\"type\":\"$kind\",\"frameId\":\"$id\"}}}")
+}
+const IN_PAGE: str = ",\"parentId\":\"top\""
+
+test "the world of a frame is known by the frame it is in" {
+    let s = State {}
+    s.on_went("", went("top", ""))
+    assert(s.on_world("", world(2, "top", "", "default"), "hound", false) == .None)
+    assert(s.on_world("", world(3, "top", "hound", "isolated"), "hound", false) == .Some(Came { context: 3, url: "https://pond.test/top", is_top: true }))
+    s.on_went("", went("a", IN_PAGE))
+    assert(s.on_world("", world(5, "a", "hound", "isolated"), "hound", true) == .Some(Came { context: 5, url: "https://pond.test/a", is_top: false }))
+    // The page of another process is a frame of this one, also when the engine does not name what it is in.
+    s.on_went("other", went("b", ""))
+    assert(s.on_world("other", world(2, "b", "hound", "isolated"), "hound", true) == .Some(Came { context: 2, url: "https://pond.test/b", is_top: false }))
+    assert(s.going.is_empty())
+}
+test "an empty new window is the page itself, and an empty frame in it is not" {
+    let s = State {}
+    assert(s.on_world("", world(2, "top", "hound", "isolated"), "hound", false) == .Some(Came { context: 2, url: "", is_top: true }))
+    assert(s.on_world("", world(4, "a", "hound", "isolated"), "hound", true) == .Some(Came { context: 4, url: "", is_top: false }))
+    assert(s.on_world("other", world(4, "a", "hound", "isolated"), "hound", false) == .Some(Came { context: 4, url: "", is_top: false }))
+}
+test "a world that a page names is not ours" {
+    let s = State {}
+    assert(s.on_world("", world(2, "top", "hound", "default"), "hound", false) == .None)
+    assert(s.on_world("", world(2, "top", "other", "isolated"), "hound", false) == .None)
+}
+test "frames that went on, or are gone, leave nothing behind" {
+    let s = State {}
+    s.on_went("", went("a", IN_PAGE))
+    s.on_went("", went("a", ",\"parentId\":\"top\",\"url\":\"https://reeds.test/\""))
+    assert(s.going.len() == 1)
+    s.on_went("other", went("b", ""))
+    s.forget("other")
+    assert(s.going.len() == 1 && s.going[0].id == "a")
+    for i in 0..1000 { s.on_went("", went("frame-$i", IN_PAGE)) }
+    assert(s.going.len() == MOST && s.going[MOST - 1].id == "frame-999")
+}
+test "what a hostile process makes up is only ignored" {
+    for text in ["", "null", "7", "[]", "{}", "{\"frame\":7}", "{\"frame\":{\"id\":{},\"url\":[]}}", "{\"context\":[]}", "{\"context\":{\"name\":\"hound\",\"auxData\":3}}"] {
+        let s = State {}
+        s.on_went("", js.parse(text))
+        assert(s.going.is_empty() && s.on_world("", js.parse(text), "hound", false) == .None)
+    }
+    let s = State {}
+    let odd = js.parse("{\"context\":{\"id\":\"x\",\"name\":\"hound\",\"auxData\":{\"type\":\"isolated\"}}}")
+    assert(s.on_world("", odd, "hound", true) == .Some(Came { context: 0, url: "", is_top: false }))
+}

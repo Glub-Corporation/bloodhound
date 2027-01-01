@@ -136,9 +136,12 @@ pub fn Test.keyboard(mut t: Test) needs { std.Unsafe, win.Win, Os } {
     t.letters_on_a_login()
     t.escape_takes_one_step()
     t.controls_that_wait_for_the_mouse()
+    t.letters_on_many_links()
     t.dialogs_without_a_mouse()
     t.dialogs_and_what_is_around_them()
     t.sound_by_letter()
+    t.one_of_several_players()
+    t.letters_in_another_theme()
 }
 
 fn Test.letters_only_where_they_lead(mut t: Test) needs { std.Unsafe, win.Win, Os } {
@@ -294,6 +297,17 @@ fn Test.letters_on_a_login(mut t: Test) needs { std.Unsafe, win.Win, Os } {
     t.check("Escape at the direction forgets the link", !t.asks_side() && is_normal(t), t.scene_line())
 }
 
+/// Where a page is once it has not moved for a moment.
+fn Test.rect_at_rest(t: Test, v: view.View) -> win.Rect needs { std.Unsafe, win.Win, Os } {
+    let at = t.rect(v)
+    let since = win.Win.now()
+    let _ = t.wait(5000) { =>
+        let now = t.rect(v)
+        if now != at { at = now; since = win.Win.now() }
+        win.Win.now() - since > 300
+    }
+    at
+}
 fn Test.escape_takes_one_step(mut t: Test) needs { std.Unsafe, win.Win, Os } {
     let .Some(first) = t.page("/keyboard/login") else {
         t.check("the login page is still there", false, "")
@@ -307,7 +321,8 @@ fn Test.escape_takes_one_step(mut t: Test) needs { std.Unsafe, win.Win, Os } {
     let small = t.rect(v)
     t.hold([VK_ALT], ENTER)
     let _ = t.wait(3000) { => width(t.rect(v)) > width(small) }
-    let wide = t.rect(v)
+    // It is wider before it has all of its new place.
+    let wide = t.rect_at_rest(v)
     t.key(F)
     let n = t.letters(v, 1)
     t.key(ESC)
@@ -660,4 +675,54 @@ fn Test.sound_by_letter(mut t: Test) needs { std.Unsafe, win.Win, Os } {
     t.check("Z stops it, back at the start", stopped, t.eval(v, "window.__player"))
     t.key(ESC)
     t.check("Escape goes back to the page", is_normal(t), "")
+}
+fn Test.play_state(t: Test, v: view.View) -> str needs { std.Unsafe, win.Win, Os } { t.text(v, "__plays()") }
+/// A page with several players: which one the keys are for.
+fn Test.one_of_several_players(mut t: Test) needs { std.Unsafe, win.Win, Os } {
+    let v = t.open("/keyboard/players")
+    // Pages may only play once they were clicked.
+    t.click_page(v, 200.0, 200.0)
+    let _ = t.eval(v, "(two.currentTime=9,two.play(),1)")
+    let _ = t.wait(4000) { => t.plays(v) }
+    t.hold([VK_SHIFT], 0x54)
+    let _ = t.wait(8000) { => t.media_card().contains("AUDIO PLAYING") }
+    t.key(0x4E)
+    let near = t.wait(3000) { => t.text(v, "window.__pressed") == "two-next" }
+    t.check("N presses the button of the player that is heard, not the arrow of a list", near, t.text(v, "window.__pressed"))
+    t.key(0x42)
+    let again = t.wait(3000) { => t.is(v, "two.currentTime<5") }
+    t.check("B starts it again when there is nothing before it", again && t.play_state(v) == "010", t.eval(v, "two.currentTime"))
+
+    t.key(0x50)
+    let paused = t.wait(3000) { => t.play_state(v) == "000" }
+    let _ = t.wait(8000) { => t.media_card().contains("AUDIO PAUSED") }
+    t.shot("keyboard-14-players")
+    t.key(0x50)
+    let same = t.wait(3000) { => t.play_state(v) != "000" }
+    t.check("P goes on with the player that it paused, not with a larger one", paused && same && t.play_state(v) == "010", "$paused ${t.play_state(v)}")
+    let _ = t.wait(8000) { => t.media_card().contains("AUDIO PLAYING") }
+
+    t.key(0x50)
+    let _ = t.wait(3000) { => t.play_state(v) == "000" }
+    let _ = t.wait(8000) { => t.media_card().contains("AUDIO PAUSED") }
+    let _ = t.eval(v, "(two.currentTime=9,one.currentTime=9,one.play(),1)")
+    let _ = t.wait(8000) { => t.media_card().contains("AUDIO PLAYING") }
+    t.key(0x42)
+    let heard = t.wait(3000) { => t.is(v, "one.currentTime<5") }
+    t.check("once another one is heard, the keys are for that", heard && t.is(v, "two.currentTime>8"), t.eval(v, "[one.currentTime,two.currentTime]"))
+
+    // Nothing in the page plays now, but its sound goes on.
+    let _ = t.eval(v, "(one.remove(),two.remove(),1)")
+    // The engine tells of silence late. Until then P would still be for the players that are gone.
+    let _ = t.wait(8000) { => !t.media_card().contains("AUDIO PLAYING") }
+    let _ = t.eval(v, "(radio.click(),1)")
+    let _ = t.wait(8000) { => t.plays(v) && t.media_card().contains("AUDIO PLAYING") }
+    t.key(0x50)
+    let off = t.wait(3000) { => t.play_state(v) == "000" }
+    let _ = t.wait(8000) { => t.media_card().contains("AUDIO PAUSED") }
+    t.key(0x50)
+    let on = t.wait(3000) { => t.play_state(v) == "001" }
+    t.check("a player out of reach is paused and played by its button", off && on, "$off ${t.play_state(v)}")
+    t.key(ESC)
+    t.check("and Escape goes back to this page too", is_normal(t), "")
 }

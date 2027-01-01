@@ -1,0 +1,66 @@
+/// Which link or button of a page leads to the next one of several, such as of the results of a search. `next.js` lists them.
+namespace next_page
+
+/// What a link or button says: `rel` is for programs, and the others are its text, its name and its tooltip.
+pub struct Choice { rel: str, says: Vec<str> }
+pub fn read(said: std.json.Value) -> Vec<Choice> {
+    let out: Vec<Choice> = []
+    for i in 0..said.len() {
+        let one = said.at(i) ?? .Null
+        let all = [(one.at(k) ?? .Null).as_str() ?? "" for k in 0..one.len()]
+        out.push(Choice { rel: if all.is_empty() { "" } else { all[0].clone() }, says: if all.is_empty() { [] } else { all[1..].to_vec() } })
+    }
+    out
+}
+
+/// Words that say it, and words that can also mean something else.
+struct Words { sure: Vec<str>, unsure: Vec<str> }
+fn words_for(is_next: bool) -> Words {
+    if is_next { Words { sure: ["next", "older"], unsure: ["more", "continue", ">"] } } else { Words { sure: ["prev", "previous", "newer"], unsure: ["back", "<"] } }
+}
+/// Longer than this is a sentence or a title, in which such a word happens to be.
+const SHORT: u64 = 4
+
+/// The one that says it most clearly, and of those the first.
+pub fn find(all: Vec<Choice>, is_next: bool) -> Option<u64> {
+    let words = words_for(is_next)
+    let best: u64 = 0
+    let found: Option<u64> = .None
+    for i in 0..all.len() {
+        let n = clear(all[i], words)
+        if n > best {
+            best = n
+            found = .Some(i)
+        }
+    }
+    found
+}
+/// How clearly this one says it, or 0.
+fn clear(c: Choice, words: Words) -> u64 {
+    if split(c.rel).any({ w => words.sure.contains(w) }) { return 5 }
+    let best: u64 = 0
+    for text in c.says {
+        let all = split(text)
+        let is_sure = all.any({ w => words.sure.contains(w) })
+        if !is_sure && !all.any({ w => words.unsure.contains(w) }) { continue }
+        let is_only = !all.any({ w => !words.sure.contains(w) && !words.unsure.contains(w) })
+        let n = if is_sure && is_only { 4 } else if is_sure && all.len() <= SHORT { 3 } else if is_only { 2 } else { 1 }
+        best = std.num.max(best, n)
+    }
+    best
+}
+/// The words of a text in small letters, so that "feedback" is not "back". An arrow is one too.
+fn split(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let word = ""
+    for c in text.lower().chars() {
+        if std.text.is_alphanumeric(c) {
+            word.push(std.text.from_scalar(c))
+            continue
+        }
+        if word != "" { out.push(std.mem.take(mut word)) }
+        if c == '<' || c == '>' { out.push(std.text.from_scalar(c)) }
+    }
+    if word != "" { out.push(word) }
+    out
+}

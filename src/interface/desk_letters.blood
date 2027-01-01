@@ -5,6 +5,8 @@ namespace desk
 const LETTERS_LOOK_MS: i64 = 600
 /// The engine goes on hearing a page for a moment after it was paused.
 const JUST_PAUSED_MS: i64 = 4000
+/// How many skips wait for a page that is slow to answer.
+const MOST_WAITING: u64 = 8
 
 // ---------- letters ----------
 
@@ -162,23 +164,35 @@ fn hold_sound(mut s: face.State, page: str, is_playing: bool) {
 pub fn ask_for_sound(mut s: face.State) {
     for id in alive(s) {
         // The answer to a button must not be mixed up with this.
-        if s.desk.players.get_view_str(id) is .Some(p) { if p.task.ask is .Control(_) { continue } }
-        ask_player(mut s, id, .ProbeMedia)
+        if is_controlled(s, id).is_some() { continue }
+        ask_player(mut s, id, .Probe)
     }
 }
+/// What a page is being told to do with its sound.
+fn is_controlled(s: face.State, page: str) -> Option<players.Media> {
+    let .Some(p) = s.desk.players.get_view_str(page) else { return .None }
+    if p.task is .Some(t) && t.ask is .Control(m) { .Some(m) } else { .None }
+}
+fn is_skip(m: players.Media) -> bool { m == .Next || m == .Previous }
 /// Plays, pauses or stops the sound of `sound(s)`, or goes to its next or previous piece.
-pub fn control_sound(mut s: face.State, m: page_scripts.Media) {
+pub fn control_sound(mut s: face.State, m: players.Media) {
     let .Some(x) = sound(s) else { return }
     s.held_sound = x.page.clone()
     let at = match m { .Pause | .Stop => s.now, .Play => 0, _ => paused_at(s, x.page) }
     let _ = s.sounds.modify(x.page) { mut y => y.paused_at = at }
+    if is_skip(m) && is_controlled(s, x.page) is .Some(now) && is_skip(now) {
+        let _ = s.desk.players.modify(x.page) { mut p => if p.waiting.len() < MOST_WAITING { p.waiting.push(m) } }
+        return
+    }
     ask_player(mut s, x.page, .Control(m))
 }
-fn ask_player(mut s: face.State, page: str, ask: page_scripts.Ask) {
+/// Whatever else was asked of the page is given up for it.
+fn ask_player(mut s: face.State, page: str, ask: player_task.Ask, waiting: Vec<players.Media> = []) {
     s.desk.players_asked += 1
-    let task = page_scripts.new_task(s.scripts, ask)
+    let held: Vec<players.Held> = if s.desk.players.get_view_str(page) is .Some(p) { p.held.clone() } else { [] }
+    let task = player_task.new_task(s.scripts, ask, held)
     let run = task.script()
-    s.desk.players.insert(page.clone(), Player { n: s.desk.players_asked, task })
+    s.desk.players.insert(page.clone(), Player { n: s.desk.players_asked, task: .Some(task), waiting: waiting.clone(), held })
     run_player(mut s, page, run)
 }
 fn run_player(mut s: face.State, page: str, run: page_scripts.Run) {
@@ -186,24 +200,30 @@ fn run_player(mut s: face.State, page: str, run: page_scripts.Run) {
     s.ask(.Player { page: page.clone(), n, run: run.clone() })
 }
 fn on_player(mut s: face.State, page: str, n: u64, said: Option<std.json.Value>) {
-    let url = if s.pages.get_view_str(page) is .Some(p) { p.look.url.clone() } else { return }
+    if !s.pages.contains_str(page) { return }
     let files = s.scripts.clone()
-    let next: Option<page_scripts.Next> = .None
-    let ask: page_scripts.Ask = .ProbeMedia
+    let next: Option<player_task.Next> = .None
+    let ask: player_task.Ask = .Probe
+    let waiting: Vec<players.Media> = []
     let _ = s.desk.players.modify(page) { mut p => if p.n == n {
-        ask = p.task.ask.clone()
-        next = .Some(p.task.on_answer(files, said, url))
+        if std.mem.take(mut p.task) is .Some(t) {
+            ask = t.ask
+            let what = t.on_answer(files, said)
+            p.held = t.held.clone()
+            if what is .Run(_) { p.task = .Some(t) } else { waiting = std.mem.take(mut p.waiting) }
+            next = .Some(what)
+        }
     } }
     let .Some(next) = next else { return }
     match next {
         .Run(r) => run_player(mut s, page, r)
         .Done(answer) => {
-            let _ = s.desk.players.shift_remove(page)
             match answer {
                 .Players { has_media, is_playing } => probed(mut s, page, is_playing)
-                .Media(status) => if ask is .Control(m) { controlled(mut s, page, m, status) }
-                _ => {}
+                .Did(is_done) => if ask is .Control(m) { controlled(mut s, page, m, is_done) }
+                .Failed => {}
             }
+            if !waiting.is_empty() { ask_player(mut s, page, .Control(waiting[0]), waiting.slice(1, waiting.len())) }
         }
     }
 }
@@ -217,18 +237,13 @@ fn probed(mut s: face.State, page: str, is_playing: bool) {
         s.sounds.insert(page.clone(), face.Sound { is_playing: is_on, at, paused_at: x.paused_at })
     } else if is_on { s.sounds.insert(page.clone(), face.Sound { is_playing: true, at: s.now }) }
 }
-fn controlled(mut s: face.State, page: str, m: page_scripts.Media, status: str) {
-    match status {
-        "" | "unavailable" => match m {
-            .Next => s.show_key("This page has no next button", "N")
-            .Previous => s.show_key("This page has no previous button", "B")
-            .Play => s.show_key("This page did not start to play", "P")
-            .Pause => s.show_key("Nothing to pause here", "P")
-            .Stop => s.show_key("Nothing to stop here", "Z")
-        }
-        "advanced" => {}
-        "stopped" => { let _ = s.sounds.shift_remove(page) }
-        _ => hold_sound(mut s, page, status == "played")
+fn controlled(mut s: face.State, page: str, m: players.Media, is_done: bool) {
+    match m {
+        .Next => if !is_done { s.show_key("This page has no next button", "N") }
+        .Previous => if !is_done { s.show_key("This page has no previous button", "B") }
+        .Play => if is_done { hold_sound(mut s, page, true) } else { s.show_key("This page did not start to play", "P") }
+        .Pause => if is_done { hold_sound(mut s, page, false) } else { s.show_key("Nothing to pause here", "P") }
+        .Stop => if is_done { let _ = s.sounds.shift_remove(page) } else { s.show_key("Nothing to stop here", "Z") }
     }
 }
 

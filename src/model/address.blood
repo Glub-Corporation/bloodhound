@@ -3,6 +3,9 @@ namespace address
 
 pub const MAX_ICON: u64 = 16
 
+/// The empty page. A site opens one to write into it itself.
+pub const EMPTY: str = "about:blank"
+
 /// Whether it starts like `https://`.
 fn has_scheme(s: str) -> bool {
     let end = s.find("://") ?? return false
@@ -42,6 +45,7 @@ pub fn trim(s: str) -> str {
 /// The address to open for what was typed: an address, a site, or words to search for.
 pub fn from_typed(typed: str, s: search.Setting) -> str {
     let t = trim(typed)
+    if t.lower() == EMPTY { return EMPTY.clone() }
     if has_scheme(t) {
         if (try std.url.parse(t)) is .Ok(u) { if u.scheme == "http" || u.scheme == "https" || is_local_document(t) { return t } }
         // Other schemes are no more than words here.

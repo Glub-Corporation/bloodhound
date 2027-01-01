@@ -13,6 +13,7 @@ pub fn Test.docs(mut t: Test) needs { std.Unsafe, win.Win, Os } {
     let p = t.start_page("/keys?one")
     t.click_page(p, 500.0, 300.0)
     t.scrolling_keys(p)
+    t.scrolling_in_apps()
     t.navigation_keys()
     t.surface_keys()
     let left = t.open("/keys?left")
@@ -83,6 +84,54 @@ fn Test.scrolling_keys(mut t: Test, p: view.View) needs { std.Unsafe, win.Win, O
     t.idle(900)
     let n = t.pages_hit("/keys?one").len()
     t.check("browsing r reloads", n == 2, "$n")
+}
+
+/// How far a key scrolls what the script tells the place of, once it stands still.
+fn Test.goes(t: Test, v: view.View, mods: Vec<u64>, vk: u32, place: str) -> f64 needs { std.Unsafe, win.Win, Os } {
+    let from = t.number(v, place)
+    t.hold(mods, vk)
+    t.idle(700)
+    t.number(v, place) - from
+}
+/// Pages that the wheel of a mouse in the middle would not scroll, or that have no scrollbar of their own.
+fn Test.scrolling_in_apps(mut t: Test) needs { std.Unsafe, win.Win, Os } {
+    let map = t.open("/scroll/map")
+    t.idle(500)
+    let down = t.goes(map, [], 0x4A, "scrollY")
+    let up = t.goes(map, [], 0x4B, "scrollY")
+    t.check("j and k go one step, also under a map that takes the wheel", std.f64.abs(down - 160.0) <= 2.0 && std.f64.abs(up + 160.0) <= 2.0, "$down $up")
+    let half = t.goes(map, [], 0x44, "scrollY")
+    let high = t.number(map, "innerHeight")
+    t.check("d goes half of what the tile shows", std.f64.abs(half - high / 2.0) <= 3.0, "$half $high")
+    let _ = com.call_f64(map.ctrl, slot.CTRL_SET_ZOOM_FACTOR, 2.0)
+    t.idle(600)
+    let zoomed = t.goes(map, [], 0x4A, "scrollY")
+    t.check("a step is as many lines in a page that is zoomed", std.f64.abs(zoomed - 160.0) <= 2.0, "$zoomed")
+    let _ = com.call_f64(map.ctrl, slot.CTRL_SET_ZOOM_FACTOR, 1.0)
+    t.idle(400)
+    let _ = t.eval(map, "scrollTo(0,0);window.seen=[];(function f(){if(seen.at(-1)!==scrollY)seen.push(scrollY);requestAnimationFrame(f)})()")
+    t.idle(200)
+    let _ = t.goes(map, [VK_SHIFT], 0x47, "scrollY")
+    let ends = t.is(map, "Math.abs(scrollY+innerHeight-document.documentElement.scrollHeight)<1")
+    let steps = t.number(map, "seen.length")
+    t.check("G glides to the end", ends && (steps > 4.0 || t.state { s => s.look.seen.still }), "$ends ${t.eval(map, "seen")}")
+    let back = t.goes(map, [], 0x4B, "scrollY")
+    t.check("k goes one step up from there", std.f64.abs(back + 160.0) <= 2.0, "$back")
+    t.hold([VK_SHIFT], 0x47)
+    t.top()
+    t.idle(900)
+    t.check("gg right after G goes to the top", t.scroll_y(map) == 0.0, "${t.scroll_y(map)}")
+
+    let app = t.open("/scroll/box")
+    t.idle(500)
+    let inside = t.goes(app, [], 0x4A, "box.scrollTop")
+    t.check("j scrolls the box of a page that has one inside", std.f64.abs(inside - 160.0) <= 2.0, "$inside")
+    let _ = t.goes(app, [VK_SHIFT], 0x47, "box.scrollTop")
+    t.check("G goes to its end", t.is(app, "Math.abs(box.scrollTop+box.clientHeight-box.scrollHeight)<1"), t.eval(app, "box.scrollTop"))
+    let _ = t.goes(app, [VK_SHIFT], 0x34, "box.scrollLeft")
+    let right = t.is(app, "Math.abs(box.scrollLeft+box.clientWidth-box.scrollWidth)<1")
+    let _ = t.goes(app, [], 0x30, "box.scrollLeft")
+    t.check("$$ and 0 go to its sides", right && t.number(app, "box.scrollLeft") == 0.0, "$right ${t.eval(app, "box.scrollLeft")}")
 }
 
 fn Test.comes(t: Test, part: str) -> bool needs { std.Unsafe, win.Win, Os } { t.wait(4000) { => t.page(part).is_some() } }

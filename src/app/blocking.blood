@@ -372,19 +372,27 @@ fn is_excepted(a: hound.App, private: Option<str>, name: str) -> bool {
     }
 }
 
-/// Styles that hide the boxes blocked ads leave behind. A frame says hello once, then names the classes and ids
-/// it uses, because the lists have far too many rules to send them all.
-pub fn style(a: hound.App, v: view.View, w: page.World, m: std.json.Value) needs { std.Unsafe, win.Win } {
+/// Styles that hide the boxes blocked ads leave behind, for a new frame.
+pub fn style(a: hound.App, v: view.View, w: page.World, url: str, is_top: bool) needs { std.Unsafe, win.Win } {
+    let engine = engine_for(a, v, url, is_top)
+    if engine != 0 { hide(a, v, w, std.hot.with_box<filters.Engine, filters.Hidden>(engine) { e => e.hides(url) }) }
+}
+/// The same for the classes and ids that a frame names, because the lists have far too many rules to send them all.
+pub fn style_names(a: hound.App, v: view.View, w: page.World, m: std.json.Value) needs { std.Unsafe, win.Win } {
     let url = js.str(m, "url")
-    // The page is new when it says hello, and the view may not have its address yet.
-    let at = if js.is(m, "top", true) { url.clone() } else { page.url(v) }
-    let engine = engine_of(a)
-    if engine == 0 || host(url).is_none() || !applies_to(a, v.id, at) { return }
-    let hidden = if js.str(m, "k") == "hello" { std.hot.with_box<filters.Engine, filters.Hidden>(engine) { e => e.hides(url) } } else {
-        let classes = names_in(m, "classes")
-        let ids = names_in(m, "ids")
-        filters.Hidden { selectors: std.hot.with_box<filters.Engine, Vec<str>>(engine) { e => e.hides_named(url, classes, ids) }, asks: false }
-    }
+    let engine = engine_for(a, v, url, js.is(m, "top", true))
+    if engine == 0 { return }
+    let classes = names_in(m, "classes")
+    let ids = names_in(m, "ids")
+    hide(a, v, w, filters.Hidden { selectors: std.hot.with_box<filters.Engine, Vec<str>>(engine) { e => e.hides_named(url, classes, ids) }, asks: false })
+}
+/// 0 when nothing is hidden in this frame.
+fn engine_for(a: hound.App, v: view.View, url: str, is_top: bool) -> u64 needs { std.Unsafe, win.Win } {
+    // While a page is new, the view may not have its address yet.
+    let at = if is_top { url.clone() } else { page.url(v) }
+    if host(url).is_none() || !applies_to(a, v.id, at) { 0 } else { engine_of(a) }
+}
+fn hide(a: hound.App, v: view.View, w: page.World, hidden: filters.Hidden) needs { std.Unsafe, win.Win } {
     if hidden.selectors.is_empty() && !hidden.asks { return }
     // One rule each: a selector this engine cannot read then spoils only itself.
     let css = ""

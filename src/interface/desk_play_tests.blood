@@ -18,10 +18,12 @@ pub struct Play {
     /// How often the Workspaces were.
     saves: u64 = 0
 
-    /// How many links and buttons every page has, and what a picked letter leads to, one after the other. "" is an error.
+    /// How many links and buttons every page has, and what kind of thing the buttons are.
     links: u64 = 3
     buttons: u64 = 3
-    picks: Vec<str> = []
+    button: str = "BUTTON"
+    /// Where the first link leads to, each time there are letters on the links.
+    leads: Vec<str> = []
     is_gone: bool = false
     /// The scripts of pages do not answer.
     fails: bool = false
@@ -128,21 +130,31 @@ fn catch_up(mut p: Play) {
 }
 fn answer(mut p: Play, run: page_scripts.Run) -> Option<std.json.Value> {
     if p.fails { return .None }
-    let one = if run.code.contains("prepare('tile-spawn'") { "{\"count\":${p.links},\"id\":\"top\",\"isTop\":true}" }
-        else if run.code.contains("prepare('action'") { "{\"count\":${p.buttons},\"id\":\"top\",\"isTop\":true}" }
-        else if run.code.contains("BloodhoundHints.pick(") {
-            if p.picks.is_empty() { "null" } else {
-                let next = p.picks[0].clone()
-                let _ = try p.picks.remove(0)
-                if next == "" { return .None }
-                next
-            }
+    let one = if run.code.contains("prepare(\"\")") {
+            let to = "https://github.com/features"
+            if !p.leads.is_empty() { to = p.leads.remove(0) ?? "" }
+            sheet(p.links, to, "A")
         }
-        else if run.code.contains("isShowing()") { "${p.is_gone}" }
+        else if run.code.contains("prepare(") { sheet(p.buttons, "", p.button) }
+        else if run.code.contains("BloodhoundHints.take(") { if p.is_gone { "{\"wasShowing\":false}" } else { "{\"isTaken\":true}" } }
+        else if run.code.contains("!window.BloodhoundHints.isShowing()") { "${p.is_gone}" }
+        else if run.code.contains("isShowing()") || run.code.contains("light(") { "${!p.is_gone}" }
         else { "null" }
     .Some(js.parse(if run.in_frames { "[$one]" } else { one }))
 }
-fn link(url: str) -> str { "{\"href\":\"$url\",\"tagName\":\"A\"}" }
+/// What a page tells that has this many of the same, one below the other.
+fn sheet(count: u64, href: str, tag: str) -> str {
+    let nodes: Vec<str> = []
+    let found: Vec<str> = []
+    for i in 0..count {
+        // Each address is another one, but for the first.
+        let to = if i == 0 || href == "" { "$href" } else { "$href?$i" }
+        let box = "100,${i * 30},300,${i * 30 + 20}"
+        nodes.push("[-1,0,\"$to\",$box]")
+        found.push("{\"number\":$i,\"leads\":${href != ""},\"isSure\":true,\"kind\":[\"$tag\",\"\",false,false,false],\"boxes\":[[\"own\",$i,$box,$i,$i,$i]]}")
+    }
+    "{\"id\":\"top\",\"isTop\":true,\"wide\":1000,\"high\":2000,\"things\":${js.list(nodes)},\"found\":${js.list(found)},\"frames\":[]}"
+}
 
 // ---------- what a person does ----------
 
@@ -221,7 +233,7 @@ fn begin(saved: str, is_known: bool = true) -> Play {
     let p = Play { s: face.new_state() }
     p.s.now = 1_798_500_000_000
     p.s.settings.is_known = is_known
-    p.s.scripts = page_scripts.Files { scroll: "SCROLL", next: "NEXT", deep: "DEEP", media: "MEDIA", hints: "HINTS" }
+    p.s.scripts = page_scripts.Files { next: "NEXT", deep: "DEEP", media: "MEDIA", hints: "HINTS" }
     start(mut p.s)
     turn(mut p)
     hear(mut p, .History(visits.State {}))

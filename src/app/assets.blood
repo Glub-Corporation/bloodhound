@@ -9,11 +9,10 @@ pub const GUEST: u64 = 900
 pub const READER_PAGE: u64 = 901
 pub const READER_EXTRACT: u64 = 902
 // Those that the interface runs in pages.
-pub const SCROLL: u64 = 903
-pub const NEXT: u64 = 904
-pub const DEEP: u64 = 905
-pub const MEDIA: u64 = 906
-pub const HINTS: u64 = 907
+pub const NEXT: u64 = 903
+pub const DEEP: u64 = 904
+pub const MEDIA: u64 = 905
+pub const HINTS: u64 = 906
 
 @derive(Copy)
 pub struct File { at: u64, size: u32 }

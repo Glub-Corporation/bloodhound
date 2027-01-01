@@ -1,0 +1,107 @@
+namespace player_task
+
+fn files() -> page_scripts.Files { page_scripts.Files { next: "NEXT", deep: "DEEP", media: "MEDIA", hints: "HINTS" } }
+/// What came out, the scripts that ran for it, and what is held after it.
+struct Played { answer: Answer, runs: Vec<page_scripts.Run>, held: Vec<players.Held> }
+/// What the script with this number was told, without the files around it.
+fn Played.told(p: Played, n: u64) -> str { p.runs[n].code.replace("(() => {\nDEEP\nMEDIA\nreturn ", "").replace(";\n})();", "") }
+/// Runs what was asked with these answers, one a script. "" is none at all.
+fn play(ask: Ask, held: Vec<players.Held>, answers: Vec<str>) -> Played {
+    let t = new_task(files(), ask, held)
+    let runs: Vec<page_scripts.Run> = [t.script()]
+    for a in answers {
+        let said: Option<std.json.Value> = if a == "" { .None } else { .Some(js.parse(a)) }
+        match t.on_answer(files(), said) {
+            .Done(answer) => return Played { answer, runs, held: t.held.clone() }
+            .Run(r) => runs.push(r.clone())
+        }
+    }
+    assert(false)
+    Played { answer: .Failed, runs, held: [] }
+}
+/// A frame with one player, or with none when `n` is 0.
+fn frame(id: str, n: u64, is_playing: bool) -> str {
+    let player = if n == 0 { "" } else { "{\"n\":$n,\"area\":10,\"hasSource\":true,\"isPlaying\":$is_playing}" }
+    "{\"id\":\"$id\",\"isTop\":${id == "top"},\"area\":100,\"players\":[$player]}"
+}
+/// The buttons of a frame, right around its player.
+fn around(id: str, names: Vec<str>) -> str {
+    let all = ["{\"n\":${i + 50},\"box\":0,\"isShown\":true,\"isInBar\":true,\"says\":[\"${names[i]}\"]}" for i in 0..names.len()]
+    "{\"id\":\"$id\",\"boxes\":[12],\"buttons\":[${std.text.join(all, ",")}]}"
+}
+const PRESSED: str = "[null,{\"isPlaying\":false,\"isPressed\":true}]"
+const NOT_PRESSED: str = "[null,{\"isPlaying\":false,\"isPressed\":false}]"
+
+test "only one player starts" {
+    let p = play(.Control(.Play), [], ["[${frame("top", 0, false)},null,${frame("film", 3, false)}]", "[null,null,{\"isPlaying\":true,\"isPressed\":false}]"])
+    assert(p.answer == .Did(true) && p.runs.len() == 2)
+    assert(p.runs[0].code == "(() => {\nDEEP\nMEDIA\nreturn listPlayers(false);\n})();")
+    assert(p.told(1) == "tellPlayers({\"film\":{\"press\":0,\"says\":[],\"rewind\":[],\"play\":[3]}})")
+    // They stay in the page when a reader view covers it.
+    assert(p.runs[0].under_reader && p.runs[1].under_reader && p.runs[1].in_frames)
+    // Nothing starts beside what is heard already.
+    let on = play(.Control(.Play), [players.Held { frame: "top", players: [1] }], ["[${frame("top", 1, false)},${frame("film", 3, true)}]"])
+    assert(on.answer == .Did(true) && on.runs.len() == 1)
+}
+test "a player that does not start by itself has its button pressed" {
+    let p = play(.Control(.Play), [], ["[${frame("top", 3, false)}]", NOT_PRESSED, "[${around("top", ["Play all", "Play (k)"])}]", PRESSED])
+    assert(p.answer == .Did(true))
+    assert(p.told(2) == "listButtons({\"top\":3}, [\"play\",\"resume\"])")
+    assert(p.told(3).contains("\"press\":51,\"says\":[\"Play (k)\"]"))
+    // The button was gone. It ends there.
+    assert(play(.Control(.Play), [], ["[${frame("top", 3, false)}]", NOT_PRESSED, "[${around("top", ["Play"])}]", NOT_PRESSED]).answer == .Did(false))
+    // There is no player to be seen, only a button.
+    let hidden = play(.Control(.Play), [], ["[${frame("top", 0, false)}]", "[${around("top", ["Play"])}]", PRESSED])
+    assert(hidden.answer == .Did(true) && hidden.told(1).starts_with("listButtons({\"top\":0}, "))
+    assert(play(.Control(.Play), [], ["[${frame("top", 0, false)}]", "[${around("top", [])}]"]).answer == .Did(false))
+}
+test "all that plays is paused at once, and goes on later" {
+    let p = play(.Control(.Pause), [], ["[${frame("top", 1, true)},${frame("film", 3, true)}]"])
+    assert(p.answer == .Did(true) && p.runs.len() == 1 && p.told(0) == "listPlayers(true)")
+    assert(p.held == [players.Held { frame: "top", players: [1] }, players.Held { frame: "film", players: [3] }].to_vec())
+    let again = play(.Control(.Play), [players.Held { frame: "film", players: [3] }], ["[${frame("top", 1, false)},${frame("film", 3, false)}]", "[{\"isPlaying\":true}]"])
+    assert(again.told(1).contains("\"film\":") && !again.told(1).contains("\"top\":"))
+}
+test "where nothing plays, the button for it is pressed" {
+    let p = play(.Control(.Pause), [], ["[${frame("top", 0, false)},${frame("ad", 3, true)}]", "[${around("top", ["Next", "Pause"])},null]", PRESSED])
+    assert(p.answer == .Did(true) && p.told(1) == "listButtons({\"top\":0}, [\"pause\"])")
+    assert(p.told(2) == "tellPlayers({\"top\":{\"press\":51,\"says\":[\"Pause\"],\"rewind\":[],\"play\":[]}})")
+    // A player that is paused already is as good.
+    assert(play(.Control(.Pause), [], ["[${frame("top", 1, false)}]", "[${around("top", [])}]"]).answer == .Did(true))
+    assert(play(.Control(.Pause), [], ["[${frame("top", 0, false)}]", "[${around("top", [])}]"]).answer == .Did(false))
+    assert(play(.Control(.Stop), [], ["[null]"]).answer == .Did(false))
+}
+test "what is stopped goes back to its start, also when it was paused before" {
+    let p = play(.Control(.Stop), [], ["[${frame("top", 1, true)}]", NOT_PRESSED])
+    assert(p.answer == .Did(true) && p.told(0) == "listPlayers(true)")
+    assert(p.told(1) == "tellPlayers({\"top\":{\"press\":0,\"says\":[],\"rewind\":[1],\"play\":[]}})")
+    let paused = play(.Control(.Stop), [players.Held { frame: "top", players: [1] }], ["[${frame("top", 1, false)}]", "[${around("top", [])}]", NOT_PRESSED])
+    assert(paused.answer == .Did(true) && paused.told(2).contains("\"rewind\":[1]"))
+}
+test "previous starts the same one again when there is nothing before it" {
+    let list = "[${frame("top", 1, true)}]"
+    let p = play(.Control(.Previous), [], [list.clone(), "[${around("top", ["Next", "Previous"])}]", PRESSED])
+    assert(p.answer == .Did(true) && p.told(2).contains("\"press\":51") && p.told(2).contains("\"rewind\":[]"))
+    let first = play(.Control(.Previous), [], [list.clone(), "[${around("top", ["Next"])}]", NOT_PRESSED])
+    assert(first.answer == .Did(true) && first.told(2).contains("\"press\":0,\"says\":[],\"rewind\":[1]"))
+    // The button was there, and went.
+    assert(play(.Control(.Previous), [], [list.clone(), "[${around("top", ["Previous"])}]", NOT_PRESSED]).answer == .Did(false))
+    assert(play(.Control(.Next), [], [list.clone(), "[${around("top", ["Previous"])}]"]).answer == .Did(false))
+    assert(play(.Control(.Next), [], ["[null]"]).answer == .Did(false))
+}
+test "a page plays when one of its frames does" {
+    assert(play(.Probe, [], ["[null,${frame("top", 1, false)},${frame("ad", 0, false)}]"]).answer == .Players { has_media: true, is_playing: false })
+    assert(play(.Probe, [], ["[${frame("top", 0, false)},${frame("film", 3, true)}]"]).answer == .Players { has_media: true, is_playing: true })
+    assert(play(.Probe, [], ["[${frame("top", 0, false)}]"]).answer == .Players { has_media: false, is_playing: false })
+    assert(play(.Probe, [], ["[null]"]).answer == .Failed)
+}
+test "a frame that hangs holds up nothing, and nothing is pressed twice" {
+    let p = play(.Control(.Next), [], ["", frame("top", 1, true), around("top", ["Next"]), "{\"isPressed\":true}"])
+    assert(p.answer == .Did(true) && p.runs.len() == 4)
+    assert(p.runs[0].in_frames && !p.runs[1].in_frames && p.runs[1].code == p.runs[0].code)
+    // The one that hangs is not asked again.
+    assert(!p.runs[2].in_frames && !p.runs[3].in_frames)
+    let late = play(.Control(.Next), [], ["[${frame("top", 1, true)}]", "[${around("top", ["Next"])}]", ""])
+    assert(late.answer == .Failed && late.runs.len() == 3)
+    assert(play(.Probe, [], ["", ""]).answer == .Failed)
+}

@@ -1,0 +1,60 @@
+/// Fields in a part of a page that is closed to scripts, as some components are. `guest.js` cannot see into one, so it
+/// asks here when the caret may be in one. The engine opens it, for our script alone: the page's own stay shut out.
+namespace closed_parts
+
+@derive(Copy, Eq)
+pub enum Step { Around, Described, Inside }
+
+/// What the engine keeps for us until the end. Another frame may be asking at the same time.
+fn group(w: page.World) -> str { "hound-closed-${w.context}" }
+/// More than this about one element is no component.
+const MOST: u64 = 1_000_000
+
+pub fn look(a: hound.App, v: view.View, w: page.World) needs { std.Unsafe, win.Win } {
+    go_on(a, v, w, "Runtime.evaluate", js.object().str("expression", "__houndAsked()").int("contextId", w.context).str("objectGroup", group(w)).end(), .Around)
+}
+fn go_on(a: hound.App, v: view.View, w: page.World, method: str, p: str, step: Step) needs { std.Unsafe, win.Win } {
+    page.cdp(a, v.wv, w.session, method, p, .Closed { id: v.id, world: w.clone(), step })
+}
+/// `said` is "" when the engine refused, such as for an element that is gone already.
+pub fn on_answer(a: hound.App, id: u32, w: page.World, step: Step, said: str) needs { std.Unsafe, win.Win } {
+    let .Some(v) = view.find(a, id) else { return }
+    let r = if said.len() > MOST { std.json.Value.Null } else { js.parse(said) }
+    match step {
+        .Around => {
+            let around = js.str(js.get(r, "result"), "objectId")
+            if around != "" { return go_on(a, v, w, "DOM.describeNode", js.object().str("objectId", around).end(), .Described) }
+        }
+        .Described => {
+            let inside = closed_root(js.get(r, "node"))
+            if inside != 0 {
+                let p = js.object().int("backendNodeId", inside).int("executionContextId", w.context).str("objectGroup", group(w)).end()
+                return go_on(a, v, w, "DOM.resolveNode", p, .Inside)
+            }
+        }
+        .Inside => {
+            let inside = js.str(js.get(r, "object"), "objectId")
+            if inside != "" {
+                page.cdp(a, v.wv, w.session, "Runtime.callFunctionOn", js.object().str("objectId", inside).str("functionDeclaration", "function(){__houndOpened(this)}").end(), .Nothing)
+                return let_go(a, v, w)
+            }
+        }
+    }
+    // The script waits for an answer before it asks again.
+    page.tell(a, v, w, "__houndOpened()")
+    let_go(a, v, w)
+}
+fn let_go(a: hound.App, v: view.View, w: page.World) needs { std.Unsafe, win.Win } {
+    page.cdp(a, v.wv, w.session, "Runtime.releaseObjectGroup", js.object().str("objectGroup", group(w)).end(), .Nothing)
+}
+/// The number of the closed root in what the engine says of an element, or 0. An open one needs no help, and the parts of
+/// the engine's own controls are none of our business.
+pub fn closed_root(node: std.json.Value) -> i64 {
+    if js.get(node, "shadowRoots") is .List { items } {
+        for i in 0..items.len() {
+            let x = items[i]
+            if js.str(x, "shadowRootType") == "closed" { return js.int(x, "backendNodeId") }
+        }
+    }
+    0
+}

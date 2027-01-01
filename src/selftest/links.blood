@@ -42,11 +42,11 @@ fn Test.says(t: Test, part: str) -> bool needs { std.Unsafe, win.Win, Os } { t.w
 
 /// Waits for the Bloodhound with this data folder to end.
 pub fn Test.wait_until_closed(t: Test, data: str, ms: u64) -> bool needs { std.Unsafe, win.Win, Os } {
-    let lock = install.instance_lock(data)
-    let closed = t.wait(ms) { => win.Win.wait(lock, 0) != 0x102 }
-    let _ = win.Win.release_mutex(lock)
-    let _ = win.Win.close_handle(lock)
-    closed
+    t.wait(ms) { =>
+        let turn = instance.keep_closed(data, 0)
+        if turn is .Some(x) { instance.let_go(x) }
+        turn.is_some()
+    }
 }
 
 pub fn Test.links_alone(mut t: Test) needs { std.Unsafe, win.Win, Os } {
@@ -54,16 +54,57 @@ pub fn Test.links_alone(mut t: Test) needs { std.Unsafe, win.Win, Os } {
     t.outside_links()
 }
 pub fn Test.outside_links(mut t: Test) needs { std.Unsafe, win.Win, Os } {
-    // The app holds this for as long as it runs; here the test is the app.
-    let lock = install.instance_lock(t.dir)
-    let _ = win.Win.wait(lock, 0)
+    // The app has its turn for as long as it runs; here the test is the app.
+    let turn = instance.keep_closed(t.dir, 0)
     t.opened_from_outside()
     t.documents()
     t.links_in_private_mode()
     t.other_folders()
     t.first_start_with_a_link()
-    let _ = win.Win.release_mutex(lock)
-    let _ = win.Win.close_handle(lock)
+    t.starts_after_another()
+    if turn is .Some(x) { instance.let_go(x) }
+}
+
+/// The engine of a Bloodhound that was closed can take seconds to end. Here the test is that Bloodhound.
+fn Test.starts_after_another(mut t: Test) needs { std.Unsafe, win.Win, Os } {
+    let data = "${t.dir}.after"
+    files.make_dirs(data)
+    // Without it the welcome card would keep the links waiting.
+    let _ = files.copy(files.join(t.dir, "workspace-v1.json"), files.join(data, "workspace-v1.json"))
+    let .Some(turn) = instance.keep_closed(data, 0) else {
+        t.check("nobody uses a new folder", false, "")
+        return
+    }
+    let child = click_link(data, ["--open", t.url("/target?after")])
+    t.idle(2000)
+    let waits = open.window_of(data) == 0 && !has_ended(child)
+    t.check("Bloodhound does not start while its files are changed", waits, "")
+    instance.window_is_gone(mut turn, data)
+    let came = t.wait(10_000) { => open.window_of(data) != 0 }
+    let shows = t.wait(25_000) { => !t.pages_hit("?after").is_empty() }
+    t.check("but it does while another one only waits for its engine to end", came && shows, "$came $shows")
+    let _ = win.Win.release_mutex(turn.all)
+    t.idle(1500)
+
+    // Closed and opened again at once, before the engine is gone.
+    let w = open.window_of(data)
+    if w != 0 { let _ = win.Win.post(w, 0x10, 0, 0) }
+    let gone = t.wait(5000) { => open.window_of(data) == 0 }
+    let start = win.Win.now()
+    let next = click_link(data, ["--open", t.url("/target?again")])
+    let _ = t.wait(20_000) { => open.window_of(data) != 0 }
+    let took = win.Win.now() - start
+    let shows = t.wait(25_000) { => !t.pages_hit("?again").is_empty() }
+    t.idle(1500)
+    let w = open.window_of(data)
+    if w != 0 { shot_of(w, "links-7-opened-again") }
+    t.check("and closed and opened again at once it shows its pages", gone && w != 0 && shows, "$gone $w $shows")
+    say("  its window was back after $took ms")
+    if w != 0 { let _ = win.Win.post(w, 0x10, 0, 0) }
+    let _ = t.ending(child, 20_000)
+    let _ = t.ending(next, 20_000)
+    t.check("then setup can go on", t.wait_until_closed(data, 5000), "")
+    files.remove_tree(data)
 }
 
 fn Test.opened_from_outside(mut t: Test) needs { std.Unsafe, win.Win, Os } {

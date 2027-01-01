@@ -74,8 +74,8 @@ The banner is drawn from the icon, the letters in `assets/fonts` and the colors 
 | Folder | What is in it |
 | --- | --- |
 | `src/windows` | Windows and COM: `win` is every function of Windows that Bloodhound calls, `com` calls the engine, `slot` is made by `tools/slots.blood` |
-| `src/app` | The window (`window`), who gets each key and mouse event (`app`), pages (`view`, `page`), and one file for each thing around them: downloads, permissions, ad blocking, sleep, the reader view, drag and drop, setup and updates |
-| `src/model` | What the user has open and has been to: Workspaces, tiles, history, the Stash, bookmarks, searching them, and how they are saved. No Windows, no drawing |
+| `src/app` | The window (`window`), whose turn it is with a data folder (`instance`), who gets each key and mouse event (`app`), pages (`view`, `page`), and one file for each thing around them: downloads, permissions, ad blocking, sleep, the reader view, drag and drop, setup and updates |
+| `src/model` | What the user has open and has been to: Workspaces, tiles, history, the Stash, bookmarks, searching them, and how they are saved. Also what the reader view makes of a page (`page_copy`, `readability`, `article`). No Windows, no drawing |
 | `src/interface` | What the user sees and what each key does |
 | `src/js` | The JavaScript that has to run inside a page. `guest.js` runs in every page, out of the page's reach |
 | `src/selftest` | The end-to-end test |

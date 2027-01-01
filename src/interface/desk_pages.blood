@@ -29,6 +29,7 @@ fn on_event(mut s: face.State, page: str, e: page_events.Event, can_back: bool, 
             s.desk.lets_go = true
             press_tile(mut s, s.trail.tiles.pane_of(page))
         }
+        .LettersMoved => if s.context == .Hints && s.desk.lettered == page { ask_page(mut s, page, .FollowHints) }
         // A field in the page has the caret only when the page has the keyboard.
         .DomReady | .LoadStopped => if s.focus_page == page && s.page() == page && s.top() == .None {
             s.focus_page = ""

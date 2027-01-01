@@ -27,6 +27,8 @@ pub enum Event {
     Found { text: str, matches: i64, active: i64 }
     /// The mouse went down in it.
     Pressed
+    /// It scrolled or changed its size, and has letters on it.
+    LettersMoved
     ClosedItself
     BecameDownload
 }
@@ -149,8 +151,9 @@ pub fn Watch.on_new_window(mut w: Watch, s: trail.State, from: str, url: str) ->
     if s.active != from { return .None }
     w.at = at
     w.opened = url.clone()
+    // An empty window is for this page to write into, whatever other empty ones there are.
     for n in s.nodes.values_view() {
-        if !n.is_folder && n.id != from && address.is_same(n.url, url) { return .Some(.Show { page: n.id.clone() }) }
+        if !n.is_folder && url != address.EMPTY && n.id != from && address.is_same(n.url, url) { return .Some(.Show { page: n.id.clone() }) }
     }
     .Some(.Open { parent: from.clone(), url: url.clone() })
 }

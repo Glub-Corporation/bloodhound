@@ -1,0 +1,317 @@
+/// From what was found in a page to what the reader view shows: only plain text and the elements and attributes listed
+/// here, as JSON for `page.js`. A text is a string, and an element is `[tag, attributes, ...what is in it]`.
+///
+/// `page.js` has the same lists in `allowed.js` and checks everything once more, so a mistake here cannot make anything
+/// else out of what a page says.
+namespace article
+
+/// What an article may contain. A page cannot get anything else into the reader.
+const TAGS: str = "a abbr b bdi bdo blockquote br caption cite code dd del details dfn div dl dt em figcaption figure h1 h2 h3 h4 h5 h6 hr i img ins kbd li mark ol p pre q rp rt ruby s samp section small span strong sub summary sup table tbody td tfoot th thead time tr u ul var wbr"
+const MATH: str = "math mfrac mi mmultiscripts mn mo mover mpadded mphantom mprescripts mroot mrow ms mspace msqrt mstyle msub msubsup msup mtable mtd mtext mtr munder munderover semantics"
+/// Gone with everything inside them. Tags in none of these lists are left out, but keep what is in them.
+const DROPPED: str = "annotation annotation-xml applet audio base button canvas dialog embed frame frameset head input link map meta noembed noframes noscript object option script select style svg template textarea title"
+/// Deeper than this, only the text is left.
+const DEEPEST: u64 = 100
+const SHORTEST: u64 = 200
+const LONGEST_DATA_PICTURE: u64 = 2_000_000
+/// More is not something to read, and takes the reader too long to lay out.
+const MOST_BYTES: u64 = 20_000_000
+
+/// Where the page is, for its links.
+pub struct Site {
+    /// The address of the page.
+    url: str
+    priv base: Option<std.url.Url>
+}
+/// `base` is what the links of the page count from.
+pub fn site(url: str, base: str) -> Site { Site { url: url.clone(), base: (try std.url.parse(base)).ok() } }
+/// The whole address, or None when it is not one of the web.
+pub fn Site.web_address(s: Site, value: str) -> Option<str> {
+    let found = if s.base is .Some(b) { (try b.resolve(value)).ok() } else { (try std.url.parse(value)).ok() }
+    let .Some(u) = found else { return .None }
+    if u.scheme == "http" || u.scheme == "https" { .Some(u.href()) } else { .None }
+}
+/// A picture can also be in the address itself.
+fn Site.picture_address(s: Site, value: str) -> Option<str> {
+    if is_picture_data(value) { .Some(value.clone()) } else { s.web_address(value) }
+}
+fn is_picture_data(value: str) -> bool {
+    let start = std.text.ascii_lower_str(article_text.cut(value, 32))
+    if !start.starts_with("data:image/") { return false }
+    let kind = start["data:image/".len()..]
+    let end = std.num.min(kind.find(";") ?? kind.len(), kind.find(",") ?? kind.len())
+    if end == kind.len() { return false }
+    match kind[0..end].clone() {
+        "png" | "jpg" | "jpeg" | "gif" | "webp" | "avif" | "svg+xml" => true
+        _ => false
+    }
+}
+/// The name of the site, as a line above the title.
+fn Site.name(s: Site) -> str {
+    let u = std.url.parse(s.url) ?? return ""
+    if u.host.starts_with("www.") { u.host[4..].clone() } else { u.host.clone() }
+}
+
+/// What was found in a page.
+pub struct Found { content: u32, title: str = "", byline: str = "", dir: str = "", lang: str = "" }
+
+@derive(Eq)
+pub enum Outcome {
+    /// For `page.js`.
+    Article(str)
+    None
+    TooLong
+}
+/// `headings` are the large ones of the whole page.
+pub fn write(mut t: page_tree.Tree, f: Found, s: Site, headings: Vec<str>) -> Outcome {
+    if !is_article(t, f.content) { return if t.is_too_much() { .TooLong } else { .None } }
+    let byline = article_text.cut(article_text.words_of(f.byline), 200)
+    drop_byline(mut t, f.content, byline)
+    let out = std.bytes.Bytes.new()
+    out.push_str("{\"body\":[")
+    let w = Writer { lists: lists(), out }
+    w.node(t, s, f.content, 0, false)
+    let done = w.with_jumps()
+    done.push_str("]")
+    let dir = if f.dir == "rtl" { "rtl" } else { "" }
+    for (key, value) in [("byline", byline), ("dir", dir), ("lang", article_text.cut(f.lang, 40)), ("site", s.name()), ("title", title(f.title, headings))] {
+        done.push_str(",\"$key\":")
+        std.json.push_str(mut done, value)
+    }
+    done.push_str("}")
+    if t.is_too_much() || done.len() > MOST_BYTES { return .TooLong }
+    if (try done.to_str()) is .Ok(text) { .Article(text) } else { .None }
+}
+
+/// Mostly links means a front page or a list of results, not something to read.
+fn is_article(t: page_tree.Tree, content: u32) -> bool {
+    let all = t.length(content).core
+    let linked: u64 = 0
+    for link in t.all(content, [.A]) { linked += t.length(link).core }
+    all >= SHORTEST && linked * 2 <= all
+}
+
+/// Sites add their name to the title. The heading on the page mostly says it without.
+pub fn title(found: str, headings: Vec<str>) -> str {
+    let title = article_text.words_of(found)
+    let length = article_text.units(title)
+    for h in headings {
+        let text = article_text.words_of(h)
+        if article_text.units(text) * 2 >= length && title.contains(text) { return article_text.cut(text, 500) }
+    }
+    article_text.cut(title, 500)
+}
+
+/// The author is shown under the title, so the article's own line about it would say it twice.
+fn drop_byline(mut t: page_tree.Tree, content: u32, byline: str) {
+    let name = byline.lower()
+    let near = t.all(content, [.P, .Div, .Span, .Address, .A])
+    for i in 0..std.num.min(near.len(), 30) {
+        let length = t.length(near[i]).core
+        // A byline is never longer than this, and a whole article need not be looked through.
+        if length == 0 || length > 210 { continue }
+        let text = article_text.words_of(t.text(near[i])).lower()
+        if text == name || text == "by $name" {
+            t.remove(near[i])
+            return
+        }
+    }
+}
+
+struct Lists { shown: Set<str>, dropped: Set<str> }
+fn lists() -> Lists {
+    let shown: Set<str> = Set.new()
+    let dropped: Set<str> = Set.new()
+    for x in TAGS.split(" ") { let _ = shown.insert(x.clone()) }
+    for x in MATH.split(" ") { let _ = shown.insert(x.clone()) }
+    for x in DROPPED.split(" ") { let _ = dropped.insert(x.clone()) }
+    Lists { shown, dropped }
+}
+struct Writer {
+    lists: Lists
+    out: std.bytes.Bytes
+    ids: Set<str> = Set.new()
+    /// Links to a place in the page itself: where in `out` what they say about themselves ends, and the name of the place.
+    jumps: Vec<(u64, str)> = []
+}
+/// A comma, unless this is the first in its list.
+fn Writer.next(mut w: Writer) {
+    let n = w.out.len()
+    if n > 0 && w.out.view_of()[n - 1] != '[' { w.out.push_byte(',') }
+}
+fn Writer.text(mut w: Writer, s: str, keeps_spaces: bool) {
+    w.next()
+    std.json.push_str(mut w.out, if keeps_spaces { s.clone() } else { without_lines(s) })
+}
+/// One space for all that HTML takes for one, which are fewer than for JavaScript.
+fn without_lines(s: str) -> str {
+    let out = std.text.Builder.with_capacity(s.len())
+    let from: u64 = 0
+    let i: u64 = 0
+    while i < s.len() {
+        if !is_html_space(s.byte(i)) {
+            i += 1
+            continue
+        }
+        out.push_str(s[from..i])
+        out.push_ascii(' ')
+        while i < s.len() && is_html_space(s.byte(i)) { i += 1 }
+        from = i
+    }
+    out.push_str(s[from..])
+    out.finish()
+}
+fn is_html_space(c: u8) -> bool { c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == 12 }
+
+/// The parts of `n` that may be shown. It calls itself, but never more than `DEEPEST` times.
+fn Writer.node(mut w: Writer, t: page_tree.Tree, s: Site, n: u32, depth: u64, keeps_spaces: bool) {
+    if w.out.len() > MOST_BYTES { return }
+    if t.is_text(n) {
+        w.text(t.data(n), keeps_spaces)
+        return
+    }
+    if !t.is_element(n) { return }
+    let name = t.name(n)
+    if w.lists.dropped.contains(name) { return }
+    let tag = t.any_tag(n)
+    if tag == .Iframe || tag == .Video {
+        // Only frames of well-known video sites are left here. A link plays it on its own page.
+        let src = t.get(n, .Src)
+        if src == "" { src = t.get(t.find(n, [.Source]), .Src) }
+        if src != "" && s.web_address(src) is .Some(href) {
+            w.next()
+            w.out.push_str("[\"p\",{},[\"a\",{\"href\":")
+            std.json.push_str(mut w.out, href)
+            w.out.push_str("},\"Open the video\"]]")
+        }
+        return
+    }
+    if depth >= DEEPEST {
+        w.text(t.text(n), true)
+        return
+    }
+    let is_shown = w.lists.shown.contains(name)
+    if is_shown {
+        let said = js.object()
+        if tag == .Img { if picture(t, s, n) is .Some(p) { said = p } else { return } }
+        w.next()
+        w.out.push_str("[\"$name\",")
+        w.attributes(t, s, n, tag, move said)
+    }
+    let at = t.first(n)
+    while at != 0 {
+        w.node(t, s, at, depth + 1, keeps_spaces || tag == .Pre)
+        at = t.next(at)
+    }
+    if is_shown { w.out.push_byte(']') }
+}
+
+/// A note further down is only a jump when the article has it. Otherwise the page itself goes there.
+fn Writer.with_jumps(w: Writer) -> std.bytes.Bytes {
+    let made = w.out.view_of()
+    let out = std.bytes.Bytes.new()
+    let from: u64 = 0
+    for (at, name) in w.jumps {
+        if !w.ids.contains(name) { continue }
+        out.push_bytes(made[from..at])
+        out.push_str(",\"jump\":")
+        std.json.push_str(mut out, name)
+        from = at
+    }
+    out.push_bytes(made[from..])
+    out
+}
+
+/// What an element may say about itself, after what is already in `said`.
+fn Writer.attributes(mut w: Writer, t: page_tree.Tree, s: Site, n: u32, tag: page_tree.Tag, move said: js.Object) {
+    let out = said
+    let id = t.get(n, .Id)
+    if id == "" && tag == .A { id = t.get(n, .Name) }
+    if id != "" && id.len() <= 800 && article_text.units(id) <= 200 {
+        out = out.str("id", id)
+        let _ = w.ids.insert(id.to_owned())
+    }
+    let said = t.get(n, .Dir).to_owned()
+    let dir = article_text.cut(said, 9)
+    dir = dir.lower()
+    if dir == "ltr" || dir == "rtl" || dir == "auto" { out = out.str("dir", dir) }
+    let jump: Option<str> = .None
+    if tag == .A && t.has(n, .Href) {
+        if s.web_address(t.get(n, .Href)) is .Some(href) {
+            jump = place_in(href, s.url)
+            out = out.str("href", href)
+        }
+    }
+    let numbers: Vec<(str, page_tree.Name, u64)> = match tag {
+        .Td | .Th => [("colSpan", .Colspan, 100), ("rowSpan", .Rowspan, 1000)]
+        .Ol => [("start", .Start, 1_000_000)]
+        _ => []
+    }
+    for (key, name, most) in numbers { if article_text.whole_number(t.get(n, name), most) is .Some(x) { out = out.num(key, x) } }
+    w.out.push_str(out.end())
+    if jump is .Some(name) { w.jumps.push((w.out.len() - 1, name)) }
+}
+/// The name after the `#`, when the rest is the page itself.
+fn place_in(href: str, page: str) -> Option<str> {
+    let at = href.find("#") ?? return .None
+    if href[at + 1..].is_empty() || href[0..at] != page[0..page.find("#") ?? page.len()] { return .None }
+    let name = ""
+    // Not encoded, so it is the name as it stands.
+    if (try std.enc.push_percent_decode(mut name, href[at + 1..])).is_err() { return .Some(href[at + 1..].clone()) }
+    .Some(name)
+}
+
+/// What is said about a picture. None when it is no picture, or one that only counts visitors.
+fn picture(t: page_tree.Tree, s: Site, n: u32) -> Option<js.Object> {
+    let from = t.get(n, .Src).to_owned()
+    if from == "" { from = widest(t.get(n, .Srcset)) }
+    if from == "" {
+        let around = t.parent(n)
+        let x = t.follow(around, around)
+        while x != 0 && !(t.any_tag(x) == .Source && t.has(x, .Srcset)) { x = t.follow(x, around) }
+        from = widest(t.get(x, .Srcset))
+    }
+    if from == "" { return .None }
+    let src = s.picture_address(from) ?? return .None
+    let width = article_text.whole_number(t.get(n, .Width), 20_000)
+    let height = article_text.whole_number(t.get(n, .Height), 20_000)
+    if (width ?? 9) <= 2 || (height ?? 9) <= 2 || src.starts_with("data:") && src.len() > LONGEST_DATA_PICTURE { return .None }
+    let said = t.get(n, .Alt).to_owned()
+    let alt = article_text.cut(said, 2000)
+    let out = js.object().str("src", src).str("alt", alt)
+    // One of them alone says nothing about the shape.
+    if width is .Some(x) && height is .Some(y) { .Some(out.num("width", x).num("height", y)) } else { .Some(out) }
+}
+/// The largest of the files that `srcset` offers.
+fn widest(srcset: str) -> str {
+    let best = ""
+    let most: f64 = 0.0
+    for one in candidates(srcset) {
+        let parts = [p.clone() for p in article_text.words_of(one).split(" ")]
+        let size = if parts.len() > 1 { size_of(parts[1]) } else { 1.0 }
+        if size > most && parts[0] != "" {
+            most = size
+            best = parts[0].clone()
+        }
+    }
+    best
+}
+/// They are parted by a comma and a space. An address can have a comma in it.
+fn candidates(srcset: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let from: u64 = 0
+    for i in 0..srcset.len() {
+        if srcset.byte(i) != ',' || i + 1 < srcset.len() && !is_html_space(srcset.byte(i + 1)) { continue }
+        out.push(srcset[from..i].clone())
+        from = i + 1
+    }
+    out.push(srcset[from..].clone())
+    out
+}
+/// The number in `640w` or `1.5x`, or 1 when there is none.
+fn size_of(s: str) -> f64 {
+    let end: u64 = 0
+    while end < s.len() && (std.text.is_ascii_digit(s.byte(end)) || s.byte(end) == '.') { end += 1 }
+    let n = std.num.parse_f64(s[0..end]) ?? 1.0
+    if n > 0.0 { n } else { 1.0 }
+}

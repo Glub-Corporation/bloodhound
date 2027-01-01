@@ -3,17 +3,15 @@ namespace desk
 
 test "I presses a button and stays on the page" {
     let p = with_page("github.com")
-    p.picks = ["{\"tagName\":\"BUTTON\"}"]
     presses(mut p, ["Ctrl+2", "i"])
     assert(p.s.context == .Hints && mode(p.s) == .Hints)
-    assert(was_told(p, "prepare('action'"))
+    assert(was_told(p, "role=") && !was_told(p, "prepare(\"\")"))
     presses(mut p, ["a"])
     assert(mode(p.s) == .Normal && p.s.waiting == "")
     assert(here(p) == "https://github.com" && p.s.trail.nodes.len() == 1)
 }
 test "a picked link is forgotten when nobody says where it goes" {
     let p = with_page("github.com")
-    p.picks = [link("https://github.com/features")]
     presses(mut p, ["Ctrl+2", "f", "a"])
     assert(mode(p.s) == .TileDirection && p.s.waiting == "trail-2")
     assert(alive(p.s).len() == 2)
@@ -53,15 +51,32 @@ test "a click on the page takes the letters away" {
     wait(mut p, 700)
     assert(mode(p.s) == .Normal && p.s.hints.bar.is_none())
 }
+test "a letter typed right after such a click ends it too" {
+    for links in [3u64, 30u64] {
+        let p = with_page("github.com")
+        p.links = links
+        presses(mut p, ["Ctrl+2", "f"])
+        p.is_gone = true
+        presses(mut p, ["a"])
+        assert(mode(p.s) == .Normal && p.s.waiting == "" && p.s.hints.bar.is_none())
+    }
+}
+test "the letters are placed anew when the page moves under them, and only then" {
+    let p = with_page("github.com")
+    emit(mut p, "trail-1", .LettersMoved)
+    assert(!was_told(p, "lookAgain"))
+    presses(mut p, ["Ctrl+2", "f"])
+    emit(mut p, "trail-1", .LettersMoved)
+    assert(was_told(p, "lookAgain()") && mode(p.s) == .Hints)
+}
 test "a picked field gets the keyboard, and keys are text then" {
     let p = with_page("accounts.google.com")
-    p.picks = ["{\"isEditable\":true,\"tagName\":\"INPUT\"}"]
+    p.button = "INPUT"
     presses(mut p, ["Ctrl+2", "i", "a"])
     assert(p.page == "trail-1" && mode(p.s) == .Insert)
 }
 test "Enter opens the picked link in the same tile" {
     let p = with_page("github.com")
-    p.picks = [link("https://github.com/features")]
     presses(mut p, ["Ctrl+2", "f", "a"])
     let before = p.s.tiles.len()
     presses(mut p, ["Enter"])
@@ -75,7 +90,6 @@ test "Enter opens the picked link in the same tile" {
 }
 test "a link opens beside the page, which loads it already while the side is chosen" {
     let p = with_page("github.com")
-    p.picks = [link("https://github.com/features")]
     presses(mut p, ["Ctrl+2", "f", "a"])
     assert(alive(p.s).contains("trail-2") && here(p) == "https://github.com")
     assert(p.s.trail.active == "trail-1")
@@ -91,24 +105,23 @@ test "a link opens beside the page, which loads it already while the side is cho
 }
 test "a label can have more than one letter" {
     let p = with_page("github.com")
-    p.picks = ["null", link("https://github.com/features")]
+    p.links = 30
     presses(mut p, ["Ctrl+2", "f", "a"])
     assert(p.s.context == .Hints && p.s.hints.typed == "A")
     presses(mut p, ["a"])
     assert(p.s.context == .TileDirection)
-    assert(was_told(p, "pick(\"A\"") && was_told(p, "pick(\"AA\""))
+    assert(was_told(p, "light(\"A\")") && was_told(p, "take(\"AA\", 'open')"))
 }
 test "Backspace takes a letter back, and a letter that leads nowhere goes by itself" {
     let p = with_page("github.com")
-    p.picks = ["null", "null", "{\"isMiss\":true,\"isOver\":false}", "null"]
+    p.links = 30
     presses(mut p, ["f", "a", "Backspace"])
-    assert(p.s.hints.typed == "" && p.s.context == .Hints)
+    assert(p.s.hints.typed == "" && p.s.context == .Hints && was_told(p, "light(\"\")"))
     presses(mut p, ["q"])
     assert(p.s.hints.typed == "" && p.s.context == .Hints)
 }
 test "letters that come before the labels wait for them" {
     let p = with_page("github.com")
-    p.picks = [link("https://github.com/features")]
     p.is_slow = true
     presses(mut p, ["Shift+F", "a"])
     assert(p.s.context == .Hints)
@@ -119,10 +132,9 @@ test "letters that come before the labels wait for them" {
 }
 test "every letter is for the labels, also D" {
     let p = with_page("github.com")
-    p.picks = [link("https://reddit.com/signup")]
     presses(mut p, ["Ctrl+2", "f", "D"])
     assert(p.s.context == .TileDirection && p.s.panel == .None)
-    assert(was_told(p, "pick(\"D\"") && !was_told(p, "scroll"))
+    assert(was_told(p, "take(\"D\"") && !was_told(p, "scroll"))
 }
 test "keys work on when the page does not answer" {
     let p = with_page("github.com")
@@ -133,8 +145,10 @@ test "keys work on when the page does not answer" {
     assert(was_told(p, "trail-1 scroll down"))
     // The labels came, and then it went away.
     let q = with_page("github.com")
-    q.picks = ["", ""]
-    presses(mut q, ["Ctrl+2", "f", "a"])
+    presses(mut q, ["Ctrl+2", "f"])
+    assert(mode(q.s) == .Hints)
+    q.fails = true
+    presses(mut q, ["a"])
     assert(mode(q.s) == .Normal)
     presses(mut q, ["j"])
     assert(was_told(q, "trail-1 scroll down"))
@@ -188,7 +202,7 @@ test "a page that closes itself closes its tile" {
 test "a picked link that loads before its side is chosen is a visit once it has a place" {
     for key in ["l", "Enter"] {
         let p = with_page("pond.test")
-        p.picks = [link("https://heron.test/")]
+        p.leads = ["https://heron.test/"]
         presses(mut p, ["Ctrl+2", "f", "a"])
         assert(p.s.waiting == "trail-2")
         emit(mut p, "trail-2", .Navigated("https://www.heron.test/"))
@@ -204,7 +218,7 @@ test "a picked link that loads before its side is chosen is a visit once it has 
 }
 test "a picked link that is given up is no visit, and neither is it part of the next" {
     let p = with_page("pond.test")
-    p.picks = [link("https://heron.test/"), link("https://koi.test/")]
+    p.leads = ["https://heron.test/", "https://koi.test/"]
     presses(mut p, ["Ctrl+2", "f", "a"])
     emit(mut p, "trail-2", .Navigated("https://heron.test/"))
     presses(mut p, ["Escape"])
@@ -216,7 +230,7 @@ test "a picked link that is given up is no visit, and neither is it part of the 
 }
 test "a slow page is a visit, also when its tile was left before it came" {
     let p = with_page("pond.test")
-    p.picks = [link("https://heron.test/")]
+    p.leads = ["https://heron.test/"]
     presses(mut p, ["Ctrl+2", "f", "a", "l", "Alt+h"])
     assert(p.s.page() == "trail-1")
     emit(mut p, "trail-2", .Navigated("https://heron.test/"))
@@ -251,12 +265,14 @@ test "the sound of a page is played, paused and stopped from Page Control" {
     }
     assert(x.page == "trail-1" && x.is_playing && x.url == "https://music.example.com")
     p.asked = []
-    for m in [page_scripts.Media.Previous, .Pause, .Next, .Stop] { control_sound(mut p.s, m) }
+    for m in [players.Media.Previous, .Pause, .Next, .Stop] { control_sound(mut p.s, m) }
     turn(mut p)
     let ran = scripts_of(p)
-    assert(ran.len() == 4 && ran[1].contains("'pause'") && ran[3].contains("'stop'"))
+    assert(ran.len() == 4 && ran[0].contains("listPlayers(false)") && ran[1].contains("listPlayers(true)") && ran[3].contains("listPlayers(true)"))
 }
 /// What pages were asked to run for their players.
+/// A page with one player, which plays.
+const PLAYS: str = "[{\"id\":\"top\",\"isTop\":true,\"area\":100,\"players\":[{\"n\":7,\"area\":10,\"hasSource\":true,\"isPlaying\":true}]}]"
 fn scripts_of(p: Play) -> Vec<str> {
     let out: Vec<str> = []
     for q in p.asked { if q is .Player { page: "trail-1", run, .. } && run.under_reader && run.in_frames { out.push(run.code.clone()) } }
@@ -272,8 +288,8 @@ test "Page Control finds a page that played before it opened" {
     let p = with_page("youtube.com/watch?v=test")
     assert(sound(p.s).is_none())
     presses(mut p, ["T"])
-    assert(scripts_of(p).any({ x => x.contains("probe") }))
-    answer_player(mut p, "[{\"hasMedia\":true,\"isPlaying\":true}]")
+    assert(scripts_of(p).any({ x => x.contains("listPlayers(false)") }))
+    answer_player(mut p, PLAYS)
     let .Some(x) = sound(p.s) else {
         assert(false)
         return
@@ -284,22 +300,67 @@ test "a paused page stays in Page Control, and a stopped one does not" {
     let p = with_page("music.example.com")
     emit(mut p, "trail-1", .Sound(true))
     presses(mut p, ["T"])
-    answer_player(mut p, "[{\"hasMedia\":true,\"isPlaying\":true}]")
+    answer_player(mut p, PLAYS)
     control_sound(mut p.s, .Pause)
     turn(mut p)
-    answer_player(mut p, "[{\"status\":\"paused\"}]")
+    answer_player(mut p, PLAYS)
     assert(sound(p.s) is .Some(x) && !x.is_playing)
     control_sound(mut p.s, .Stop)
     turn(mut p)
-    answer_player(mut p, "[{\"status\":\"stopped\"}]")
+    answer_player(mut p, PLAYS)
+    // Back to the start with it.
+    assert(scripts_of(p).any({ x => x.contains("\"rewind\":[7]") }))
+    answer_player(mut p, "[{\"isPlaying\":false,\"isPressed\":false}]")
     assert(sound(p.s).is_none())
+}
+test "what was paused is what goes on" {
+    let p = with_page("music.example.com")
+    emit(mut p, "trail-1", .Sound(true))
+    control_sound(mut p.s, .Pause)
+    turn(mut p)
+    answer_player(mut p, "[{\"id\":\"top\",\"isTop\":true,\"area\":100,\"players\":[{\"n\":6,\"area\":90,\"hasSource\":true},{\"n\":7,\"area\":10,\"hasSource\":true,\"isPlaying\":true}]}]")
+    // Looking for sound in between changes nothing about it.
+    ask_for_sound(mut p.s)
+    turn(mut p)
+    answer_player(mut p, "[{\"id\":\"top\",\"isTop\":true,\"area\":100,\"players\":[{\"n\":6,\"area\":90,\"hasSource\":true},{\"n\":7,\"area\":10,\"hasSource\":true}]}]")
+    control_sound(mut p.s, .Play)
+    turn(mut p)
+    answer_player(mut p, "[{\"id\":\"top\",\"isTop\":true,\"area\":100,\"players\":[{\"n\":6,\"area\":90,\"hasSource\":true},{\"n\":7,\"area\":10,\"hasSource\":true}]}]")
+    let ran = scripts_of(p)
+    assert(ran[ran.len() - 1].contains("\"play\":[7]"))
+    answer_player(mut p, "[{\"isPlaying\":true,\"isPressed\":false}]")
+    assert(sound(p.s) is .Some(x) && x.is_playing)
+}
+test "a fast second skip waits for the first, and pausing does not" {
+    let p = with_page("music.example.com")
+    emit(mut p, "trail-1", .Sound(true))
+    p.asked = []
+    for m in [players.Media.Next, .Previous] { control_sound(mut p.s, m) }
+    turn(mut p)
+    assert(scripts_of(p).len() == 1)
+    // The first has no button to press. Then it is the turn of the second, which goes back to the start.
+    answer_player(mut p, PLAYS)
+    answer_player(mut p, "[{\"id\":\"top\",\"boxes\":[],\"buttons\":[]}]")
+    assert(corner(p) == "This page has no next button" && scripts_of(p).len() == 3)
+    answer_player(mut p, PLAYS)
+    answer_player(mut p, "[{\"id\":\"top\",\"boxes\":[],\"buttons\":[]}]")
+    assert(scripts_of(p)[4].contains("\"rewind\":[7]"))
+    control_sound(mut p.s, .Next)
+    control_sound(mut p.s, .Pause)
+    turn(mut p)
+    // The one that waited is given up with the rest.
+    let ran = scripts_of(p)
+    assert(ran.len() == 6 && ran[5].contains("listPlayers(true)"))
+    answer_player(mut p, PLAYS)
+    assert(scripts_of(p).len() == 6 && sound(p.s) is .Some(x) && !x.is_playing)
 }
 test "a page without a player says so" {
     let p = with_page("music.example.com")
     emit(mut p, "trail-1", .Sound(true))
     control_sound(mut p.s, .Pause)
     turn(mut p)
-    answer_player(mut p, "[{\"status\":\"unavailable\"}]")
+    answer_player(mut p, "[{\"id\":\"top\",\"isTop\":true,\"players\":[]}]")
+    answer_player(mut p, "[{\"id\":\"top\",\"boxes\":[],\"buttons\":[]}]")
     assert(corner(p) == "Nothing to pause here")
 }
 test "Alt+M mutes the page in use, and tells it once" {

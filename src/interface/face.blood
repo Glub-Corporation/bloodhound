@@ -159,7 +159,7 @@ pub struct State {
     /// Pictures that were drawn before they were there: a set in a box, because drawing cannot change the state.
     missing: u64 = 0
     /// What runs inside pages. The host fills it in at the start, from the files in the exe.
-    scripts: page_scripts.Files = page_scripts.Files { scroll: "", next: "", deep: "", media: "", hints: "" }
+    scripts: page_scripts.Files = page_scripts.Files { next: "", deep: "", media: "", hints: "" }
     /// What only `desk` has to remember.
     desk: desk.State = desk.State {}
     todo: Vec<Do> = []
@@ -248,7 +248,7 @@ pub enum Order {
     ToggleReader
     CloseReader
     Wake
-    Scroll(page_scripts.Scroll)
+    Scroll(scrolling.Way)
     /// The next or the previous page of something in several.
     Turn { is_next: bool }
     /// A script for the letters on the page. Its answer comes as `Msg.Said`.

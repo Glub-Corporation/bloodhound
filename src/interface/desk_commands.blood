@@ -203,7 +203,7 @@ fn page_for_sound(s: face.State) -> str { if s.overview == .Tiles { s.trail.tile
 
 // ---------- in the page ----------
 
-fn step_of(way: commands.Scroll) -> page_scripts.Scroll {
+fn step_of(way: commands.Scroll) -> scrolling.Way {
     match way {
         .Up => .Up
         .Down => .Down
@@ -215,7 +215,7 @@ fn step_of(way: commands.Scroll) -> page_scripts.Scroll {
         .HalfUp => .HalfUp
     }
 }
-fn edge_of(edge: commands.Edge) -> page_scripts.Scroll {
+fn edge_of(edge: commands.Edge) -> scrolling.Way {
     match edge {
         .Top => .ToTop
         .Bottom => .ToBottom
@@ -223,7 +223,7 @@ fn edge_of(edge: commands.Edge) -> page_scripts.Scroll {
         .Right => .ToRightEdge
     }
 }
-fn scroll(mut s: face.State, page: str, way: page_scripts.Scroll) {
+fn scroll(mut s: face.State, page: str, way: scrolling.Way) {
     if !is_start(s, page) { give_to(mut s, page) }
     count_scroll(mut s)
     s.order(page, .Scroll(way))
