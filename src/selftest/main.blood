@@ -22,6 +22,7 @@ pub extern service Os {
     // Only the app's own `main` may open unsafe code by itself, and a function that C can call.
     fn run(@ptr args: [u16]) -> u8 = "hound_selftest_run"
     fn hide(@ptr args: [u16]) -> u8 = "hound_selftest_hide"
+    fn drawn(layer: u64) -> u64 = "hound_selftest_drawn"
 
     fn create_desktop(@ptr name: [u16], device: u64, mode: u64, flags: u32, access: u32, security: u64) -> u64 = "CreateDesktopW"
     fn close_desktop(d: u64) -> i32 = "CloseDesktop"
@@ -57,6 +58,7 @@ pub extern service Os {
     fn call_proc(proc: u64, hwnd: u64, message: u32, w: u64, l: u64) -> i64 = "CallWindowProcW"
     fn counter(mut n: i64) -> i32 = "QueryPerformanceCounter"
     fn map_key(code: u32, how: u32) -> u32 = "MapVirtualKeyW"
+    fn cursor() -> u64 = "GetCursor"
 
     fn start_sockets(version: u16, to: u64) -> i32 = "WSAStartup"
     fn socket(family: i32, kind: i32, protocol: i32) -> u64 = "socket"

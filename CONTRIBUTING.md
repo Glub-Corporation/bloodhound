@@ -8,7 +8,7 @@
 
 ## Build and test
 
-It needs Blood 0.0.28, LLVM (`scoop install llvm`), and the Windows SDK with the C++ build tools of Visual Studio.
+It needs Blood 0.0.30, LLVM (`scoop install llvm`), and the Windows SDK with the C++ build tools of Visual Studio.
 
 | | |
 | --- | --- |

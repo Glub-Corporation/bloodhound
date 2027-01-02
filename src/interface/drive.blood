@@ -77,6 +77,9 @@ pub fn turn(a: hound.App) -> u32 needs { std.Unsafe, win.Win } {
     settle(a)
     hound.keep_warm(a)
     let wait = win.Win.layer_draw(a.layer, a.dcomp)
+    // Something can open or go under a mouse that rests.
+    let hovered = hound.peek(a) { c => c.hovered }
+    if hovered == .Some(hound.SHELL) { hound.update_cursor(a) }
     let now = win.Win.now()
     layer.peek(a) { l =>
         for p in l.link.popups { wait = std.num.min(wait, left(p.until, now)) }
