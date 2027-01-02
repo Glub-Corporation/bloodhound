@@ -140,7 +140,7 @@ settings of Windows. Your Workspaces and history stay unless you choose to delet
 
 ### Build it yourself
 
-1. Install [Blood 0.0.28](https://github.com/anomalyco/blood/blob/v0.0.28/docs/windows-bootstrap.md), LLVM
+1. Install [Blood 0.0.30](https://github.com/anomalyco/blood/blob/v0.0.30/docs/windows-bootstrap.md), LLVM
    (`scoop install llvm`), and the C++ build tools of Visual Studio with the Windows SDK.
 2. Get the source, and try it without installing:
 
