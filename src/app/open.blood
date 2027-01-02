@@ -146,18 +146,9 @@ pub fn kind_of(path: str) -> str {
 }
 
 fn file_url(path: str) -> str {
-    let url = "file:///"
-    for i in 0..path.len() {
-        let b = path.byte(i)
-        if b == '\\' { url.push("/") }
-        else if std.text.is_ascii_alnum(b) || address.is_one_of(b, ":-_.~") { url.push_byte(b & 127) }
-        else {
-            url.push("%")
-            url.push_byte(std.enc.hex_digit_upper((b >> 4).to_u64()) & 127)
-            url.push_byte(std.enc.hex_digit_upper((b & 15).to_u64()) & 127)
-        }
-    }
-    url
+    // A % in the name is written as %25, so these two can only be what they stand for.
+    let all = std.enc.percent_encode(path, .Component).replace("%5C", "/").replace("%3A", ":")
+    "file:///$all"
 }
 
 // ---------- to the running copy ----------
