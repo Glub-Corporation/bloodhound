@@ -412,6 +412,8 @@ pub fn is_drag_area(a: hound.App, p: win.Point) -> bool {
         if i == PLAIN { false } else if i == NOTHING { l.state.overview != .Closed } else { kit.is_backdrop(l.scene, i) }
     }
 }
+/// Whether the mouse is over text to type in, or selects some.
+pub fn is_over_text(a: hound.App) -> bool { peek(a) { l => l.scene.cursor() is .Text } }
 /// The text field at a place.
 pub fn field_at(a: hound.App, p: win.Point) -> ui.Id {
     let (x, y) = point(a, p)

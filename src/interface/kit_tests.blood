@@ -130,6 +130,25 @@ test "a field takes what is typed" {
     assert s.typed == "ab"
     assert s.look.seen.focus == panel().child("field").child("in").child("text")
 }
+test "the mouse shows where text can be typed" {
+    let s = app()
+    let w = scene()
+    step(mut w, mut s)
+    let text = place(w, panel().child("field").child("in").child("text"))
+    let button = place(w, panel().child("one"))
+    let (x, y) = (text.x + text.w / 2.0, text.y + text.h / 2.0)
+    w.input_with(mut s, .Move { x, y }, draw, on)
+    assert w.cursor() is .Text
+    w.input_with(mut s, .Move { x: button.x + 5.0, y: button.y + 5.0 }, draw, on)
+    assert w.cursor() is .Default
+    // A selection can go over the edge of the field.
+    w.input_with(mut s, .Move { x, y }, draw, on)
+    w.input_with(mut s, .Down { x, y }, draw, on)
+    w.input_with(mut s, .Move { x: button.x + 5.0, y: button.y + 5.0 }, draw, on)
+    assert w.cursor() is .Text
+    w.input_with(mut s, .Up { x: button.x + 5.0, y: button.y + 5.0 }, draw, on)
+    assert w.cursor() is .Default
+}
 test "the selected row is scrolled to, and no further than needed" {
     let s = app()
     let w = scene()

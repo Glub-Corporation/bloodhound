@@ -48,8 +48,6 @@ pub struct Core {
     focused: u32
     captured: Option<u32>
     hovered: Option<u32>
-    /// The mouse is on a text field of the interface.
-    is_on_field: bool
     /// The last shortcut, and when it came.
     last_shortcut: Option<commands.Key>
     last_shortcut_at: u64
@@ -103,7 +101,7 @@ pub struct Place { id: u32, rect: win.Rect, width: i32, height: i32, scale: f32 
 pub struct Press { at: win.Point, w: u64 }
 
 pub fn new_core(data: str, color: Option<str>, browsers: Option<str>, updates: Option<update.Settings>, shield: blocking.State) -> Core {
-    Core { env: 0, data: data.clone(), pending: Map.new(), layout: Layout { places: [], is_overview: false }, order: [], focused: SHELL, captured: .None, hovered: .None, is_on_field: false, last_shortcut: .None, last_shortcut_at: 0, swallowed: [], ctrl_press: .None, next_popup: FIRST_POPUP, warm: 0, browser_died: false, engine_gone: false, closing: .None, placing: .None, browsers: browsers.clone(), restart: false, updates: update.new_state(updates), blocking: shield.clone(), color: color.clone(), links: [], let_go: [], closing_pages: privacy.new_state(), sleeper: sleep.new_state(), downloads: downloads.new_state(), permissions: permissions.new_state(), pointers: pointer.new_state(), drag: drag.new_state(), private_looks: Map.new(), articles: [] }
+    Core { env: 0, data: data.clone(), pending: Map.new(), layout: Layout { places: [], is_overview: false }, order: [], focused: SHELL, captured: .None, hovered: .None, last_shortcut: .None, last_shortcut_at: 0, swallowed: [], ctrl_press: .None, next_popup: FIRST_POPUP, warm: 0, browser_died: false, engine_gone: false, closing: .None, placing: .None, browsers: browsers.clone(), restart: false, updates: update.new_state(updates), blocking: shield.clone(), color: color.clone(), links: [], let_go: [], closing_pages: privacy.new_state(), sleeper: sleep.new_state(), downloads: downloads.new_state(), permissions: permissions.new_state(), pointers: pointer.new_state(), drag: drag.new_state(), private_looks: Map.new(), articles: [] }
 }
 
 /// What to do when the engine calls back.
@@ -612,8 +610,8 @@ pub fn update_cursor(a: App) needs { win.Win } {
     let hovered = peek(a) { c => c.hovered }
     if hovered == .Some(SHELL) {
         // 32513 over text to type in, and otherwise the arrow.
-        let on_field = peek(a) { c => c.is_on_field }
-        let _ = win.Win.set_cursor(win.Win.load_cursor(0, if on_field { 32513 } else { 32512 }))
+        let is_text = a.layer != 0 && layer.is_over_text(a)
+        let _ = win.Win.set_cursor(win.Win.load_cursor(0, if is_text { 32513 } else { 32512 }))
         return
     }
     if hovered is .Some(id) { if view.cursor(a, id) is .Some(c) { let _ = win.Win.set_cursor(c) } }
@@ -667,10 +665,8 @@ fn send_mouse(a: App, message: u32, w: u64, p: win.Point) needs { std.Unsafe, wi
         _ => 0
     }
     if is_layer {
-        let on_field = !layer.field_at(a, p).is_none()
-        edit(a) { mut c => c.is_on_field = on_field }
+        // The scene hears of it in the next turn, which shows the right cursor.
         drive.on_mouse(a, message, w, p)
-        update_cursor(a)
         return
     }
     let .Some(v) = view.find(a, id) else { return }

@@ -13,6 +13,7 @@ pub fn Test.shell(mut t: Test) needs { std.Unsafe, win.Win, Os } {
     t.check("the interface covers the window", wide == r.right && high == r.bottom, "$wide,$high instead of ${r.right},${r.bottom}")
 
     t.typing()
+    t.pointing()
 
     // Settings of the window.
     t.check("a theme colors the window", window.set_color(t.a.hwnd, "#ff8000"), "refused")
@@ -36,6 +37,18 @@ pub fn Test.shell(mut t: Test) needs { std.Unsafe, win.Win, Os } {
     t.check("the window is where it was", now == was, "${now.left},${now.top},${now.right},${now.bottom} instead of ${was.left},${was.top},${was.right},${was.bottom}")
     let color = hound.peek(t.a) { c => c.color.clone() } ?? "none"
     t.check("the window has the color of the theme", color == "#171822", color)
+}
+/// Selects in the field that is there at the start, which has letters in it by now. Only while a button is held: the real
+/// mouse is not here, so Windows says at once that it left. The unit tests have the rest.
+fn Test.pointing(mut t: Test) needs { std.Unsafe, win.Win, Os } {
+    let field = t.place(t.on())
+    let (x, beside) = ((field.left + field.right) / 2, field.bottom + field.bottom - field.top)
+    t.mouse(0x201, 1, x, (field.top + field.bottom) / 2)
+    t.mouse(0x200, 1, x, beside)
+    t.idle(100)
+    t.check("the mouse goes on showing text while a selection leaves the field", Os.cursor() == win.Win.load_cursor(0, 32513), show_rect(field))
+    t.mouse(0x202, 0, x, beside)
+    t.check("until the button is let go", t.wait(2000) { => !layer.is_over_text(t.a) }, show_rect(field))
 }
 /// In the field that is there at the start.
 fn Test.typing(mut t: Test) needs { std.Unsafe, win.Win, Os } {
