@@ -89,12 +89,14 @@ pub enum In {
     Smoothing
 }
 
-/// The host takes 0.75 to 1.6, on top of 1 or 2.
+/// The host takes 0.75 to 2, on top of 1 or 2.
+const MOST_SCALE: f32 = 4.0
 fn is_double(scale: f32) -> bool { scale > 1.6 }
 fn rest_of(scale: f32) -> u64 { std.f32.round((if is_double(scale) { scale / 2.0 } else { scale }) * 1000.0).to_u64() }
 /// In points, and never less than the window has.
 fn points(pixels: i32, scale: f32) -> f32 { std.f32.ceil(pixels.to_f32() / scale) }
-pub fn scale_of(hwnd: u64) -> f32 needs { win.Win } { win.Win.window_dpi(hwnd).to_f32() / 96.0 }
+/// Windows goes up to 500%. There the interface is a little smaller, but fills the window.
+pub fn scale_of(hwnd: u64) -> f32 needs { win.Win } { (win.Win.window_dpi(hwnd).to_f32() / 96.0).min(MOST_SCALE) }
 
 // The renderer is a service of its own. These start with none and are called through Windows' own list, so that
 // nothing else has to name it.

@@ -14,6 +14,7 @@ pub fn Test.shell(mut t: Test) needs { std.Unsafe, win.Win, Os } {
 
     t.typing()
     t.pointing()
+    t.large_scaling()
 
     // Settings of the window.
     t.check("a theme colors the window", window.set_color(t.a.hwnd, "#ff8000"), "refused")
@@ -49,6 +50,41 @@ fn Test.pointing(mut t: Test) needs { std.Unsafe, win.Win, Os } {
     t.check("the mouse goes on showing text while a selection leaves the field", Os.cursor() == win.Win.load_cursor(0, 32513), show_rect(field))
     t.mouse(0x202, 0, x, beside)
     t.check("until the button is let go", t.wait(2000) { => !layer.is_over_text(t.a) }, show_rect(field))
+}
+/// How many pixels the picture of the interface has, across in the upper half. Called through Windows' own list, like
+/// everything that needs the renderer.
+@c_fn("hound_selftest_drawn")
+pub fn drawn(of: u64) -> u64 {
+    provide { std.Unsafe, ui.WindowHost } { std.hot.with_box<layer.Layer, u64>(of) { l =>
+        let size = l.shell.pixel_size()
+        (size.w.to_u64() << 32) | size.h.to_u64()
+    } }
+}
+/// Whether the row in the middle of a place has more than one color: an icon and letters.
+fn Test.is_drawn(t: Test, r: win.Rect) -> bool needs { std.Unsafe, win.Win, Os } {
+    let p = picture(t.a.hwnd)
+    let y = (r.top + r.bottom) / 2
+    for x in r.left..r.right { if color_at(p, x, y) != color_at(p, r.left, y) { return true } }
+    false
+}
+/// What Windows offers for a small monitor with very many pixels.
+fn Test.large_scaling(mut t: Test) needs { std.Unsafe, win.Win, Os } {
+    let r = window.client(t.a.hwnd)
+    for scale in [1.0f32, 1.75, 2.25, 3.5, 4.0] {
+        layer.put(t.a, .Scale(scale))
+        t.idle(100)
+        let size = Os.drawn(t.a.layer)
+        let (wide, high) = ((size >> 32).to_i32(), (size & 0xffff_ffff).to_i32())
+        // The last point can reach over the edge.
+        let most = std.f32.ceil(scale).to_i32()
+        let is_all = wide >= r.right && wide <= r.right + most && high >= r.bottom && high <= r.bottom + most
+        let percent = std.f32.round(scale * 100.0).to_i32()
+        t.check("the picture of the interface fills the window at $percent%", is_all, "$wide,$high instead of ${r.right},${r.bottom}")
+        t.check("and shows the field where it is at $percent%", t.wait(8000) { => t.is_drawn(t.place(t.on())) }, show_rect(t.place(t.on())))
+        if scale == 3.5 { t.shot("1-large-scaling") }
+    }
+    layer.put(t.a, .Scale(layer.scale_of(t.a.hwnd)))
+    t.idle(400)
 }
 /// In the field that is there at the start.
 fn Test.typing(mut t: Test) needs { std.Unsafe, win.Win, Os } {
